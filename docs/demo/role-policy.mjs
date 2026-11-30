@@ -46,7 +46,7 @@ const groups = {
   inventory:{
     title:'在庫管理', detail:'在庫残高・原価・履歴の閲覧、入出庫・棚卸',
     commands:['stockAdjust','recordStockOperation','requestStocktake','reviewStocktake','cancelStockPurchase','saveSupplier','requestPurchaseOrder','approvePurchaseOrder','cancelPurchaseOrder','receivePurchaseOrder','cancelPurchaseReceipt'],
-    actions:['stock-adjust','stocktake','stocktake-review','stock-history','stock-cancel-purchase','stock-ticket','procurement','procurement-detail','procurement-supplier','procurement-request','procurement-approve','procurement-cancel','procurement-receive','procurement-reverse','procurement-add-line'],
+    actions:['stock-adjust','stocktake','stocktake-review','stock-history','stock-history-more','stock-cancel-purchase','stock-ticket','procurement','procurement-detail','procurement-supplier','procurement-request','procurement-approve','procurement-cancel','procurement-receive','procurement-reverse','procurement-add-line'],
     pages:['stock'],
   },
   reports:{

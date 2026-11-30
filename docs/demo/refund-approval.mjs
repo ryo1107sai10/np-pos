@@ -1,6 +1,6 @@
 // Independent, store-local dual authorization for refund/cancellation records.
 // A request is never an external payment instruction or a cash movement.
-import {validRefundTenderSelection,refundTenderAllocation,orderedRefundRows,paymentPrincipal,validRefundPaymentRows,reductionTenderTotals} from './partial-refund.mjs';
+import {validRefundTenderSelection,refundTenderAllocation,planAdvancePartialRefund,orderedRefundRows,paymentPrincipal,validRefundPaymentRows,reductionTenderTotals} from './partial-refund.mjs';
 export const refundApprovalCommands=['enableRefundApproval','requestRefundApproval','reviewRefundApproval','executeRefundApproval'];
 export const protectedRefundCommands=['cancelSettlement','refundSettledLine'];
 export const refundApprovalLifetime=20*60*1000;
@@ -45,7 +45,7 @@ export function validApprovalRefundAction(action){
   const base=['type','ticketId','expectedRevision','expectedPaymentsCorrectedAt','reason'];
   if(!id(action.ticketId)||!money(action.expectedRevision)||!money(action.expectedPaymentsCorrectedAt))return false;
   if(action.type==='cancelSettlement')return exact(action,[...base,'mode'])&&modes.includes(action.mode);
-  if(action.type==='refundSettledLine')return exact(action,[...base,'lineId','method','expectedAmount','expectedTotal','refundQuantity','expectedQuantity','refundPayments','refundRows','expectedBaseAmount','expectedFeeAmount','feePolicy'])&&validRefundQuantity(action)&&id(action.lineId)&&validRefundTenderSelection(action)
+  if(action.type==='refundSettledLine')return exact(action,[...base,'lineId','method','expectedAmount','expectedTotal','refundQuantity','expectedQuantity','refundPayments','refundRows','expectedBaseAmount','expectedFeeAmount','feePolicy','refundDepositId'])&&validRefundQuantity(action)&&id(action.lineId)&&validRefundTenderSelection(action)
     &&money(action.expectedAmount)&&action.expectedAmount>0&&money(action.expectedTotal)&&action.expectedTotal>0;
   return false;
 }
@@ -60,7 +60,7 @@ export function orderedRefundAction(action){
   check(validApprovalRefundAction(action),'承認依頼の返金内容を確認してください。');
   if(action.type==='disableRefundApproval')return {type:action.type,reason:action.reason.trim()};
   const base={type:action.type,ticketId:action.ticketId,expectedRevision:action.expectedRevision,expectedPaymentsCorrectedAt:action.expectedPaymentsCorrectedAt,reason:action.reason.trim()};
-  return action.type==='cancelSettlement'?{...base,mode:action.mode}:{...base,lineId:action.lineId,method:action.method,expectedAmount:action.expectedAmount,expectedTotal:action.expectedTotal,...(action.refundQuantity!==undefined&&{refundQuantity:action.refundQuantity,expectedQuantity:action.expectedQuantity}),...(action.method==='mixed'&&{refundPayments:refundTenderAllocation('mixed',action.expectedAmount,action.refundPayments)}),...(action.method==='rows'&&{refundRows:orderedRefundRows(action.refundRows),expectedBaseAmount:action.expectedBaseAmount,expectedFeeAmount:action.expectedFeeAmount,feePolicy:action.feePolicy})};
+  return action.type==='cancelSettlement'?{...base,mode:action.mode}:{...base,lineId:action.lineId,method:action.method,expectedAmount:action.expectedAmount,expectedTotal:action.expectedTotal,...(action.refundQuantity!==undefined&&{refundQuantity:action.refundQuantity,expectedQuantity:action.expectedQuantity}),...(action.method==='advance'&&{refundDepositId:action.refundDepositId}),...(action.method==='mixed'&&{refundPayments:refundTenderAllocation('mixed',action.expectedAmount,action.refundPayments)}),...(action.method==='rows'&&{refundRows:orderedRefundRows(action.refundRows),expectedBaseAmount:action.expectedBaseAmount,expectedFeeAmount:action.expectedFeeAmount,feePolicy:action.feePolicy})};
 }
 function addEvent(entry,type,now,actor,reason,resultId){
   check(money(now)&&now>=entry.history.at(-1).at,'操作日時を確認してください。');
@@ -162,9 +162,10 @@ function validQuote(quote,action){
     ||!Array.isArray(quote.stockReturns)||quote.stockReturns.length>2000||quote.stockReturns.some(row=>!exact(row,['stockId','lineId','quantity','unitCost','valueChange'])||!id(row.stockId)||!id(row.lineId)||!Number.isFinite(row.quantity)||row.quantity<=0||!Number.isFinite(row.unitCost)||row.unitCost<0||!Number.isFinite(row.valueChange)||row.valueChange<0)
     ||!record(quote.additional))return false;
   if(action.type==='refundSettledLine')return record(quote.line)&&quote.line.id===action.lineId&&text(quote.line.name,500)&&money(quote.line.quantity)&&quote.line.quantity>0
-    &&(action.refundQuantity===undefined?exact(quote.line,['id','name','quantity']):exact(quote.line,['id','name','quantity','refundQuantity','remainingQuantity'])&&quote.line.quantity===action.expectedQuantity&&quote.line.refundQuantity===action.refundQuantity&&quote.line.remainingQuantity===action.expectedQuantity-action.refundQuantity)&&quote.after?.total===action.expectedTotal&&quote.before.total-quote.after.total===action.expectedAmount&&JSON.stringify(quote.before.deposits)===JSON.stringify(quote.after.deposits)&&(action.method==='rows'?validRowApprovalQuote(quote,action):methods.every(method=>quote.refundPayments[method]===refundTenderAllocation(action.method,action.expectedAmount,action.refundPayments)[method]));
+    &&(action.refundQuantity===undefined?exact(quote.line,['id','name','quantity']):exact(quote.line,['id','name','quantity','refundQuantity','remainingQuantity'])&&quote.line.quantity===action.expectedQuantity&&quote.line.refundQuantity===action.refundQuantity&&quote.line.remainingQuantity===action.expectedQuantity-action.refundQuantity)&&quote.after?.total===action.expectedTotal&&quote.before.total-quote.after.total===action.expectedAmount&&(action.method==='advance'?validAdvanceApprovalQuote(quote,action):JSON.stringify(quote.before.deposits)===JSON.stringify(quote.after.deposits))&&(action.method==='rows'?validRowApprovalQuote(quote,action):methods.every(method=>quote.refundPayments[method]===refundTenderAllocation(action.method,action.expectedAmount,action.refundPayments)[method]));
   return quote.line===null&&quote.after===null&&(isActualRefund(action)?methods.some(method=>quote.refundPayments[method]>0):methods.every(method=>quote.refundPayments[method]===0));
 }
+function validAdvanceApprovalQuote(quote,action){try{return !quote.before.payments.length&&!quote.after.payments.length&&!quote.before.cardFee&&!quote.after.cardFee&&JSON.stringify(planAdvancePartialRefund(quote.before.deposits,action.refundDepositId,action.expectedAmount).after)===JSON.stringify(quote.after.deposits);}catch{return false;}}
 function validFinancial(value){return record(value)&&money(value.total)&&Array.isArray(value.payments)&&Array.isArray(value.deposits)&&Array.isArray(value.taxBreakdown)&&Array.isArray(value.commission);}
 export function validRefundApprovalSnapshot(state){
   try{
@@ -195,6 +196,7 @@ export function validRefundApprovalSnapshot(state){
               ||(action.refundQuantity!==undefined&&(result.quantityChange?.before?.quantity!==action.expectedQuantity||result.quantityChange.refundQuantity!==action.refundQuantity||result.quantityChange.remainingQuantity!==entry.snapshot.line.remainingQuantity))
               ||(action.refundQuantity===undefined&&result.quantityChange&&result.quantityChange.remainingQuantity!==0)
               ||(['mixed','rows'].includes(action.method)&&!result.paymentChange)
+              ||(action.method==='advance'&&(!result.depositChange||result.paymentChange!==undefined||JSON.stringify(result.depositChange)!==JSON.stringify(planAdvancePartialRefund(entry.snapshot.before.deposits,action.refundDepositId,action.expectedAmount))))
               ||(action.method==='rows'&&(JSON.stringify(result.paymentChange.allocation)!==JSON.stringify(entry.snapshot.additional.paymentAllocation)
                 ||JSON.stringify(result.paymentChange.reductions)!==JSON.stringify(entry.snapshot.additional.paymentReductions)
                 ||JSON.stringify(result.paymentChange.terminalEvidence)!==JSON.stringify(entry.snapshot.additional.paymentTerminalEvidence)))

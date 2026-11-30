@@ -53,6 +53,7 @@ export function renderCloudBanner(cloud, api) {
   if (cloud.coldOffline) caption = waiting ? `端末データで営業中 · ${integer.format(waiting)}件の送信待ち` : '端末データで営業中';
   if (failed) caption = status === 'conflict' ? '操作内容を確認してください' : '接続を確認してください';
   if (connected && store?.hasState === false) caption = '営業データの準備が必要です';
+  if(cloud.historyReadOnly)caption=waiting?'履歴閲覧専用 · 送信待ち保留':'履歴閲覧専用';
   return `<section class="np-cloud-banner${failed || offline ? ' np-cloud-banner-warning' : ''}" aria-label="クラウド店舗">
     <span class="np-cloud-symbol">${icon('store', 18)}</span>
     <div class="np-cloud-banner-store"><strong>${escape(name)}</strong>${store?.role ? `<span>${escape(roleName(store.role,cloud,store.profileId))}</span>` : ''}</div>
