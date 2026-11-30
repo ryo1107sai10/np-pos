@@ -90,7 +90,10 @@ test('a closed payment correction updates matching ticket snapshots and historic
 
   const reopenedAt = Date.parse(`${nextDate}T20:00:00+09:00`);
   state = run(state, { type: 'open', date: nextDate, openingCash: 30_000 }, reopenedAt);
-  // Older reports only store tender combined with deposits, and derive the missing breakdown from receipts.
+  // Simulate a pre-evidence legacy report: it only stored tender combined
+  // with deposits and derives the missing breakdown from receipts. New-era
+  // evidence is not silently regenerated after removing a protected field.
+  delete state.closedDays[0].closeEvidence;
   delete state.closedDays[0].tenderPayments;
   const payments = [{ method: 'qr', amount: 9_000 }, { method: 'cash', amount: amount - 9_000 }];
   const history = run(state, correct(ticketId, payments), reopenedAt + 60_000);

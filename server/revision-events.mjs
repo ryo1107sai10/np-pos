@@ -1,5 +1,6 @@
 import {readRows} from './db-queries.mjs';
 import {ApiError,canOperate,requireCondition} from './policy.mjs';
+import {enforceAdminMfa} from './mfa-policy.mjs';
 import {isCustomRoleId} from '../docs/role-policy.mjs';
 
 // A bounded long poll of the committed operation ledger. Notifications carry
@@ -52,6 +53,7 @@ export async function readRevisionEvents(db,actor,storeId,{after,role,profileId=
       ORDER BY o.revision`,actor.uid,storeId,role,profileId,after,after,revisionEventWindow,after);
     requireCondition(rows.length,403,'store-access','この店舗へのアクセス権がありません。');
     const {head,role:actualRole,profile_id:actualProfile}=rows[0];
+    enforceAdminMfa(actor,actualRole);
     if(!canOperate(actualRole)||actualRole!==role||(actualProfile??null)!==profileId||head<after||head-after>revisionEventWindow)
       return {kind:'reset'};
     if(head>after){

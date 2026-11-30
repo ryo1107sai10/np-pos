@@ -25,6 +25,32 @@ const unsafeLineCharacters = /[\u0000-\u001F\u007F]/;
 const settingsTextLengths = { storeName: 80, address: 160, phone: 40, registrationNumber: 32 };
 const settingsTextLabels = { storeName: '店名', address: '住所', phone: '電話番号', registrationNumber: '登録番号' };
 const versionPattern = /^(?:draft|settled|legacy):(?:0|[1-9]\d*)$/;
+export const printDeliveryModes=Object.freeze({browser:'ブラウザー印刷','epson-lan':'Epson LAN','epson-assistant':'Epson Print Assistant'});
+export const printDeliveryStatuses=Object.freeze({pending:'結果未確認',unknown:'出力不明',failed:'未印刷を確認',confirmed:'印刷済みを確認',legacy:'旧発行記録（結果情報なし）'});
+const resultStatuses=new Set(['unknown','failed','confirmed']);
+export function printDeliveryStatus(record){return record?.delivery?record.delivery.events.at(-1)?.status??'pending':'legacy';}
+export function canRecordPrintResult(record,actor,date){
+  if(!record?.delivery||!operatorRoles.has(actor?.role)||actor.role==='staff'&&record.date!==date)return false;
+  const events=record.delivery.events;
+  if(events.length>=16)return false;
+  if(actor.role==='staff'&&(record.actor?.id!==actor.id||['failed','confirmed'].includes(printDeliveryStatus(record))))return false;
+  return true;
+}
+function validPrintActor(actor){return validText(actor?.id,256,true)&&validText(actor?.label,320,true)&&operatorRoles.has(actor?.role);}
+export function validPrintDelivery(record){
+  if(record.delivery===undefined)return true;
+  const row=record.delivery;
+  if(!row||typeof row!=='object'||Array.isArray(row)||!Object.keys(row).every(k=>['mode','width','events'].includes(k))||!Object.hasOwn(printDeliveryModes,row.mode)||![58,80].includes(row.width)||!Array.isArray(row.events)||row.events.length>16)return false;
+  let previous=record.at,status='pending';
+  for(const event of row.events){
+    if(!event||!Object.keys(event).every(k=>['status','at','actor','reason'].includes(k))||!resultStatuses.has(event.status)||event.status===status||!Number.isSafeInteger(event.at)||event.at<previous||!validPrintActor(event.actor)||!validText(event.reason,160,true))return false;
+    if(event.actor.role==='staff'&&(event.actor.id!==record.actor?.id||['confirmed','failed'].includes(status)))return false;
+    previous=event.at;status=event.status;
+  }
+  return true;
+}
+export function isPrintResultCommand(action){return validText(action.documentId,128,true)&&validDate(action.date)&&resultStatuses.has(action.status)&&validText(action.reason,160,true);}
+
 
 function assertPrint(condition, message) {
   if (!condition) throw new Error(message);
@@ -153,7 +179,7 @@ export function isValidPrintDocument(record) {
       : record.recipient === '' && record.purpose === '')
     && (record.kind === individualReceiptKind ? record.version.startsWith('settled:') && validIndividualReceiptBasis(record.individual) : record.individual === undefined)
     && validText(record.actor?.id, 256, true) && validText(record.actor?.label, 320, true)
-    && operatorRoles.has(record.actor?.role);
+    && operatorRoles.has(record.actor?.role) && validPrintDelivery(record);
 }
 
 function validIndividualReceiptBasis(value) {
@@ -205,6 +231,15 @@ export function applyPrintCommand(state, action, actor, at, allocateId) {
     state.printSettings = normalizePrintSettings({documents,invoiceDate,invoicePurpose,...action.settings});
     return;
   }
+  if(action.type==='recordPrintResult'){
+    assertPrint(isPrintResultCommand(action),'印刷結果と理由を確認してください。');
+    const record=(state.printDocuments??[]).find(row=>row.id===action.documentId&&row.date===action.date);
+    assertPrint(canRecordPrintResult(record,actor,state.day.date),'この印刷結果を記録する権限がないか、登録上限に達しました。');
+    assertPrint(printDeliveryStatus(record)!==action.status,'同じ印刷結果はすでに記録されています。');
+    assertPrint(Number.isSafeInteger(at)&&at>=(record.delivery.events.at(-1)?.at??record.at),'印刷結果の時刻が発行時刻より前です。');
+    record.delivery.events.push({status:action.status,at,actor:{...actor},reason:cleanText(action.reason,'理由',160,true)});
+    return;
+  }
   assertPrint(operatorRoles.has(actor.role), '印刷を発行する権限がありません。');
   const {date, kind} = action;
   assertPrint(typeof kind === 'string' && Object.hasOwn(printDocumentKinds, kind), '印刷する書類を選択してください。');
@@ -234,7 +269,10 @@ export function applyPrintCommand(state, action, actor, at, allocateId) {
     purpose = cleanText(action.purpose ?? previous?.purpose, '但し書き', 120, true);
   }
   const version = printVersion(ticket, kind);
+  const withDelivery=action.transport!==undefined||action.paperWidth!==undefined;
+  assertPrint(!withDelivery||Object.hasOwn(printDeliveryModes,action.transport)&&[58,80].includes(action.paperWidth),'印刷の接続方式と用紙幅を確認してください。');
   const document = { id: allocateId(), ticketId: ticket.id, ticketNumber: ticket.number, date, kind,
-    version, number, at, recipient, purpose, actor: { ...actor }, ...(individual&&{individual}) };
+    version, number, at, recipient, purpose, actor: { ...actor }, ...(individual&&{individual}),
+    ...(withDelivery&&{delivery:{mode:action.transport,width:action.paperWidth,events:[]}}) };
   (state.printDocuments ??= []).push(document);
 }

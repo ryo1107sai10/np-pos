@@ -1,5 +1,7 @@
 import { backupColumns, backupPath, backupPrefix, decryptBackupPart, encryptBackupPart, importBackupKey, maxEncryptedBackupPartBytes } from './backup-format.mjs';
 import { prepared, readRows, resultRow } from './db-queries.mjs';
+import {closedLedgerTables} from './closed-ledger.mjs';
+import {normalizedHistoryBackupCondition} from './state-storage.mjs';
 
 const minute = 60_000;
 const startMinute = 6 * 60 + 15;
@@ -22,6 +24,7 @@ const sourceScopes = {
       OR (np_security_events.scope_kind='group' AND np_security_events.scope_id=gs.group_id)))`,
   np_state_chunks:'store_id = ?',
   np_state_sections:'store_id = ?',
+  ...Object.fromEntries([...Object.values(closedLedgerTables).map(({name})=>name),'np_closed_ledger_projection'].map(name=>[name,`store_id = ? AND ${normalizedHistoryBackupCondition}`])),
 };
 
 export function dailyBackupDay(now, bootstrapDay) {
@@ -69,7 +72,7 @@ async function captureSnapshot(db,job,now) {
     return prepared(db,`INSERT INTO np_backup_stage (backup_day,store_id,source_table,ordinal,payload)
       SELECT ?,?,?,${hasPosition ? 'position' : 'NULL'},${payload} FROM ${table}
       WHERE (${scope}) AND ${ownsJob} ORDER BY ${columns.slice(0,2).join(',')}`,
-    day,storeId,table,storeId,...jobArgs(job));
+    day,storeId,table,storeId,...(table.startsWith('np_closed_ledger_')?[storeId]:[]),...jobArgs(job));
   });
   await db.batch([
     ...stage,

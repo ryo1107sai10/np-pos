@@ -73,3 +73,126 @@ test('custom manager requires both checkout and transfer permissions',()=>{
  for(const profile of ids.slice(0,2)){assert.equal(roleAllowsCommand(s,'manager',action,profile),false);assert.equal(roleAllowsAction(s,'manager','ticket-partial-settle',profile),false);}
  assert.equal(roleAllowsCommand(s,'manager',action,ids[2]),true);assert.equal(roleAllowsAction(s,'manager','ticket-partial-settle',ids[2]),true);
 });
+
+test('same-table payment accepts actual cash, multiple card rows, and QR with exact per-row surcharges; stale or unconfirmed tender is rejected',async()=>{
+ let s=fixture(2),id=s.tickets[0].id;
+ s=step(s,{type:'saveCardFeeSettings',settings:{enabled:true,rateBps:1000,brands:[{id:'visa-test',name:'検証カード',method:'card',rateBps:1000},{id:'qr-test',name:'検証QR',method:'qr',rateBps:500}]}});
+ s=step(s,{type:'deposit',ticketId:id,method:'cash',amount:1000});
+ const original=quote(s,id),before=structuredClone(s),deposit=s.tickets[0].deposits[0];
+ const request=draft(s,{depositIds:[deposit.id],nonCashPayments:[{method:'card',amount:1501,brandId:'visa-test'},{method:'card',amount:499,brandId:'visa-test'},{method:'qr',amount:1000,brandId:'qr-test'}],externalTenderConfirmed:true,cashReceived:10000});
+ const preview=previewTicketTransfer(s,request,at+10,manager),p=preview.paymentPlan;
+ const cmd={...command(s,request,10,manager),expectedCardFee:p.cardFee,expectedPaymentFees:p.fees};
+ const waived=previewTicketTransfer(s,{...request,nonCashPayments:request.nonCashPayments.map((row,i)=>i===0?{...row,waiveFee:true}:row)},at+10,manager).paymentPlan;
+ assert.deepEqual(waived.fees,[0,0,50,50]);assert.equal(waived.metadata[1].feeWaived,true);
+ assert.deepEqual(p.fees,[0,150,50,50]);assert.equal(p.cardFee,250);assert.equal(p.checkoutQuote.total,preview.targetQuote.total+250);assert.equal(p.cash,preview.targetQuote.remaining-3000);
+ assert.throws(()=>step(s,{...cmd,expectedPaymentFees:[0,151,49,50]},10,manager),/加算額が更新/);
+ assert.throws(()=>step(s,{...cmd,externalTenderConfirmed:false},10,manager),/入力内容/);
+ assert.throws(()=>previewTicketTransfer(s,{...request,nonCashPayments:[{method:'card',amount:100000000}]},at+10,manager),/超えています/);
+ assert.throws(()=>previewTicketTransfer(s,{...request,nonCashPayments:[{method:'qr',amount:1000,brandId:'visa-test'}]},at+10,manager),/決済ブランド/);
+ assert.throws(()=>previewTicketTransfer(s,{...request,nonCashPayments:[{method:'card',amount:preview.targetQuote.remaining}]},at+10,manager),/お預かり/);
+ assert.throws(()=>previewTicketTransfer({...s,terminalPaymentControl:{enabled:true}},request,at+10,manager),/端末決済の結果照合/);
+ assert.deepEqual(s,before);
+ s=step(s,cmd,10,manager);const child=s.tickets[1];
+ assert.deepEqual(child.payments.map(row=>[row.method,row.amount,row.cardFee??0]),[['cash',p.cash,0],['card',1651,150],['card',549,50],['qr',1050,50]]);
+ assert.equal(child.cashTender.change,10000-p.cash);assert.equal(child.settlement.total,p.checkoutQuote.total);assert.equal(child.settlement.tax,p.checkoutQuote.tax);
+ assert.equal(summary(s).payments.card,2200);assert.equal(summary(s).payments.qr,1050);assert.equal(summary(s).expectedCash,21000+p.cash);
+ assert.equal(s.auditLog[0].after.tickets[1].payments.length,4);assert.equal(s.auditLog[0].after.tickets[1].cardFee,250);
+ assert.ok(validateSnapshot(s));
+ s=settle(s,id,20);s=step(s,{type:'depart',ticketId:id},30);assert.equal(summary(s).sales,original.total+250);assert.equal(summary(s).guests,2);
+ s=step(s,{type:'close',actualCash:summary(s).expectedCash},40);assert.ok(validateSnapshot(s));
+ const backup=(await readDemoBackup(await writeDemoBackup(s))).snapshot;assert.equal(backup.closedDays[0].ticketSnapshots[1].settlement.total,child.settlement.total);
+});
+
+test('same-table checkout splits repeated single and mixed extension intervals and rebases cancellation groups independently',()=>{
+ let s=fixture(3),id=s.tickets[0].id;
+ s.menu.push({...s.menu.find(row=>row.id==='extend30'),id:'menu-9b29e791-f0c3-4dd6-a46c-bd8b4c3c4ed9',name:'プレミアム延長30分',price:4000});
+ const menuId=s.menu.at(-1).id;
+ s=step(s,{type:'extend',ticketId:id,menuId:'extend30'},1);
+ s=step(s,{type:'extend',ticketId:id,plans:[{menuId:'extend30',quantity:1},{menuId,quantity:2}]},2);
+ const [source]=s.tickets,endsAt=source.endsAt,original=quote(s,id),physical=structuredClone(s.stock),movements=structuredClone(s.movements);
+ const mixed=source.lines.filter(line=>line.category==='延長').slice(1),single=source.lines.find(line=>line.category==='延長');
+ assert.throws(()=>command(s),/各延長グループ/);
+ assert.throws(()=>command(s,{lines:[{lineId:single.id,quantity:1},{lineId:mixed[0].id,quantity:1}]}),/自動配分/);
+ assert.throws(()=>command(s,{lines:[{lineId:mixed[1].id,quantity:2}]}),/各延長グループ/);
+ s=step(s,command(s,{lines:[{lineId:mixed[0].id,quantity:1}]}),10);
+ const [remaining,child]=s.tickets;
+ assert.equal(remaining.endsAt,endsAt);assert.equal(child.endsAt,endsAt);assert.equal(remaining.guests,2);assert.equal(child.guests,1);
+ assert.equal(quote(s,id).total+child.settlement.total,original.total);
+ for(const ticket of [remaining,child]){
+   const groups=Map.groupBy(ticket.lines.filter(line=>line.category==='延長'&&line.cancelledAt===null),line=>line.extensionGroupId);
+   assert.equal(groups.size,2);for(const [anchor,lines] of groups){assert.equal(lines.reduce((sum,row)=>sum+row.quantity,0),ticket.guests);assert.ok(lines.some(row=>row.id===anchor));}
+ }
+ assert.equal(remaining.lines.filter(line=>line.category==='延長').at(-1).menuId,menuId);
+ assert.equal(child.lines.filter(line=>line.category==='延長').at(-1).menuId,'extend30');assert.deepEqual(s.stock,physical);assert.deepEqual(s.movements,movements);assert.ok(validateSnapshot(s));
+ const settledBefore=structuredClone(child),liveMixed=remaining.lines.filter(line=>line.category==='延長').at(-1);
+ s=step(s,{type:'cancelTicketExtension',ticketId:id,lineId:liveMixed.id,reason:'延長の取消確認'},15);
+ assert.equal(s.tickets[0].endsAt,endsAt-1800000);assert.deepEqual(s.tickets[1],settledBefore);
+ const newer=step(s,{type:'extend',ticketId:id,menuId},18);assert.equal(newer.tickets[0].lines.at(-1).quantity,2);
+ assert.ok(validateSnapshot(newer));
+});
+
+test('legacy extension still fails; nomination surcharge can transfer whole with unchanged exact cast attribution',()=>{
+ let s=fixture(2),id=s.tickets[0].id;s=step(s,{type:'extend',ticketId:id,menuId:'extend30'},1);
+ const malformed=structuredClone(s);delete malformed.tickets[0].lines.at(-1).extensionGroupId;
+ assert.throws(()=>command(malformed),/旧形式/);
+ let nominated=fixture(2);id=nominated.tickets[0].id;nominated=step(nominated,{type:'order',ticketId:id,items:[{menuId:'nomination',quantity:1,castIds:['cast1']},{menuId:'nomination',quantity:1,castIds:['cast2']}]});
+ nominated=step(nominated,{type:'extend',ticketId:id,menuId:'extend30'},1);
+ const before=quote(nominated,id),lines=nominated.tickets[0].lines.filter(row=>row.category==='指名'||row.menuId==='nominationExtra'),charge=lines.at(-1);
+ assert.equal(charge.quantity,2);assert.throws(()=>command(nominated,{lines:[{lineId:charge.id,quantity:1}]}),/明細全体/);
+ const bad=structuredClone(nominated);bad.tickets[0].lines.find(row=>row.id===charge.id).castIds=['cast1'];assert.throws(()=>command(bad),/指名延長料/);
+ nominated=step(nominated,command(nominated,{lines:lines.map(row=>({lineId:row.id,quantity:row.quantity}))}),10);
+ const [source,child]=nominated.tickets,childCharge=child.lines.find(row=>row.id===charge.id);
+ assert.deepEqual(childCharge.castIds,charge.castIds);assert.equal(childCharge.extensionGroupId,child.lines.find(row=>row.menuId==='extend30').id);
+ assert.deepEqual(child.settlement.commission,before.commission);assert.equal(quote(nominated,id).total+child.settlement.total,before.total);
+ assert.equal(source.lines.some(row=>row.id===charge.id),false);assert.ok(validateSnapshot(nominated));
+});
+
+test('automatic extension before same-table checkout retains interval provenance and afterward charges only remaining guests',()=>{
+ let s=fixture(2),id=s.tickets[0].id;
+ s=step(s,{type:'saveAutoExtensionSettings',enabled:true,menuId:'extend30',bulkExtensionEnabled:true});
+ const beforeEnd=s.tickets[0].endsAt; s=step(s,{type:'syncAutoExtensions'},beforeEnd-at+1);
+ let q=quote(s,id),extension=s.tickets[0].lines.at(-1);assert.equal(extension.autoExtension,true);assert.equal(extension.quantity,2);
+ const when=beforeEnd-at+10;s=step(s,command(s,{},when),when);const [source,child]=s.tickets;
+ assert.equal(source.lines.at(-1).autoExtension,true);assert.equal(child.lines.at(-1).autoExtension,true);assert.equal(source.endsAt,child.endsAt);assert.equal(quote(s,id).total+child.settlement.total,q.total);
+ const childCopy=structuredClone(child);s=step(s,{type:'syncAutoExtensions'},source.endsAt-at+1);
+ assert.equal(s.tickets[0].lines.at(-1).quantity,1);assert.deepEqual(s.tickets[1],childCopy);assert.ok(validateSnapshot(s));
+});
+
+test('administrator allocates the exact approved ticket discount across prior extension and mixed tender settlement, preserving approval evidence',async()=>{
+ let s=fixture(2),id=s.tickets[0].id;
+ s=step(s,{type:'extend',ticketId:id,menuId:'extend30'},1);
+ s=step(s,{type:'discount',ticketId:id,mode:'percent',value:10,reasonCode:'service',reason:'事前承認した割引'},2);
+ const approved=structuredClone(s.tickets[0].discountDetails),discount=s.tickets[0].discount,original=quote(s,id);
+ assert.throws(()=>command(s,{},10,manager),/店舗管理者/);
+ const malformed=structuredClone(s);delete malformed.tickets[0].discountDetails;
+ assert.throws(()=>command(malformed),/承認済み値引き/);
+ const pending=structuredClone(s);pending.tickets[0].discountRequest={id:'pending'};assert.throws(()=>command(pending),/承認待ち/);
+ s=step(s,{type:'saveCardFeeSettings',settings:{enabled:true,rateBps:1000}},3);
+ const req=draft(s,{nonCashPayments:[{method:'card',amount:2000},{method:'qr',amount:1000}],externalTenderConfirmed:true});
+ const p=previewTicketTransfer(s,req,at+10,owner),cmd={...command(s,req),expectedCardFee:p.paymentPlan.cardFee,expectedPaymentFees:p.paymentPlan.fees};
+ s=step(s,cmd,10);const [source,child]=s.tickets;
+ assert.equal(source.discount+child.discount,discount);assert.equal(source.discount,discount/2);assert.equal(child.discount,discount/2);
+ for(const ticket of [source,child]){assert.equal(ticket.discountDetails.amount,ticket.discount);assert.equal(ticket.discountDetails.allocatedFromAmount,discount);assert.equal(ticket.discountDetails.allocatedFromTicketId,id);
+  assert.equal(ticket.discountDetails.approvedAt,approved.approvedAt);assert.deepEqual(ticket.discountDetails.approvedBy,approved.approvedBy);assert.equal(ticket.discountDetails.reason,approved.reason);}
+ assert.deepEqual(s.auditLog[0].before.tickets[0].discountDetails,approved);assert.deepEqual(s.auditLog[0].after.tickets[1].discountDetails,child.discountDetails);
+ assert.equal(quote(s,id).total+child.settlement.total,original.total+200);assert.ok(validateSnapshot(s));
+ s=settle(s,id,20);s=step(s,{type:'depart',ticketId:id},30);assert.equal(summary(s).sales,original.total+200);
+ s=step(s,{type:'close',actualCash:summary(s).expectedCash},40);const backup=(await readDemoBackup(await writeDemoBackup(s))).snapshot;assert.equal(backup.closedDays[0].ticketSnapshots[1].discountDetails.amount,child.discount);
+});
+
+test('existing card-fee advance stays immutable in independent settlement, both fully prepaid and with new external fee',()=>{
+ for(const fullyPrepaid of [false,true]){
+  let s=fixture(2),id=s.tickets[0].id;
+  s=step(s,{type:'saveCardFeeSettings',settings:{enabled:true,rateBps:1000,brands:[{id:'q',name:'QR検証',method:'qr',rateBps:500}]}});
+  const due=quote(s,id).remaining,amount=fullyPrepaid?due/2:3000;
+  s=step(s,{type:'deposit',ticketId:id,method:'card',amount,expectedCardFee:amount/10});
+  const deposit=structuredClone(s.tickets[0].deposits[0]),original=quote(s,id),cashBefore=summary(s).expectedCash;
+  const req=draft(s,{depositIds:[deposit.id],nonCashPayments:fullyPrepaid?[]:[{method:'qr',amount:1000,brandId:'q'}],externalTenderConfirmed:!fullyPrepaid});
+  const p=previewTicketTransfer(s,req,at+10,owner),cmd={...command(s,req),expectedCardFee:p.paymentPlan.cardFee,expectedPaymentFees:p.paymentPlan.fees};
+  s=step(s,cmd,10);const child=s.tickets[1];
+  assert.deepEqual(child.deposits,[deposit]);assert.equal(s.tickets[0].deposits.length,0);assert.equal(child.settlement.depositFee,deposit.cardFee);
+  assert.equal(child.settlement.cardFee,deposit.cardFee+(fullyPrepaid?0:50));assert.equal(summary(s).expectedCash,cashBefore+p.paymentPlan.cash);
+  assert.equal(quote(s,id).total+child.settlement.total,original.total+(fullyPrepaid?0:50));if(fullyPrepaid)assert.deepEqual(child.payments,[]);
+  assert.ok(validateSnapshot(s));
+ }
+});

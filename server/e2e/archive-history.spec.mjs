@@ -36,6 +36,10 @@ test('admin demo pages closed-day, ticket summaries and exact detail on mobile w
   const modal=page.locator('#dialog');
   await expect(modal).toContainText('締め済み営業日・伝票概要');
   await expect(modal.locator('tbody tr')).toHaveCount(30);
+  const saved=await page.evaluate(()=>localStorage.getItem('np-pos.demo.v1'));
+  await modal.getByRole('button',{name:'保存方式の事前確認'}).click();
+  await expect(modal).toContainText('締め済み営業日 34日');await expect(modal).toContainText('端末内のデモデータの概算');
+  expect(await page.evaluate(()=>localStorage.getItem('np-pos.demo.v1'))).toBe(saved);
   await modal.getByRole('button',{name:'次の30件'}).click();
   await expect(modal.locator('tbody tr')).toHaveCount(4);
   await modal.locator('[name=archiveStart]').fill(newest);await modal.locator('[name=archiveEnd]').fill(newest);

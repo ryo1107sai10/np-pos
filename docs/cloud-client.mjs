@@ -99,7 +99,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     restricted: false, pending: 0, waiting: [], pendingVolatile: false, conflict: '', error: '',
     coldOffline: false, offlineSavedAt: null, offlineExpiresAt: null,
     mfaEnabled:mfaEnabled===true, mfaSupported:false, mfaEnrollmentSupported:false,
-    mfaChallenge:null,mfaEnrollment:null,mfaFactorCount:0,mfaProviders:[],
+    mfaChallenge:null,mfaEnrollment:null,mfaFactorCount:0,mfaProviders:[],mfaRequirement:null,
   };
   let sdk;
   let auth;
@@ -154,7 +154,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     if(session.busy)throw new CloudError('mfa-busy','確認中です。完了をお待ちください。');
     return session;
   }
-  function beginMfaChallenge(error,mode,epoch,uid=null,hadAccount=false){
+  function beginMfaChallenge(error,mode,epoch,uid=null,hadAccount=false,startedAt=now()){
     if(error?.code!=='auth/multi-factor-auth-required')throw error;
     if(epoch!==mfaEpoch||ended)throw new CloudError('mfa-cancelled','本人確認を取り消しました。');
     if(!totpSignInSupported())throw new CloudError('mfa-unsupported','この公開設定では二段階認証を利用できません。管理者に確認してください。');
@@ -162,16 +162,29 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     const hints=resolver.hints.filter(hint=>hint.factorId===factorId&&typeof hint.uid==='string').map((hint,index)=>({id:hint.uid,label:String(hint.displayName||'認証アプリ '+(index+1)).slice(0,120)}));
     if(!hints.length)throw new CloudError('mfa-unsupported','登録済みの認証方法に対応していません。管理者に確認してください。');
     const expiresAt=now()+5*60_000;
-    armMfa({mode,resolver,hints,uid,hadAccount,expiresAt,busy:false,cancelled:false},{id:epoch,mode,hints,expiresAt});
+    armMfa({mode,resolver,hints,uid,hadAccount,startedAt,expiresAt,busy:false,cancelled:false},{id:epoch,mode,hints,expiresAt});
     return null;
   }
   function validMfaCode(code,length=6){
     return typeof code==='string'&&code.length===length&&/^\d+$/.test(code);
   }
+  // A fresh ID token alone is insufficient: Firebase auth_time must show a
+  // new authentication event using TOTP. Backend checks the signed claims.
+  async function completeStepUp(user,session){
+    if(!user||user.uid!==session.uid||user.emailVerified!==true||auth.currentUser?.uid!==session.uid||workspaceLocked||ended)
+      throw new CloudError('mfa-cancelled','本人確認のアカウントや端末状態が変更されました。');
+    const result=await user.getIdTokenResult(true);
+    const timestamp=Date.parse(result.authTime);
+    if(result.signInSecondFactor!=='totp'||!Number.isFinite(timestamp)||timestamp<session.startedAt-10_000||timestamp>now()+5_000)
+      throw new CloudError('mfa-not-recent','新しい二段階認証を確認できません。サインアウトして認証アプリで再ログインしてください。');
+    if(session.cancelled||workspaceLocked||auth.currentUser?.uid!==session.uid||ended||pendingMfa!==session)
+      throw new CloudError('mfa-cancelled','本人確認を取り消しました。');
+  }
   async function resolveMfa(mode,{factorId,code}){
     const session=requireMfa(mode);
     if(!session.hints.some(hint=>hint.id===factorId)||!validMfaCode(code))
       throw new CloudError('mfa-invalid','認証方法と6桁のコードを確認してください。');
+    if(mode==='stepup'&&workspaceLocked)throw new CloudError('mfa-cancelled','端末の画面ロックを解除してください。');
     if(mode==='device'&&!workspaceLocked)throw new CloudError('mfa-cancelled','画面ロックの本人確認をやり直してください。');
     session.busy=true;
     try{
@@ -184,6 +197,10 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       if(mode==='device'&&(result.user.uid!==session.uid||!result.user.emailVerified||!workspaceLocked)){
         if(!session.hadAccount)await sdk.signOut(auth);
         throw new CloudError('device-account-mismatch','画面ロックを設定したアカウントで本人確認してください。');
+      }
+      if(mode==='stepup'){
+        try{await completeStepUp(result.user,session);}catch(error){session.busy=false;cancelMfa(mode);throw error;}
+        patch({mfaRequirement:null});
       }
       session.busy=false;cancelMfa(mode);
       await handleAuth(result.user);
@@ -318,6 +335,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       const payload = response.status === 204 ? {} : await response.json().catch(() => ({}));
       if (!response.ok) {
         const info = payload.error;
+        if(response.status===403&&['mfa-required','mfa-recent-required'].includes(info?.code)&&current.user?.uid===actor.uid)patch({mfaRequirement:info.code});
         throw new CloudError(info?.code || `http-${response.status}`,
           info?.message || 'クラウドに接続できませんでした。時間をおいてお試しください。', response.status);
       }
@@ -439,7 +457,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       mfaFactorCount:factors===null?null:factors.length,
       mfaProviders:current.mfaEnabled?Array.from(new Set((user?.providerData??[]).map(row=>row.providerId).filter(provider=>['password','google.com'].includes(provider)))):[],
       ...(!activeScope && { status: !actor ? 'signed-out' : actor.emailVerified ? 'ready' : 'needs-verification' }),
-      ...(actor?.uid !== previous && { stores: [] }),
+      ...(actor?.uid !== previous && { stores: [],mfaRequirement:null }),
     });
     if (!actor?.emailVerified || workspaceLocked) return;
     try { await listStores(); }
@@ -599,10 +617,11 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
 
   function topicDenied(scope, error) {
     if (scope !== activeScope || error.code === 'device-locked') return;
+    if(error.code==='mfa-recent-required'){patch({status:current.conflict?'conflict':'error',error:error.message});return;}
     if (error.status === 401 || error.status === 403 || error.status === 404) {
       void clearOfflineSnapshot();
       clearStore();
-      patch({ status: 'ready', error: 'この店舗にアクセスできなくなりました。店舗を選び直してください。' });
+      patch({ status: 'ready', error: error.code==='mfa-required'?error.message:'この店舗にアクセスできなくなりました。店舗を選び直してください。' });
       void listStores().catch(() => {});
       return;
     }
@@ -774,6 +793,10 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       if (transient(error) || error.code === 'device-locked') {
         patch({ status: 'offline', error: '' });
         return { queued: true, operationId: operation.body.operationId };
+      }
+      if (error.code === 'mfa-required') {
+        if(operation.body.operationId===immediateId&&scope.queue.length===1)await removePending(scope,operation);
+        topicDenied(scope,error);throw error;
       }
       if (error.code === 'store-access' || error.status === 401) {
         topicDenied(scope,error);
@@ -1005,6 +1028,27 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     cancelMfa,
     resolveMfaSignIn(input){return login(()=>resolveMfa('signin',input));},
     resolveDeviceMfa(input){return login(()=>resolveMfa('device',input));},
+    resolveMfaStepUp(input){return login(()=>resolveMfa('stepup',input));},
+    beginMfaStepUp({method,password}){
+      return login(async()=>{
+        assertWorkspaceUnlocked();
+        if(!totpSignInSupported()||pendingMfa?.busy)throw new CloudError('mfa-unsupported','この公開設定では二段階本人確認を利用できません。');
+        const user=requireActor(),uid=user.uid;
+        if(!mfaFactors(user)?.some(factor=>factor.factorId===(sdk.TotpMultiFactorGenerator.FACTOR_ID??'totp')))throw new CloudError('mfa-enrollment-required','先に認証アプリを登録してください。');
+        if(!['google','email'].includes(method)||!current.mfaProviders.includes(method==='google'?'google.com':'password'))throw new CloudError('mfa-unsupported','本人確認に利用するサインイン方法を選び直してください。');
+        cancelMfa();const epoch=mfaEpoch,startedAt=now();
+        try{
+          if(method==='google'){const provider=new sdk.GoogleAuthProvider();provider.setCustomParameters({prompt:'select_account'});await sdk.reauthenticateWithPopup(user,provider);}
+          else await sdk.reauthenticateWithCredential(user,sdk.EmailAuthProvider.credential(user.email,password));
+        }catch(error){
+          if(auth.currentUser?.uid!==uid||workspaceLocked||epoch!==mfaEpoch||ended)throw new CloudError('mfa-cancelled','本人確認を取り消しました。');
+          return beginMfaChallenge(error,'stepup',epoch,uid,true,startedAt);
+        }
+        // An enrolled user must produce a second-factor challenge. A first-factor
+        // only response must never count as completing step-up.
+        throw new CloudError('mfa-challenge-required','認証アプリの確認が必要です。サインアウトして二段階認証で再ログインしてください。');
+      });
+    },
     beginMfaEnrollment({method,password}){
       return login(async()=>{
         assertWorkspaceUnlocked();assertNoPending();
@@ -1083,7 +1127,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     async signOut(options) {
       await leaveStore(options);
       cancelMfa();
-      patch({ user: null, userVerified: false, stores: [], status: 'signed-out', error: '' });
+      patch({ user: null, userVerified: false, stores: [], status: 'signed-out', error: '',mfaRequirement:null });
       if (auth) await sdk.signOut(auth);
     },
     listStores,
@@ -1132,6 +1176,10 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       const result=await request(`${storePath(scope)}/archive${date?`/${encodeURIComponent(date)}`:''}?${query}`);
       assertScope(scope);assertAdmin();
       return result;
+    },
+    async inspectClosedHistory(){
+      const scope=activeScope;assertScope(scope);
+      const result=await request(`${storePath(scope)}/ledger`);assertScope(scope);return result;
     },
     async listClosedLedger({date,kind='day',record,after,revision,limit=30}={}) {
       const scope=activeScope;assertScope(scope);

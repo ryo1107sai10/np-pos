@@ -1,10 +1,11 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,listAudit, listMembers, listStores, migrateState, readState, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
+import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, compactClosedHistory, inspectClosedHistory, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,listAudit, listMembers, listStores, migrateState, readState, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
 import { changeGroupMember, createStoreGroup, inviteGroupMember, listStoreGroups, renameStoreGroup, revokeGroupInvite, setGroupStore } from './store-groups.mjs';
 import { maxStoreSnapshotBytes } from './state-storage.mjs';
 import { listSecurityEvents } from './security-events.mjs';
 import { consumeRequestLimit,ownerStoreLimit,pruneRequestLimits,requestLimitOptions } from './request-limits.mjs';
 import { requireActiveFirebaseSession } from './session-status.mjs';
+import { actorWithVerifiedMfa,enforceRouteMfa,enforceAdminMfa } from './mfa-policy.mjs';
 import { ApiError, isRecord, requireCondition } from './policy.mjs';
 import { answerGuideTopic, getGuideAccess } from './guide-assistant.mjs';
 import { readBackupHealth, requireBackupMonitor } from './backup-health.mjs';
@@ -42,7 +43,7 @@ function extraHeaders(request, env) {
   };
 }
 
-async function firebaseActor(request, env) {
+export async function firebaseActor(request, env, {keys=firebaseKeys,activeSession=requireActiveFirebaseSession}={}) {
   const projectId = env.FIREBASE_PROJECT_ID;
   requireCondition(projectId, 503, 'not-configured', 'クラウド保存の準備ができていません。');
   const authorization = request.headers.get('Authorization') ?? '';
@@ -50,7 +51,7 @@ async function firebaseActor(request, env) {
   requireCondition(token && token.length <= 8192, 401, 'unauthenticated', 'ログインしてください。');
   let verified;
   try {
-    verified = await jwtVerify(token, firebaseKeys, {
+    verified = await jwtVerify(token, keys, {
       issuer: `https://securetoken.google.com/${projectId}`,
       audience: projectId,
       algorithms: ['RS256'],
@@ -69,8 +70,8 @@ async function firebaseActor(request, env) {
   401, 'invalid-token', 'ログイン情報を確認できません。');
   requireCondition(payload.email_verified === true && typeof payload.email === 'string' && payload.email.length <= 254,
     403, 'email-unverified', 'メールアドレスの確認を済ませてからログインしてください。');
-  await requireActiveFirebaseSession(token,payload,env);
-  return { uid: payload.sub, email: payload.email.trim().toLowerCase() };
+  await activeSession(token,payload,env);
+  return actorWithVerifiedMfa({ uid: payload.sub, email: payload.email.trim().toLowerCase() },payload,env);
 }
 
 async function jsonBody(request, limit = 512 * 1024) {
@@ -215,16 +216,23 @@ async function route(request, env, url) {
   const db = env.DB.withSession?.('first-primary') ?? env.DB;
   await consumeRequestLimit(db,actor,method,requestLimitOptions(env));
   const securityVault={binding:env.NP_POS_BACKUP_VAULT,secret:env.NP_POS_SECURITY_AUDIT_KEY??env.NP_POS_AUDIT_KEY??env.NP_POS_BACKUP_KEY};
-  if (groupMatch) return routeGroups(request, db, actor, groupMatch,securityVault);
-  if (overview) return getStoreOverview(db,actor,{month:url.searchParams.get('month')});
+  if (groupMatch) {
+    enforceRouteMfa(actor,{method,kind:'group',groupId:groupMatch[1],section:groupMatch[2]});
+    const result=await routeGroups(request, db, actor, groupMatch,securityVault);
+    if(result?.groups?.some(group=>group.role==='owner')||result?.attachable?.length)enforceAdminMfa(actor,'owner');
+    return result;
+  }
+  if (overview) {enforceRouteMfa(actor,{method,kind:'overview'});return getStoreOverview(db,actor,{month:url.searchParams.get('month')});}
   const [, rawStore, section, rawId] = match;
   if (!section) {
+    enforceRouteMfa(actor,{method,kind:'stores'});
     if (method === 'GET') return listStores(db, actor);
     if (method === 'POST') return createStore(db, actor, (await jsonBody(request)).name,{maxOwned:ownerStoreLimit(env)});
   }
   const storeId = rawStore && validPathId(rawStore);
   const id = rawId && validPathId(rawId);
   requireCondition(storeId && (!rawId || id), 404, 'not-found', 'ページが見つかりません。');
+  enforceRouteMfa(actor,{method,kind:'store',section});
   if (section === 'guide' && !id && ['GET','POST'].includes(method)) {
     const access = await getGuideAccess(db,env,actor,storeId);
     if (method === 'GET') return {enabled:access.enabled};
@@ -253,6 +261,8 @@ async function route(request, env, url) {
   if (section === 'settlement-facts' && method === 'GET' && !id) return readSettlementFacts(db,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')});
   if (section === 'archive' && method === 'GET') return listArchiveHistory(db,actor,storeId,archiveQuery(url.searchParams,id));
   if(section==='ledger'&&method==='GET'&&id)return listClosedLedger(db,actor,storeId,ledgerQuery(url.searchParams,id));
+  if(section==='ledger'&&method==='GET'&&!id)return inspectClosedHistory(db,actor,storeId);
+  if(section==='ledger'&&method==='POST'&&!id)return compactClosedHistory(db,actor,storeId,await jsonBody(request,2048));
   if(section==='events'&&method==='GET'&&!id){
     const query=revisionEventQuery(url.searchParams);
     return wantsRevisionStream(request)?openRevisionStream(env.DB,actor,storeId,query,{signal:request.signal})
@@ -263,7 +273,11 @@ async function route(request, env, url) {
   if (section === 'audit' && method === 'GET' && !id) return listAudit(db, actor, storeId, auditPage(url.searchParams),{
     binding:env.NP_POS_BACKUP_VAULT,secret:env.NP_POS_AUDIT_KEY ?? env.NP_POS_BACKUP_KEY,
   });
-  if (section === 'commands' && method === 'POST' && !id) return applyCommand(db, actor, storeId, await jsonBody(request));
+  if (section === 'commands' && method === 'POST' && !id) {
+    const body=await jsonBody(request);
+    enforceRouteMfa(actor,{method,kind:'store',section,command:body.command??{}});
+    return applyCommand(db,actor,storeId,body);
+  }
   if (section === 'migrate' && method === 'POST' && !id) return migrateState(db, actor, storeId, await jsonBody(request, maxStoreSnapshotBytes + 256 * 1024));
   if (section === 'members' && !id) {
     if (method === 'GET') return listMembers(db, actor, storeId);

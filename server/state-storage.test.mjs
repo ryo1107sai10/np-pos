@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
-import { applyCommand, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
+import { applyCommand, compactClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
 import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
@@ -47,7 +47,7 @@ function syntheticCustomers(state,count) {
 }
 
 // Build legitimate daily archives with the business engine, not invented totals.
-function yearFixture() {
+function yearFixture({active=true}={}) {
   const time = Date.now();
   const earliest = time - 365*24*60*minute;
   let state = createDemo('closed',earliest);
@@ -63,6 +63,7 @@ function yearFixture() {
     // Cloud stores keep audit separately; this fixture does not duplicate the ledger in state.
     delete state.auditLog;
   }
+  if(!active){state.customers=syntheticCustomers(state,640);delete state.auditLog;return state;}
   state = apply(state,{type:'open',date:businessDate(time),openingCash:20000},time);
   state.layoutAreas = ['フロア1','フロア2','フロア3'];
   state.tables = Array.from({length:30},(_,index)=>({id:`table-${crypto.randomUUID()}`,name:`卓${index+1}`,
@@ -250,4 +251,30 @@ test('real local D1 persists and updates a store larger than 7 MiB',{skip:proces
   const archive=await listArchiveHistory(db,owner,storeId,{limit:30});
   assert.equal(archive.source,'indexed');assert.equal(archive.days.length,30);
   t.diagnostic(`real local workerd D1: ${saved.storage.bytes} bytes, revision ${saved.revision}`);
+});
+
+// Optional real D1 verification specifically exercises authoritative history.
+test('real local D1 compacts eight MiB and 365 days, restores exact archived state and accepts a new live order',{skip:process.env.NP_POS_TEST_NORMALIZED_D1!=='1'},async t=>{
+  const {getPlatformProxy}=await import('wrangler'),{fileURLToPath}=await import('node:url');
+  const proxy=await getPlatformProxy({configPath:fileURLToPath(new URL('../wrangler.jsonc',import.meta.url)),persist:false,remoteBindings:false});t.after(()=>proxy.dispose());
+  const db=proxy.env.DB,parser=new DatabaseSync(':memory:');
+  try{parser.exec(schema);await db.batch(parser.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid').all().map(({sql})=>db.prepare(sql)));}finally{parser.close();}
+  const storeId=(await createStore(db,owner,'実D1分割正本検証')).store.id;
+  const migrated=await migrateState(db,owner,storeId,{operationId:'v3-large-state-load',snapshot:yearFixture({active:false})});
+  assert.ok(migrated.storage.bytes>8_000_000);
+  const before=await db.prepare("SELECT sum(length(CAST(payload AS BLOB))) AS bytes FROM np_state_sections WHERE store_id=? AND section='closedDays'").bind(storeId).first();
+  const started=performance.now();
+  const compacted=await compactClosedHistory(db,owner,storeId,{operationId:'v3-compact-fixture',expectedRevision:migrated.revision,reason:'隔離D1正本分割'});
+  const elapsed=Math.round(performance.now()-started);
+  assert.equal(compacted.storage.normalizedHistory,true);assert.equal(compacted.storage.normalizedHistoryBytes,before.bytes);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM np_state_sections WHERE store_id=? AND section='closedDays'").bind(storeId).first()).n,0);
+  assert.deepEqual((await readState(db,owner,storeId)).state,migrated.state);
+  let current=await command(db,owner,storeId,compacted.revision,{type:'open',date:businessDate(),openingCash:1000});
+  current=await command(db,owner,storeId,current.revision,{type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+  current=await command(db,owner,storeId,current.revision,{type:'order',ticketId:current.state.tickets[0].id,items:[{menuId:'highball',quantity:1,castIds:[]}]});
+  assert.equal(current.storage.normalizedHistory,true);
+  const fresh=await readState(db,owner,storeId);assert.deepEqual(fresh,current);
+  assert.deepEqual(fresh.state.closedDays,migrated.state.closedDays);
+  const restored=await restoreFixture(t,db,storeId);assert.deepEqual(await readState(restored,owner,storeId),current);
+  t.diagnostic(`V3: ${fresh.storage.bytes} logical bytes, ${before.bytes} redundant bytes removed, 365 days, conversion ${elapsed}ms, local backup exact`);
 });

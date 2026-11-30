@@ -25,7 +25,7 @@ function batches(entries){
 // and execute in the same atomic D1 batch as canonical storage + ledger writes.
 export function archiveIndexStatements(db,storeId,next,previous,storage,previousStorage,revision,condition,conditionArgs){
   const fresh=previousStorage?.archiveSourceRevision===revision-1&&Number.isSafeInteger(previousStorage?.archiveRevision);
-  const unchanged=fresh&&previousStorage.format===2&&historyFields.every(field=>samePieces(storage.fields.get(field),previousStorage.fields.get(field)));
+  const unchanged=fresh&&[2,3].includes(previousStorage.format)&&historyFields.every(field=>samePieces((storage.compareFields??storage.fields).get(field),(previousStorage.compareFields??previousStorage.fields).get(field)));
   if(unchanged)return [prepared(db,`UPDATE np_archive_projection SET source_revision = ? WHERE store_id = ? AND ${condition}`,
     revision,storeId,...conditionArgs)];
   const nextProjection=buildArchiveProjection(next);

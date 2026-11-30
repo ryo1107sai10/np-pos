@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { backupColumns, backupPath, decryptBackupPart, importBackupKey, maxEncryptedBackupPartBytes } from './backup-format.mjs';
 import { d1RestoreStatements } from './restore-drill.mjs';
-import { decodeStoreSections } from './state-storage.mjs';
+import { decodeStoreSections,isNormalizedManifest,normalizedHistorySqliteRows } from './state-storage.mjs';
 import { rebuildArchiveIndex } from './archive-history.mjs';
 import { rebuildClosedLedger } from './closed-ledger.mjs';
 
@@ -60,7 +60,7 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     }
     statements.get(table).run(...row);
   };
-  let snapshotRows = 0;
+  let snapshotRows = 0, normalizedRows = 0;
   let expectedRevision = 1;
   let ledgerStarted = false;
   let groupId = null;
@@ -82,7 +82,7 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
           groupRows.push([first,second]);
           if (!groups.has(groupId)) insert(first,second);
         } else insert(first,second);
-        snapshotRows++;
+        snapshotRows++;if(first.startsWith('np_closed_ledger_'))normalizedRows++;
       } else {
         ledgerStarted = true;
         if (!Array.isArray(first) || first[0] !== storeId || first[5] !== expectedRevision
@@ -108,12 +108,20 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     throw new Error('Backup contents do not match the completed manifest');
   }
   if (chunks.length || sections.length) {
-    const {state} = decodeStoreSections(chunks,sections,manifest.revision);
+    const normalized=isNormalizedManifest(chunks[0]?.payload);
+    if(Boolean(normalizedRows)!==normalized)throw new Error('Backup closed-history format mismatch');
+    const ledger=normalized?sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(storeId):null;
+    const {state} = decodeStoreSections(chunks,sections,manifest.revision,normalized?{historyRows:normalizedHistorySqliteRows(sqlite,storeId),
+      ledgerSourceRevision:ledger?.source_revision,ledgerFormat:ledger?.format_version,ledgerOmittedDays:ledger?.omitted_days}:undefined);
     if (!state?.day?.date || !['tables','tickets','closedDays','stock'].every((key)=>Array.isArray(state[key]))) {
       throw new Error('The restored business snapshot is invalid');
     }
     rebuildArchiveIndex(sqlite,storeId,state,manifest.revision);
-    rebuildClosedLedger(sqlite,storeId,state,manifest.revision);
+    // V3 normalized rows are part of the encrypted canonical snapshot, not a
+    // rebuildable projection. They were validated and reassembled above.
+    // Preserve the rows exactly and invalidate old history cursors on recovery.
+    if(normalized)sqlite.prepare('UPDATE np_closed_ledger_projection SET ledger_revision=source_revision WHERE store_id=?').run(storeId);
+    else rebuildClosedLedger(sqlite,storeId,state,manifest.revision);
   }
   // Fence instructions captured before recovery without modifying canonical state, revision, or audit history.
   sqlite.prepare('UPDATE np_stores SET refund_approval_not_before=? WHERE id=?').run(Math.max(Date.now(),manifest.capturedAt),storeId);

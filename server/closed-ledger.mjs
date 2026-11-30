@@ -13,12 +13,13 @@ const historyFields=['closedDays','cancelledSettlements'];
 const arrayFields=['lines','payments','deposits'];
 const samePieces=(left,right)=>left?.length===right?.length&&(left??[]).every((value,index)=>value===right?.[index]);
 const sameEntry=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
-const tables={
+export const closedLedgerTables={
   days:{name:'np_closed_ledger_days',columns:['business_date','day_payload','snapshot_present','visit_count','cancellation_count']},
   tickets:{name:'np_closed_ledger_tickets',columns:['business_date','ordinal','record_kind','record_id','ticket_id','ticket_number','status','settlement_revision','total_yen','array_mask','line_count','payment_count','deposit_count','ticket_payload','cancellation_payload']},
   lines:{name:'np_closed_ledger_lines',columns:['business_date','record_ordinal','ordinal','line_id','menu_id','quantity','unit_price_yen','total_yen','cancelled_at','line_payload']},
   tenders:{name:'np_closed_ledger_tenders',columns:['business_date','record_ordinal','tender_kind','ordinal','tender_id','method','amount_yen','card_fee_yen','tender_payload']},
 };
+const tables=closedLedgerTables;
 
 // Keep references to unchanged days; their full entity rows are not rebuilt
 // for a live order or on a correction to a different business date.
@@ -109,9 +110,9 @@ function rowWriter(db,storeId,table,condition,conditionArgs){
 // A writer from an older version cannot mark this projection fresh. When the
 // closed history is unchanged, only the source revision fence advances.
 export function closedLedgerStatements(db,storeId,next,previous,storage,previousStorage,revision,condition,conditionArgs){
-  const fresh=previousStorage?.ledgerSourceRevision===revision-1&&previousStorage?.ledgerFormat===formatVersion&&
+  const fresh=!(storage.format===3&&previousStorage?.format!==3)&&previousStorage?.ledgerSourceRevision===revision-1&&previousStorage?.ledgerFormat===formatVersion&&
     Number.isSafeInteger(previousStorage?.ledgerRevision)&&Number.isSafeInteger(previousStorage?.ledgerOmittedDays);
-  const unchanged=fresh&&previousStorage.format===2&&historyFields.every(field=>samePieces(storage.fields.get(field),previousStorage.fields.get(field)));
+  const unchanged=fresh&&[2,3].includes(previousStorage.format)&&historyFields.every(field=>samePieces((storage.compareFields??storage.fields).get(field),(previousStorage.compareFields??previousStorage.fields).get(field)));
   if(unchanged)return [prepared(db,`UPDATE np_closed_ledger_projection SET source_revision=? WHERE store_id=? AND ${condition}`,revision,storeId,...conditionArgs)];
   const current=locateDays(next),prior=fresh?locateDays(previous):null;
   const changed=fresh?[...new Set([...current.entries.keys(),...prior.entries.keys()])].filter(date=>!sameEntry(current.entries.get(date),prior.entries.get(date))):[...current.entries.keys()];
@@ -198,6 +199,76 @@ function recordResponse(record,kind){
     text(tender.method)!==record.method||integer(tender.cardFee)!==record.card_fee_yen)throw incomplete();
   return {ordinal:record.ordinal,tenderId:record.tender_id,method:record.method,amountYen:record.amount_yen,cardFeeYen:record.card_fee_yen,tender};
 }
+// Authoritative V3 history is opt-in: preserve the full closed-day array in
+// V2 whenever a legacy record cannot be represented without loss. Cancellation
+// records remain canonical in their original top-level array for now.
+export function normalizableClosedHistory(state){
+  const {entries,invalidDays}=locateDays(state);
+  return invalidDays===0&&entries.size>0&&[...entries.values()].every(entry=>normalizeClosedLedgerDay(entry)!==null);
+}
+
+// Reassemble V3 rows from the *same* SQL snapshot as the state manifest.
+// Validate every tuple against its typed columns and reject missing/extra rows.
+export function reconstructClosedHistory(rows,dates){
+  try{
+    if(!Array.isArray(dates)||new Set(dates).size!==dates.length||!dates.every(isReportDate))throw incomplete();
+    const groups=new Map();
+    const objectRows=(key)=>{
+      const table=tables[key],list=rows.filter(row=>row.row_kind===key).map(row=>{
+        const values=JSON.parse(row.payload);if(!Array.isArray(values)||values.length!==table.columns.length)throw incomplete();
+        return Object.fromEntries(table.columns.map((column,index)=>[column,values[index]]));
+      });return list;
+    };
+    if(rows.some(row=>!Object.hasOwn(tables,row.row_kind)))throw incomplete();
+    for(const row of objectRows('days')){
+      const header=dayResponse(row),date=row.business_date;
+      if(!dates.includes(date)||groups.has(date))throw incomplete();
+      groups.set(date,{header,records:new Map()});
+    }
+    if(groups.size!==dates.length)throw incomplete();
+    for(const row of objectRows('tickets')){
+      const group=groups.get(row.business_date),record=recordResponse(row,'tickets');
+      if(!group||!Number.isSafeInteger(record.ordinal)||record.ordinal<0||record.ordinal>=group.header.visitCount+group.header.cancellationCount||group.records.has(record.ordinal))throw incomplete();
+      if(record.kind!==(record.ordinal<group.header.visitCount?'visit':'cancellation'))throw incomplete();
+      const children={lines:new Map(),payments:new Map(),deposits:new Map()};group.records.set(record.ordinal,{...record,children});
+    }
+    function putChild(row,kind){
+      const record=groups.get(row.business_date)?.records.get(row.record_ordinal),child=recordResponse(row,kind),children=record?.children[kind];
+      if(!children||!Number.isSafeInteger(child.ordinal)||child.ordinal<0||child.ordinal>=record.counts[kind]||children.has(child.ordinal))throw incomplete();
+      children.set(child.ordinal,kind==='lines'?child.line:child.tender);
+    }
+    for(const row of objectRows('lines'))putChild(row,'lines');
+    for(const row of objectRows('tenders')){if(!['payment','deposit'].includes(row.tender_kind))throw incomplete();putChild(row,row.tender_kind==='payment'?'payments':'deposits');}
+    const closedDays=[],cancellations=[];
+    for(const date of dates){
+      const group=groups.get(date),{header,records}=group,visits=[];
+      if(records.size!==header.visitCount+header.cancellationCount)throw incomplete();
+      for(let ordinal=0;ordinal<records.size;ordinal++){
+        const record=records.get(ordinal);if(!record)throw incomplete();
+        const ticket=record.ticket;
+        for(const name of arrayFields){const children=record.children[name];if(children.size!==record.counts[name])throw incomplete();
+          if(record.arrays[name]){ticket[name]=Array.from({length:children.size},(_,index)=>{const value=children.get(index);if(!value)throw incomplete();return value;});}}
+        if(record.kind==='visit')visits.push(ticket);else cancellations.push({...record.cancellation,receipt:ticket});
+      }
+      if(header.ticketSnapshotsPresent)header.day.ticketSnapshots=visits;
+      closedDays.push(header.day);
+    }
+    return {closedDays,cancellations};
+  }catch(error){if(error instanceof ApiError)throw error;throw incomplete();}
+}
+
+// Cancellation JSON remains in the regular section; its closed-day copy must
+// agree with the rows used to reconstruct the authoritative closed history.
+export function closedHistoryCancellationsMatch(state,reconstructed){
+  const dates=new Set(state.closedDays.map(({date})=>date));
+  const canonical=(state.cancelledSettlements??[]).filter(row=>dates.has(row.date));
+  const expected=new Map(canonical.map(row=>[row.date+'\n'+row.id,row]));
+  const sorted=value=>Array.isArray(value)?value.map(sorted):object(value)?Object.fromEntries(Object.keys(value).sort().map(key=>[key,sorted(value[key])])):value;
+  return expected.size===canonical.length&&reconstructed.length===canonical.length&&reconstructed.every(row=>{
+    const key=row.date+'\n'+row.id,result=expected.has(key)&&JSON.stringify(sorted(expected.get(key)))===JSON.stringify(sorted(row));expected.delete(key);return result;
+  });
+}
+
 function page(rows,query,expectedCount){
   const start=(query.after??-1)+1;
   if(!Number.isSafeInteger(expectedCount)||expectedCount<0||rows.length!==Math.min(query.limit+1,Math.max(0,expectedCount-start))||

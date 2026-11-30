@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {demoClosedLedgerPage,renderArchiveHistory} from '../docs/archive-history-ui.mjs';
+import {demoArchiveCapacity,demoClosedLedgerPage,renderArchiveHistory} from '../docs/archive-history-ui.mjs';
 
 const escape=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const render=modal=>renderArchiveHistory(modal,{escape,yen:value=>`¥${value}`,button:(label,action,{id}={})=>`<button data-action="${action}" data-id="${escape(id)}">${label}</button>`});
@@ -23,4 +23,13 @@ test('detailed ledger demo pages preserve ordinals but never render a private cu
     if(kind==='payments')for(const label of ['現金','カード','QR決済'])assert.ok(html.includes(label));
   }
   const last=demoClosedLedgerPage(state,{date,kind:'lines',record:0,after:29});assert.equal(last.records.length,1);assert.equal(last.records[0].ordinal,30);assert.equal(last.nextAfter,null);
+});
+
+
+test('capacity check is a non-mutating demo estimate and discloses the aggregate limit',()=>{
+  const state={closedDays:[{date:'2026-11-01',privateNote:'NOT_DISPLAYED',ticketSnapshots:[]}],day:{status:'closed'}};
+  const before=JSON.stringify(state),capacity=demoArchiveCapacity(state);
+  assert.equal(JSON.stringify(state),before);assert.equal(capacity.closedDays,1);assert.equal(capacity.reason,'demo-estimate');
+  const html=render({capacity,result:{days:[]}});assert.match(html,/保存方式の事前確認/);assert.match(html,/端末内のデモデータの概算/);
+  assert.match(html,/容量制限/);assert.equal(html.includes('NOT_DISPLAYED'),false);
 });

@@ -1,3 +1,4 @@
+import {validCloseEvidenceSnapshot,sanitizeImportedCloseEvidence} from '../docs/close-evidence.mjs';
 import {stocktakeApprovalCommands,validStocktakeApprovalCommand,validateStocktakeApprovalSnapshot,sanitizeImportedStocktakes,projectStocktakeApproval} from '../docs/stocktake-approval.mjs';
 import {validIndividualCheckoutRequest,validIndividualCheckoutSnapshot} from '../docs/individual-checkout.mjs';
 import { terminalPaymentCommands,terminalCheckoutCommands,validTerminalPaymentCommand,validTerminalPaymentSnapshot,sanitizeImportedTerminalPayments,projectTerminalPayments } from '../docs/terminal-payments.mjs';
@@ -25,7 +26,7 @@ import { getMonthlyReportSales } from '../docs/report-period.mjs';
 import { customerWeekdays, isAssignedCustomer, isCustomerAnniversaries, isCustomerPhoto, isSeatCompanionSelection } from '../docs/customers.mjs';
 import { getRecoveryRows, isValidCashMovement } from '../docs/cash-ledger.mjs';
 import { getCashCountTotal, getCashPaymentAmount, isRegisterCashAmount } from '../docs/register-cash.mjs';
-import { isValidPrintDocument, normalizePrintSettings, validIndividualReceiptHistory } from '../docs/print-domain.mjs';
+import { isValidPrintDocument, normalizePrintSettings, validIndividualReceiptHistory, isPrintResultCommand } from '../docs/print-domain.mjs';
 import { normalizeAccountingCsv } from '../docs/accounting-csv.mjs';
 import { validPartialRefundLedger, validRefundTenderSelection } from '../docs/partial-refund.mjs';
 import { recalculatedPartialReceipt } from '../docs/engine.mjs';
@@ -51,7 +52,7 @@ import { commissionCampaignCommands, hasActiveCampaign, isCommissionCampaignComm
   validCommissionCampaignsSnapshot,validLineCampaignSnapshot,validCampaignLineSources } from '../docs/commission-campaigns.mjs';
 
 export const roles = new Set(['admin', 'manager', 'staff', 'cast', 'trainee']);
-const staffCommands = [...terminalCheckoutCommands,'issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','staffClockIn','staffClockOut','seat', 'move', 'order', 'extend', 'extendOverdue', 'deposit', 'settle', 'depart', 'serve', 'kitchenStage', 'issuePrintDocument', 'saveTicketNote',
+const staffCommands = [...terminalCheckoutCommands,'issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','staffClockIn','staffClockOut','seat', 'move', 'order', 'extend', 'extendOverdue', 'deposit', 'settle', 'depart', 'serve', 'kitchenStage', 'issuePrintDocument','recordPrintResult', 'saveTicketNote',
   'syncAutoExtensions', 'setTableAutoExtension', 'pauseVisitAutoExtension', 'resumeVisitAutoExtension', 'setTicketCustomer','setTicketCompanion','changeCastRotation',
   'saveFloorBooking','markFloorBookingArrival','closeFloorBooking'];
 const managerCommands = [...staffCommands, 'setMenuSoldOut', 'splitTicket', 'mergeTicket','partialSettleTicket', ...procurementManagerCommands, 'open', 'close', 'discount', 'stockAdjust', 'recordStockOperation','requestStocktake','reviewStocktake', 'cancelDeposit', 'cancelLine', 'void', 'adjustTicketEnd',
@@ -116,6 +117,7 @@ export function verifyCommand(role, command, state, profileId) {
     400,'invalid-command','歩合キャンペーンの入力内容を確認してください。');
   if (isFloorBookingCommand(command.type)) requireCondition(isValidFloorBookingCommand(command),
     400,'invalid-command','予約・待機の入力内容を確認してください。');
+  if(command.type==='recordPrintResult')requireCondition(isPrintResultCommand(command),400,'invalid-command','印刷結果と理由を確認してください。');
   if (isTicketTransferCommand(command.type)) requireCondition(isValidTicketTransferCommand(command),400,'invalid-command','伝票分割・統合・先行会計の入力内容を確認してください。');
   if(command.type==='reviewOperationalAlert')requireCondition(typeof command.alertId==='string'&&command.alertId.length<=512&&typeof command.reason==='string'&&command.reason.trim().length>0&&command.reason.trim().length<=120,400,'invalid-command','確認内容を入力してください。');
   if (command.type === 'kitchenStage') requireCondition(validKitchenCommand(command),400,'invalid-command','厨房の操作内容を確認してください。');
@@ -504,6 +506,7 @@ export function projectState(state, role, actorUid, profileId) {
   if (role === 'cast') return getCastWorkspace(state,actorUid);
   if (role !== 'manager' && role !== 'staff') return null;
   const next = structuredClone(state);
+  for(const day of next.closedDays??[])delete day.closeEvidence;
   projectTerminalPayments(next,role,roleAllowsCommand(state,role,{type:'settle'},profileId),actorUid);
   if (!roleAllowsCommand(state,role,{type:'reviewGuestOrderRequest'},profileId)) delete next.guestOrders;
   if (role === 'staff' || !roleGroupAllowed(state,role,'staffing',profileId)) {
@@ -554,7 +557,7 @@ export function projectState(state, role, actorUid, profileId) {
   for (const ticket of allSnapshotTickets(next)) delete ticket.settledBy;
   if (next.printDocuments) {
     next.printDocuments = next.printDocuments.filter(({ date }) => role === 'manager' || date === state.day.date)
-      .map((document) => document.actor?.id === actorUid ? document : printDocumentMetadata(document));
+      .map((document) => document.actor?.id === actorUid ? {...document,...(document.delivery&&{delivery:{...document.delivery,events:document.delivery.events.map(event=>event.actor?.id===actorUid?event:{status:event.status,at:event.at})}})} : printDocumentMetadata(document));
   }
   const assigned = new Set(role === 'manager' ? (state.customers ?? [])
     .filter((customer) => isAssignedCustomer(state, customer, actorUid)).map(({id}) => id) : []);
@@ -924,8 +927,9 @@ function validArchivedCash(day) {
       && ['cash', 'card', 'qr'].every((name) => validTotal(day[key][name]))));
 }
 
-function printDocumentMetadata({ id, ticketId, ticketNumber, date, kind, version, number, at, individual }) {
-  return { id, ticketId, ticketNumber, date, kind, version, number, at, ...(individual&&{individual}) };
+function printDocumentMetadata({ id, ticketId, ticketNumber, date, kind, version, number, at, individual,delivery }) {
+  return { id, ticketId, ticketNumber, date, kind, version, number, at, ...(individual&&{individual}),
+    ...(delivery&&{delivery:{mode:delivery.mode,width:delivery.width,events:delivery.events.map(({status,at})=>({status,at}))}}) };
 }
 
 function validPrintDocuments(state, operatingDates) {
@@ -955,6 +959,7 @@ export function validateSnapshot(state) {
       && (day.ticketSnapshots === undefined || (uniqueRecords(day.ticketSnapshots) && day.ticketSnapshots.every(validTicket))))
     && (state.cancelledSettlements === undefined || (uniqueRecords(state.cancelledSettlements)
       && state.cancelledSettlements.every(validCancelledSettlement)))
+    && validCloseEvidenceSnapshot(state)
     && validAlertThresholds(state.alertThresholds)
     && validCustomerRankSettings(state.customerRankSettings)
     && validHelpCompensationSnapshot(state)
@@ -1036,6 +1041,7 @@ export function validateSnapshot(state) {
     throw new ApiError(400, 'invalid-snapshot', message);
   }
   const migrated = structuredClone(state);
+  sanitizeImportedCloseEvidence(migrated);
   sanitizeImportedProcurement(migrated);
   sanitizeImportedStocktakes(migrated);
   sanitizeImportedCarry(migrated);
@@ -1081,7 +1087,8 @@ export function validateSnapshot(state) {
       const source = 'ブラウザー移行 · ';
       const label = actor.label.startsWith(source) ? actor.label : source + actor.label;
       return {...printDocumentMetadata(document), recipient, purpose,
-        actor:{id:'imported-browser',label:label.slice(0, 320),role:actor.role}};
+        actor:{id:'imported-browser',label:label.slice(0, 320),role:actor.role},
+        ...(document.delivery&&{delivery:{...document.delivery,events:document.delivery.events.map(event=>({...event,actor:{id:'imported-browser',label:(event.actor.label.startsWith(source)?event.actor.label:source+event.actor.label).slice(0,320),role:event.actor.role}}))}})};
     });
   }
   for (const customer of migrated.customers ?? []) delete customer.createdByUid;

@@ -1,3 +1,5 @@
+import {parseMerchantCsv,reconcileMerchant,merchantTemplate,syntheticMerchantCsv,merchantResultCsv} from './merchant-reconciliation.mjs';
+import {renderMerchantReconciliation} from './merchant-reconciliation-ui.mjs';
 import {createProtectedDraftVault,openProtectedDraftCache} from './protected-order-drafts.mjs';
 import {orderDraftIdentity,orderDraftLifetime} from './order-drafts.mjs';
 import {createOrderDraftStore,orderDraftScope,orderDraftVisit,captureOrderForm,restoreOrderForm,demoOrderDraftKey} from './order-drafts.mjs';
@@ -75,7 +77,8 @@ import { cashMovementCategories, cashMovementKinds, editableCashMovement, getCas
 import { cashAccountOptions, readCashAccounts, renderCashAccountRow, renderCashAccounts, vaultBalance } from './cash-accounts.mjs';
 import { buildCashMovementCsv, getCashReport } from './cash-report.mjs';
 import { purchaseCancellationBlocker } from './inventory-operations.mjs';
-import { findPrintableTicket, getPrintAutoKind, getPrintDocuments, getPrintSettings, getPrintTenderReceived, individualReceiptKind, individualPaymentReceiptBasis, canIssueIndividualPaymentReceipt } from './print-domain.mjs';
+import { renderPrintHistory,renderPrintResult,printHistoryPageSize } from './print-history-ui.mjs';
+import { findPrintableTicket, getPrintAutoKind, getPrintDocuments, getPrintSettings, getPrintTenderReceived, individualReceiptKind, individualPaymentReceiptBasis, canIssueIndividualPaymentReceipt,canRecordPrintResult } from './print-domain.mjs';
 import { printDocumentTitles, printSettingsDocumentKinds, renderDailyPayReceipt, renderExtensionQuote, renderPrintOptions, renderPrintPreview, renderPrintSettings, renderPrintTest } from './print-ui.mjs';
 import { eposReceiptDocuments, epsonAssistantLink, makeEposReceipt, readReceiptPrinter, receiptPrinterFromForm,
   renderReceiptPrinterFields, saveReceiptPrinter, sendEposLan } from './receipt-printer.mjs';
@@ -100,7 +103,7 @@ import * as payrollUI from './payroll-ui.mjs';
 import { getPayrollVariables } from './payroll-formula.mjs';
 import { renderTicketHistory, bindTicketHistory, selectTicketHistoryTable } from './ticket-history.mjs';
 import { archivePage,buildArchiveProjection } from './archive-history.mjs';
-import { renderArchiveHistory,demoClosedLedgerPage } from './archive-history-ui.mjs';
+import { renderArchiveHistory,demoClosedLedgerPage,demoArchiveCapacity } from './archive-history-ui.mjs';
 import { readShiftForm, renderShiftEditor, renderShifts } from './shifts-ui.mjs';
 import { castDutyModes, getAssignableCast, getCastDutyMode } from './cast-duty.mjs';
 import { activeCastAssignments, splitCastRotation } from './cast-rotation.mjs';
@@ -603,6 +606,7 @@ function refundActor(){return cloudState.store?{id:cloudState.user?.uid,label:cl
 function approvalPage(){page='refund-approvals';history.replaceState(null,'','#refund-approvals');window.scrollTo(0,0);}
 function permittedAction(action) {
   if (isDeviceLocked()) return false;
+  if(action.startsWith('merchant-'))return currentRole()==='admin'&&!cloudState.coldOffline&&(!cloudState.store||cloudState.status==='synced'&&cloudState.store.hasState);
   if(action.startsWith('archive-'))return currentRole()==='admin'&&!cloudState.coldOffline&&(!cloudState.store||cloudState.status==='synced'&&cloudState.store.hasState);
   if ((action === 'floor-queue' || action.startsWith('floor-booking-') || action === 'floor-wait-new')
     && (cloudState.coldOffline || cloudState.store && cloudState.status === 'offline')) return false;
@@ -618,6 +622,7 @@ function permittedAction(action) {
   if (cloudState.coldOffline && (action === 'close' && !state.offlineCloseSummary
     || action.startsWith('rotation-') && !state.offlineRotation)) return false;
   const store = cloudState.store;
+  if(action==='print-history-result'&&store&&cloudState.status!=='synced')return false;
   if (action.startsWith('practice-')) return !store;
   if (demoPractice && (action.startsWith('cloud-') || action.startsWith('demo-'))) return false;
   if (store && (!cloudState.state || !store.hasState)) return action === 'dismiss' || action.startsWith('cloud-');
@@ -761,6 +766,8 @@ function renderTop() {
     ${isOpen && activeReport ? button('閉店処理','close',{glyph:'checkout'}) : ''}
     ${page==='commission'?button('期間別歩合','commission-campaigns',{glyph:'settings'}):''}
     ${page==='tickets'?button('締め済み履歴を分割表示','archive-open',{glyph:'calendar'}):''}
+    ${['floor','tickets'].includes(page)?button('印刷結果管理','print-history',{glyph:'printer'}):''}
+    ${['reports','cash'].includes(page)?button('決済明細照合','merchant-open',{glyph:'wallet'}):''}
     ${page === 'stock' ? button('発注・仕入先','procurement',{glyph:'box'}) + button('品目設定', 'stock-settings', { glyph: 'settings' }) : ''}${demoPractice ? '' : renderCloudEntry(cloudModel(), {escape, icon})}</div></header>`;
 }
 
@@ -1119,6 +1126,7 @@ function renderDetail(notices, now) {
     <div class="detail-actions">${!settled ? `${button('注文','order',{glyph:'plus',tone:'secondary',id:ticket.id})}${button('延長','extend',{glyph:'clock',id:ticket.id,disabled:!extensionPlans().length})}${button(openTerminalPlan(state,ticket.id)?'端末決済結果を確認':'会計へ進む','settle',{glyph:'arrow-right',tone:'primary',id:ticket.id,cls:'btn-block',disabled:Boolean(requested)})}` : `${button('会計内訳','receipt',{glyph:'ticket',id:ticket.id,cls:'btn-block'})}${button('退店・卓を解放','depart',{glyph:'checkout',tone:'primary',id:ticket.id,cls:'btn-block'})}`}</div>
     ${!settled && (permittedAction('ticket-split') || permittedAction('ticket-merge')) ? `<div class="ops-actions">${button('伝票分割','ticket-split',{id:ticket.id,tone:'quiet'})}${button('伝票統合','ticket-merge',{id:ticket.id,tone:'quiet'})}${ticket.guests>1?button('同卓先行会計','ticket-partial-settle',{id:ticket.id,tone:'secondary',glyph:'wallet'}):''}</div>` : ''}
     ${!settled?state.tickets.filter(row=>row.sameTableCheckout&&row.splitFrom?.ticketId===ticket.id&&row.status==='departed').map(row=>`<div class="ops-actions">${button(`先行会計 No. ${row.number} · ${row.guests}名 ／ ${yen(row.settlement.total)}`,'receipt',{id:row.id,tone:'quiet',glyph:'ticket'})}</div>`).join(''):''}
+    ${permittedAction('print-history')?`<div class="ops-actions">${button('印刷状況','print-history',{glyph:'printer',tone:'quiet'})}</div>`:''}
     ${!settled && permittedAction('void') ? `<div class="ops-actions">${button('未会計伝票を取消','void',{glyph:'x',tone:'quiet',id:ticket.id})}</div>` : ''}</div></aside>`;
 }
 
@@ -1351,7 +1359,7 @@ function cloudUpdated(next) {
   else if(before.user?.uid&&next.user?.uid!==before.user.uid)orderDraftStore.retainCloudUser(next.user?.uid??null);
   if(next.store&&next.user?.uid&&contextChanged)orderDraftStore.discardCloudRole(next.user.uid,next.store.id,next.store.role,next.store.profileId??'');
   if((accountChanged||next.store&&!next.state)&&dialog.open&&modal?.type==='order')dialog.close();
-  if(dialog.open&&modal?.type==='archive-history'&&(contextChanged||accountChanged||next.coldOffline||next.store&&(!next.state||next.status!=='synced')))dialog.close();
+  if(dialog.open&&['archive-history','print-history','print-result','merchant-reconciliation'].includes(modal?.type)&&(contextChanged||accountChanged||next.coldOffline||next.store&&(!next.state||next.status!=='synced')))dialog.close();
   if (next.store && next.state && next.store.role !== 'cast') state = next.state;
   else if (next.store && (contextChanged || (before.state && before.store?.role !== 'cast'))) state = createDemo('closed');
   else if (before.store && !next.store) state = loadState();
@@ -1393,10 +1401,10 @@ function cloudUpdated(next) {
     modal.revision=next.revision;paintDialog();
   }
   if (dialog.open && modal?.type === 'cloud-sync-review' && (before.pending !== next.pending || before.conflict !== next.conflict)) paintDialog();
-  if(dialog.open&&modal?.type==='cloud'&&!cloudBusy&&(before.mfaChallenge!==next.mfaChallenge||before.mfaEnrollment!==next.mfaEnrollment))paintDialog();
+  if(dialog.open&&modal?.type==='cloud'&&!cloudBusy&&(before.mfaChallenge!==next.mfaChallenge||before.mfaEnrollment!==next.mfaEnrollment||before.mfaRequirement!==next.mfaRequirement))paintDialog();
   if (accountChanged && dialog.open && modal?.type === 'cloud-groups' && !modal.demo) dialog.close();
   if (contextChanged || before.state !== next.state || before.status !== next.status
-    || before.pending !== next.pending || accountChanged) render({preserveFocus: true});
+    || before.pending !== next.pending || before.mfaRequirement!==next.mfaRequirement || accountChanged) render({preserveFocus: true});
   if (before.status === 'offline' && next.status === 'ready' && !next.store && next.stores.length > 0) void restoreCloud();
 }
 
@@ -1601,6 +1609,12 @@ async function cloudAction(action, target) {
       case 'cloud-mfa-resolve':
         await cloud.resolveMfaSignIn({factorId:value('cloud-mfa-factor'),code:value('cloud-mfa-code')});
         break;
+      case 'cloud-mfa-stepup-email':
+      case 'cloud-mfa-stepup-google':
+        await cloud.beginMfaStepUp({method:action.endsWith('google')?'google':'email',password:String(values.get('cloud-mfa-stepup-password')??'')});break;
+      case 'cloud-mfa-stepup-resolve':
+        await cloud.resolveMfaStepUp({factorId:value('cloud-mfa-factor'),code:value('cloud-mfa-code')});
+        cloudMessage='二段階本人確認が完了しました。元の操作内容を再確認してから実行してください。';break;
       case 'cloud-mfa-cancel':
         cloud.cancelMfa();break;
       case 'cloud-mfa-enroll-email':
@@ -2165,6 +2179,15 @@ async function loadArchiveHistory(query={}){
   finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
 }
 
+async function inspectArchiveCapacity(){
+  const active=modal;if(active?.type!=='archive-history'||active.loading||!permittedAction('archive-search'))return;
+  active.loading=true;active.capacityError='';active.capacity=null;paintDialog();
+  try{const capacity=cloudState.store?await cloud.inspectClosedHistory():demoArchiveCapacity(state);
+    if(modal===active&&dialog.open&&permittedAction('archive-search'))active.capacity=capacity;
+  }catch(error){if(modal===active&&dialog.open)active.capacityError=error.message;}
+  finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
+}
+
 function captureDemoLedger(date){return structuredClone({closedDays:(state.closedDays??[]).filter(day=>day?.date===date),
   cancelledSettlements:(state.cancelledSettlements??[]).filter(row=>row?.date===date)});}
 
@@ -2608,6 +2631,15 @@ function paintDialog(layoutFileInput) {
     case 'billing-settings':
       present('延長・カード設定',renderBillingSettings(modal.billingTab),'設定を保存',{style:'ops-modal billing-dialog'});
       return;
+    case 'merchant-reconciliation':
+      present('決済明細照合',renderMerchantReconciliation(modal,{escape,button,yen},!cloudState.store),null,{style:'ops-modal modal-wide'});return;
+    case 'print-history':
+      present('印刷結果管理',renderPrintHistory(state,modal.history,refundActor(),currentRole()!=='staff'&&currentRoleAllows('reports'),{escape,button}),null,{style:'ops-modal'});return;
+    case 'print-result': {
+      const row=(state.printDocuments??[]).find(item=>item.id===modal.printDocumentId);
+      if(!row||!canRecordPrintResult(row,refundActor(),state.day.date)){present('印刷結果の記録','<p class="notice">印刷結果を記録できません。</p>',null);return;}
+      present('印刷結果の記録',renderPrintResult(row,{escape}),'結果を記録',{style:'ops-modal'});return;
+    }
     case 'print-settings':
       present('印刷設定',renderPrintSettings(getPrintSettings(state),{escape})
         + renderReceiptPrinterFields(localReceiptPrinter(),{escape}),'印刷設定を保存',{style:'ops-modal np-print-dialog'});
@@ -3545,9 +3577,9 @@ function receiptPrinterHandoff(link) {
     <a class="btn btn-primary" href="${escape(link)}">Epson TM Print Assistantを開く</a>`;
 }
 
-async function printThermalReceipt(html,width,settings = localReceiptPrinter(),{test = false} = {}) {
+async function printThermalReceipt(html,width,settings = localReceiptPrinter(),{test = false,tracked=false} = {}) {
   if (isDeviceLocked()) return;
-  if (settings.mode === 'browser') { printMarkup(html); return; }
+  if (settings.mode === 'browser') { printMarkup(html); if(tracked)toast('用紙を確認し、印刷結果管理から結果を記録してください。');return; }
   const scope = receiptPrinterScope();
   const active = modal;
   try {
@@ -3568,7 +3600,7 @@ async function printThermalReceipt(html,width,settings = localReceiptPrinter(),{
       return;
     }
     await sendEposLan(settings,data);
-    if (scope === receiptPrinterScope() && !isDeviceLocked()) toast('プリンターから印刷完了の応答がありました。');
+    if (scope === receiptPrinterScope() && !isDeviceLocked()) toast(tracked?'プリンターの応答がありました。用紙を確認し、印刷結果管理に記録してください。':'プリンターから印刷完了の応答がありました。');
   } catch (error) {
     if (scope !== receiptPrinterScope() || isDeviceLocked()) return;
     if (test && dialog.open && modal === active) showError(error.message);
@@ -3588,16 +3620,18 @@ function printMarkup(html) {
 }
 
 async function issuePrintDocument(options) {
+  const context={storeId:cloudState.store?.id,uid:cloudState.user?.uid,role:currentRole(),profileId:currentProfileId()},transport=localReceiptPrinter();
+  const sameScope=()=>!isDeviceLocked()&&context.storeId===cloudState.store?.id&&context.uid===cloudState.user?.uid&&context.role===currentRole()&&context.profileId===currentProfileId();
   const {printTicketId:ticketId, printDate:date, printKind:kind,
     printRecipient:recipient, printPurpose:purpose,printPersonIndex:personIndex,printIndividualAmount:expectedIndividualAmount,printIndividualRevision:expectedIndividualRevision} = options;
-  const next = await commit({type:'issuePrintDocument',ticketId,date,kind,recipient,purpose,...(kind===individualReceiptKind&&{personIndex,expectedIndividualAmount,expectedIndividualRevision})});
-  if (!next) return;
+  const next = await commit({type:'issuePrintDocument',ticketId,date,kind,recipient,purpose,transport:transport.mode,paperWidth:Number(options.printWidth),...(kind===individualReceiptKind&&{personIndex,expectedIndividualAmount,expectedIndividualRevision})});
+  if (!next||!sameScope()) return;
   const ticket = findPrintableTicket(next,ticketId,date);
   const entry = ticket && getPrintDocuments(next,ticket,date,kind,personIndex).at(-1);
   if (!entry) return;
   const issuedOptions = {...options,printRecipient:entry.recipient ?? recipient,printPurpose:entry.purpose ?? purpose};
   const document = printData(next,ticket,issuedOptions,entry);
-  void printThermalReceipt(renderPrintPreview(document,{escape,yen}),document.settings.width);
+  void printThermalReceipt(renderPrintPreview(document,{escape,yen}),document.settings.width,transport,{tracked:true});
 }
 
 async function settleAndPrint(command) {
@@ -4333,20 +4367,26 @@ function openTicket(id) {
   go('floor');
 }
 
-function refreshTicketTransfer() {
+function refreshTicketTransfer(event) {
   if(!['ticket-split','ticket-merge','ticket-partial-settle'].includes(modal?.type))return;
   const output=dialog.querySelector('#ticket-transfer-preview'),submit=dialog.querySelector('#submit-dialog');
   if(!output||!submit)return;
+  const confirmation=dialog.querySelector('[name=partialCheckoutExternalConfirmed]');
+  const confirmationLabel=confirmation?.closest('[data-partial-external-confirm]');
+  if(confirmation&&event?.target?.name&&event.target.name!=='partialCheckoutExternalConfirmed'&&event.target.name!=='reason')confirmation.checked=false;
   try {
     const mode=modal.type==='ticket-partial-settle'?'partial':modal.type==='ticket-split'?'split':'merge';
     const command=readTicketTransferAction(dialog.querySelector('#dialog-form'),mode,modal.ticketId,{preview:true});
     const next=previewTicketTransfer(state,command,Date.now(),{...demoActor(),role:currentRole()});
     modal.transferPreview=next;
-    output.innerHTML=renderTicketTransferPreview(next,mode,{yen,cashReceived:command.cashReceived});
-    submit.disabled=false;
+    output.innerHTML=renderTicketTransferPreview(next,mode,{yen,escape});
+    const requiresConfirmation=mode==='partial'&&command.nonCashPayments?.length>0;
+    if(confirmationLabel)confirmationLabel.hidden=!requiresConfirmation;
+    submit.disabled=requiresConfirmation&&!command.externalTenderConfirmed;
   } catch(error){
     modal.transferPreview=null;
     output.innerHTML=`<p class="ops-highlight" role="alert">${escape(error.message)}</p>`;
+    if(confirmationLabel)confirmationLabel.hidden=true;
     submit.disabled=true;
   }
 }
@@ -4354,7 +4394,8 @@ function refreshTicketTransfer() {
 async function finalizeSameTableCheckout(command,preview){
   const ids=new Set(state.tickets.map(row=>row.id));
   const next=await commit({...command,expectedSourceTotal:preview.sourceQuote.total,expectedTargetTotal:preview.targetQuote.total,
-    expectedSourceDue:preview.sourceQuote.remaining,expectedTargetDue:preview.targetQuote.remaining,expectedSourceGuests:preview.source.guests+preview.target.guests},
+    expectedSourceDue:preview.sourceQuote.remaining,expectedTargetDue:preview.targetQuote.remaining,expectedSourceGuests:preview.source.guests+preview.target.guests,
+    expectedCardFee:preview.paymentPlan.cardFee,expectedPaymentFees:preview.paymentPlan.fees},
     '先行会計と退店を確定しました。残りのお客様は同じ卓に滞在中です。',(updated)=>{
       const source=updated.tickets.find(row=>row.id===command.ticketId&&row.status==='open');
       if(source){revealTable(source.tableIds[0]);area=null;filter='all';mobileDetails=true;}
@@ -4556,6 +4597,7 @@ function clickAction(target) {
   }
   if(action.startsWith('archive-')&&modal?.type==='archive-history'&&!modal.loading){
     const result=modal.result;
+    if(action==='archive-storage-check'){void inspectArchiveCapacity();return;}
     if(action==='archive-ledger-open'&&result?.day){void loadArchiveLedger({date:result.day.date,reset:true});return;}
     if(action.startsWith('archive-ledger-')&&modal.ledger){
       const ledger=modal.ledger;
@@ -4715,6 +4757,41 @@ function clickAction(target) {
   if (action === 'ops-guide-explain') { void explainGuideTopic(id,target); return; }
   if (action.startsWith('line-notifications')) { void handleLineSettings(action,target); return; }
   if (['ops-settings','print-settings','ops-notices','set-schedule','calculation-settings','role-policy'].includes(action)) { openDialog(action); return; }
+  if(action==='merchant-open'){openDialog('merchant-reconciliation',{period:{start:state.day.date,end:state.day.date},csv:'',limit:30});return;}
+  if(action.startsWith('merchant-')&&modal?.type==='merchant-reconciliation'){
+    const active=modal,period={start:dialog.querySelector('[name=merchantStart]')?.value,end:dialog.querySelector('[name=merchantEnd]')?.value};
+    if(action==='merchant-template'){downloadFile('NP-POS_決済明細照合_ひな型.csv','\uFEFF'+merchantTemplate(),'text/csv;charset=utf-8');return;}
+    if(action==='merchant-sample'&&!cloudState.store){try{active.csv=syntheticMerchantCsv(state,period);active.period=period;active.result=null;paintDialog();}catch(error){showError(error.message);}return;}
+    if(action==='merchant-more'&&active.result){active.limit+=30;paintDialog();return;}
+    if(action==='merchant-export'&&active.result){
+      if(!cloudState.store&&pendingStorage||active.source!==state||active.period.start!==period.start||active.period.end!==period.end||active.csv!==dialog.querySelector('[name=merchantCsv]')?.value||dialog.querySelector('[name=merchantFile]')?.files?.length){showError('営業データまたは入力が変わりました。再照合してからCSVを保存してください。');return;}
+      downloadFile(`NP-POS_決済照合_${period.start}_${period.end}.csv`,merchantResultCsv(active.result),'text/csv;charset=utf-8');return;
+    }
+    if(action==='merchant-compare'&&!active.loading){
+      const source=state,context={storeId:cloudState.store?.id,uid:cloudState.user?.uid,revision:cloudState.revision};
+      const input=dialog.querySelector('[name=merchantCsv]')?.value??'',file=dialog.querySelector('[name=merchantFile]')?.files?.[0];
+      active.loading=true;target.disabled=true;
+      void (async()=>{try{
+        if(file&&file.size>1_000_000)throw new Error('決済CSVは1MB以内にしてください。');
+        const csv=file?await file.text():input;
+        if(modal!==active||!dialog.open||!permittedAction('merchant-compare'))return;
+        if(!cloudState.store&&pendingStorage||source!==state||context.storeId!==cloudState.store?.id||context.uid!==cloudState.user?.uid||context.revision!==cloudState.revision)throw new Error('営業データが更新されました。再照合してください。');
+        active.result=reconcileMerchant(source,period,parseMerchantCsv(csv));active.source=source;active.period=period;active.csv=csv.replace(/\r\n?/g,'\n');active.limit=30;paintDialog();
+      }catch(error){if(modal===active&&dialog.open){active.result=null;active.period=period;active.csv=file?'':input;paintDialog();showError(error.message);}}finally{active.loading=false;if(target.isConnected)target.disabled=false;}})();return;
+    }
+  }
+  if(action==='print-history'){openDialog('print-history',{history:{date:state.day.date,status:'all',limit:printHistoryPageSize}});return;}
+  if(modal?.type==='print-history'){
+    if(action==='print-history-filter'){
+      const date=currentRole()!=='staff'&&currentRoleAllows('reports')?(dialog.querySelector('[name=printHistoryDate]')?.value||state.day.date):state.day.date;
+      const status=dialog.querySelector('[name=printHistoryStatus]')?.value||'all';modal.history={date,status,limit:printHistoryPageSize};paintDialog();return;
+    }
+    if(action==='print-history-more'){modal.history.limit+=printHistoryPageSize;paintDialog();return;}
+    if(action==='print-history-result'){
+      const row=(state.printDocuments??[]).find(item=>item.id===id);
+      if(row&&canRecordPrintResult(row,refundActor(),state.day.date)&&(row.date===state.day.date||currentRoleAllows('reports')))openDialog('print-result',{printDocumentId:id,history:modal.history});return;
+    }
+  }
   if (action === 'print-test' && modal?.type === 'print-settings' && permittedAction('print-settings')) {
     printMarkup(renderPrintTest(dialog.querySelector('[name=printWidth]').value));
     return;
@@ -5998,7 +6075,9 @@ function submitDialog(form) {
         || preview.targetQuote.total!==modal.transferPreview.targetQuote.total) throw new Error('金額が更新されました。確認画面を開き直してください。');
       if(mode==='partial'){
         if(preview.sourceQuote.remaining!==modal.transferPreview.sourceQuote.remaining||preview.targetQuote.remaining!==modal.transferPreview.targetQuote.remaining
-          ||preview.source.guests!==modal.transferPreview.source.guests||preview.target.guests!==modal.transferPreview.target.guests)throw new Error('人数・未収額が更新されました。画面を開き直してください。');
+          ||preview.source.guests!==modal.transferPreview.source.guests||preview.target.guests!==modal.transferPreview.target.guests
+          ||JSON.stringify(preview.paymentPlan)!==JSON.stringify(modal.transferPreview.paymentPlan))throw new Error('人数・未収額・決済内訳が更新されました。画面を開き直してください。');
+        if(command.nonCashPayments.length&&!command.externalTenderConfirmed)throw new Error('外部端末で受け取った金額を確認してください。');
         void finalizeSameTableCheckout(command,preview);break;
       }
       commit({...command,expectedSourceTotal:preview.sourceQuote.total,expectedTargetTotal:preview.targetQuote.total},
@@ -6145,6 +6224,14 @@ function submitDialog(form) {
     case 'cash-accounts':
       commit({type:'saveCashAccounts',accounts:readCashAccounts(form)},'金庫と出金先を保存しました。');
       break;
+    case 'print-result': {
+      const row=(state.printDocuments??[]).find(item=>item.id===modal.printDocumentId),history={...modal.history};
+      if(!permittedAction('print-history-result')||!row||!canRecordPrintResult(row,refundActor(),state.day.date)||row.date!==state.day.date&&!currentRoleAllows('reports')){showError('印刷結果を記録できません。');break;}
+      const context={storeId:cloudState.store?.id,uid:cloudState.user?.uid,role:currentRole(),profileId:currentProfileId()};
+      void commit({type:'recordPrintResult',documentId:row.id,date:row.date,status:value('printResultStatus'),reason:value('printResultReason')},'印刷結果を記録しました。').then(next=>{
+        if(next&&!isDeviceLocked()&&!dialog.open&&context.storeId===cloudState.store?.id&&context.uid===cloudState.user?.uid&&context.role===currentRole()&&context.profileId===currentProfileId())openDialog('print-history',{history});
+      });break;
+    }
     case 'print-document':
       void issuePrintDocument({...modal,printWidth:numeric('printWidth'),
         printRecipient:value('printRecipient') ?? '',printPurpose:value('printPurpose') ?? ''});
@@ -6466,7 +6553,7 @@ dialog.addEventListener('change', (event) => {
   }
   if(modal?.type==='store-settings'&&event.target.hasAttribute('data-menu-image-file')){void readProductImageInput(event.target);return;}
   if(modal?.type==='procurement-request'&&event.target.name==='poStockId'){updatePurchaseLineDefault(state,event.target.closest('[data-procurement-line]'));return;}
-  if(['ticket-split','ticket-merge','ticket-partial-settle'].includes(modal?.type))refreshTicketTransfer();
+  if(['ticket-split','ticket-merge','ticket-partial-settle'].includes(modal?.type))refreshTicketTransfer(event);
   const {name,value,checked} = event.target;
   if (modal?.type==='floor-queue'&&name==='floorQueueDate'&&/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     modal.queueDate=value; paintDialog(); return;
@@ -6750,7 +6837,7 @@ dialog.addEventListener('input',(event)=> {
   if(modal?.type==='order'&&!event.isComposing)queueMicrotask(()=>{if(modal?.type==='order'&&dialog.open)persistOrderDraft();});
   if(modal?.type==='partial-refund-line'&&event.target.name?.startsWith('partialRefund_'))syncPartialRefundMix(modal.partialRefundChoices?.find(row=>row.quantity===modal.partialRefundExpected?.refundQuantity));
   if(modal?.type==='partial-refund-line'&&event.target.name==='partialRefundRow')syncPartialRefundRows(modal.partialRefundChoices?.find(row=>row.quantity===modal.partialRefundExpected?.refundQuantity));
-  if(['ticket-split','ticket-merge','ticket-partial-settle'].includes(modal?.type))refreshTicketTransfer();
+  if(['ticket-split','ticket-merge','ticket-partial-settle'].includes(modal?.type))refreshTicketTransfer(event);
   if (modal?.type === 'seat' && event.target.name === 'arrivedAt') refreshSeatSet();
   if (!event.isComposing) updateCompanionSearch(event);
   updateGuideSearch(event);
@@ -6788,6 +6875,7 @@ window.addEventListener('beforeunload',event=>{
 dialog.addEventListener('close',()=> {
   if (!dialog.open) {
     if(modal?.type==='cloud'&&!visibleDeviceLock){cloud.cancelMfa();dialog.replaceChildren();}
+    if(modal?.type==='merchant-reconciliation')dialog.replaceChildren();
     activeBarcodeScan?.close();
     const wasOrder=modal?.type==='order';
     modal=null;

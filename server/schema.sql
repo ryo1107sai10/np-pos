@@ -600,8 +600,8 @@ CREATE TABLE IF NOT EXISTS np_archive_projection (
   unindexed_days INTEGER NOT NULL CHECK(unindexed_days >= 0)
 );
 
--- Exact, rebuildable records for closed-day history. Canonical state remains
--- authoritative until the live accounting engine migrates separately.
+-- Exact records for closed-day history. Rebuildable for V2 state; authoritative
+-- closed-day snapshot storage for an explicitly migrated V3 store.
 CREATE TABLE IF NOT EXISTS np_closed_ledger_days (
   store_id TEXT NOT NULL REFERENCES np_stores(id) ON DELETE CASCADE,
   business_date TEXT NOT NULL,

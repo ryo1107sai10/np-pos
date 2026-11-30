@@ -1,6 +1,7 @@
 import { getOperationsGuideTopic } from '../docs/practice-guide.mjs';
 import { resultRow } from './db-queries.mjs';
 import { requireCondition } from './policy.mjs';
+import {enforceAdminMfa} from './mfa-policy.mjs';
 
 const dailyLimit = 30;
 const tokyoDay = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'});
@@ -8,6 +9,7 @@ const tokyoDay = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Tokyo',year:'n
 export async function getGuideAccess(db, env, actor, storeId) {
   const member = await resultRow(db,'SELECT role FROM np_store_access WHERE store_id = ? AND uid = ?',storeId,actor.uid);
   requireCondition(member && member.role !== 'trainee',403,'store-access','この店舗へのアクセス権がありません。');
+  enforceAdminMfa(actor,member.role);
   const enabledStores = (env.OPENAI_GUIDE_STORE_IDS ?? '').split(',').map((id)=>id.trim());
   return {role:member.role,enabled:Boolean(env.OPENAI_API_KEY && env.OPENAI_GUIDE_MODEL && enabledStores.includes(storeId))};
 }

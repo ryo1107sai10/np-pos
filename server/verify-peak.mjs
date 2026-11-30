@@ -3,11 +3,13 @@ import { readFileSync } from 'node:fs';
 import { getPlatformProxy } from 'wrangler';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { apply, createDemo } from '../docs/engine.mjs';
-import { applyCommand, createStore, inviteMember, listStores, migrateState, readState } from './database.mjs';
+import { apply,businessDate,createDemo,quote,summary } from '../docs/engine.mjs';
+import { applyCommand,compactClosedHistory, createStore, inviteMember, listStores, migrateState, readState } from './database.mjs';
 
 const tableCount=Number(process.env.NP_POS_PEAK_TABLES??30),terminalCount=Number(process.env.NP_POS_PEAK_TERMINALS??5);
 assert(Number.isInteger(tableCount)&&tableCount>=10&&tableCount<=60&&Number.isInteger(terminalCount)&&terminalCount>=2&&terminalCount<=10&&tableCount%terminalCount===0,'Choose 10–60 tables and 2–10 terminals, with an even number of rounds.');
+const historyDays=Number(process.env.NP_POS_PEAK_HISTORY_DAYS??0);
+assert(Number.isInteger(historyDays)&&historyDays>=0&&historyDays<=365,'Choose 0–365 synthetic closed days.');
 const configPath = fileURLToPath(new URL('../wrangler.jsonc',import.meta.url));
 // Optional HTTP mode runs *independent* workerd request contexts, testing the
 // advisory lane as well as D1 contention. The inline fixture is never part of
@@ -62,12 +64,32 @@ try {
     await listStores(db,actor);
   }
   const time = Date.now();
-  let state = apply(createDemo('closed',time),{type:'open',openingCash:0},time);
+  let state=createDemo('closed',time-historyDays*86_400_000);
+  for(let day=historyDays;day>0;day--){
+    const at=time-day*86_400_000;
+    const step=command=>{state=apply(state,command,at);};
+    step({type:'open',date:businessDate(at),openingCash:20000});step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+    const ticketId=state.tickets.at(-1).id;step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]});step({type:'depart',ticketId});step({type:'close',actualCash:summary(state).expectedCash});delete state.auditLog;
+  }
+  const oldTables=state.tables;
   state.layoutAreas = Array.from({length:Math.ceil(tableCount/10)},(_,i)=>`フロア${i+1}`);
   state.tables = Array.from({length:tableCount},(_,index) => ({id:`table-${crypto.randomUUID()}`,name:`卓${index + 1}`,
     area:state.layoutAreas[Math.floor(index / 10)],capacity:4,x:index % 10 % 4 * 3,y:Math.floor(index % 10 / 4) * 2}));
-  for (const table of state.tables) state = apply(state,{type:'seat',tableIds:[table.id],guests:1,setId:'set60'},time);
-  const {revision:start} = await migrateState(db,owner,storeId,{operationId:'peak-migration-fixture',snapshot:state});
+  let start;
+  if(historyDays){
+    state.archivedTables=[...(state.archivedTables??[]),...oldTables];
+    const original=state.closedDays;
+    const migrated=await migrateState(db,owner,storeId,{operationId:'peak-migration-fixture',snapshot:state});
+    let result=await compactClosedHistory(db,owner,storeId,{operationId:'peak-compact-fixture',expectedRevision:migrated.revision,reason:'隔離負荷試験'});
+    assert.equal(result.storage.normalizedHistory,true);assert.equal(result.state.closedDays.length,historyDays);assert.deepEqual(result.state.closedDays,migrated.state.closedDays);
+    const next=async command=>{result=await applyCommand(db,owner,storeId,{operationId:crypto.randomUUID(),expectedRevision:result.revision,command});};
+    await next({type:'open',date:businessDate(time),openingCash:0});for(const table of state.tables)await next({type:'seat',tableIds:[table.id],guests:1,setId:'set60'});
+    state=result.state;start=result.revision;assert.equal(original.length,state.closedDays.length);
+  }else{
+    state=apply(state,{type:'open',openingCash:0},time);
+    for (const table of state.tables) state = apply(state,{type:'seat',tableIds:[table.id],guests:1,setId:'set60'},time);
+    const migrated = await migrateState(db,owner,storeId,{operationId:'peak-migration-fixture',snapshot:state});start=migrated.revision;
+  }
 
   const durations = [];
   const rounds = tableCount / terminalCount;
@@ -88,6 +110,7 @@ try {
   const {revision,state:saved} = await readState(db,owner,storeId);
   assert.equal(revision,start + orderCount);
   assert.equal(saved.tickets.length,tableCount);
+  if(historyDays)assert.deepEqual(saved.closedDays,state.closedDays);
   const lines = saved.tickets.flatMap(({lines}) => lines).filter(({menuId}) => menuId === 'highball');
   assert.equal(lines.length,orderCount);
   assert.equal(new Set(lines.map(({id}) => id)).size,orderCount);
@@ -105,7 +128,7 @@ try {
     assert.ok(operators.some(actor=>actor.uid===row.actor_uid));
   }
   durations.sort((a,b) => a-b);
-  console.log(JSON.stringify({environment:httpMode?'local workerd HTTP + D1':'local workerd D1',tables:saved.tickets.length,terminals:operators.length,
+  console.log(JSON.stringify({environment:httpMode?'local workerd HTTP + D1':'local workerd D1',tables:saved.tickets.length,terminals:operators.length,historyDays,normalizedHistory:Boolean(historyDays),aggregateBytes:Buffer.byteLength(JSON.stringify(state)),
     committedOrders:lines.length,duplicateOrders:0,auditEvents:orderAudits.length,p50Ms:Math.round(durations[Math.ceil(durations.length * 0.5)-1]),
     p95Ms:Math.round(durations[Math.ceil(durations.length * 0.95)-1]),maxMs:Math.round(durations.at(-1))}));
 } finally {

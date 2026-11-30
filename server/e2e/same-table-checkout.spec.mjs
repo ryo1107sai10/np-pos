@@ -23,3 +23,31 @@ test('mobile same-table independent checkout prints receipt while other guest re
  state=await page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')));expect(state.tickets.find(row=>row.id===source.id).status).toBe('departed');expect(state.printDocuments.find(row=>row.ticketId===child.id).kind).toBe('receipt');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
 });
+
+import {apply,createDemo,quote} from '../../docs/engine.mjs';
+for(const width of [390,1440])test(`same-table mixed payment and extension allocation requires exact external receipt confirmation (${width}px)`,async({page,baseURL})=>{
+ await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());
+ const time=Date.now(),actor={id:'test-admin',label:'検証管理者',role:'admin'};
+ let s=createDemo('closed',time);s=apply(s,{type:'open',date:s.day.date,openingCash:20000},time,actor);
+ s.menu.push({...s.menu.find(row=>row.id==='extend30'),id:'menu-5de77d19-ecf6-403e-befd-d7fd94b6205d',name:'検証VIP延長30分',price:4000});const premium=s.menu.at(-1).id;
+ s=apply(s,{type:'seat',tableIds:['a3'],guests:2,setId:'set60'},time,actor);const ticketId=s.tickets[0].id;
+ s=apply(s,{type:'extend',ticketId,menuId:'extend30'},time+1,actor);
+ s=apply(s,{type:'extend',ticketId,plans:[{menuId:'extend30',quantity:1},{menuId:premium,quantity:1}]},time+2,actor);
+ s=apply(s,{type:'saveCardFeeSettings',settings:{enabled:true,rateBps:1000,brands:[{id:'qrtest',method:'qr',name:'検証QR決済',rateBps:500}]}},time+3,actor);
+ s=apply(s,{type:'discount',ticketId,mode:'percent',value:10,reasonCode:'service',reason:'事前承認割引'},time+4,actor);
+ const original=quote(s,ticketId).total,mixed=s.tickets[0].lines.find(row=>row.menuId===premium),originalDiscount=s.tickets[0].discount;
+ await page.addInitScript(state=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',JSON.stringify(state));},s);
+ await page.setViewportSize({width,height:844});await page.goto('/#floor');await page.getByRole('button',{name:/A-03 利用中/}).click();
+ await page.getByRole('button',{name:'同卓先行会計',exact:true}).click();const dialog=page.getByRole('dialog'),submit=dialog.getByRole('button',{name:'先行会計・退店を確定'});
+ await expect(dialog).toContainText('延長料金の配分');await expect(dialog).toContainText('承認済み伝票値引き');await expect(dialog).toContainText('各延長グループ');await expect(submit).toBeDisabled();
+ await dialog.locator(`[name=transferWholeLine][value="${mixed.id}"]`).check();
+ await dialog.locator('[name=partialCheckoutCard]').fill('1500');await dialog.getByText('同じ決済方法の別取引を追加',{exact:true}).click();await dialog.locator('[name=partialCheckoutCardExtra1]').fill('500');await dialog.locator('[name=partialCheckoutQr]').fill('1000');await dialog.locator('[name=partialCheckoutQrBrand]').selectOption('qrtest');
+ await dialog.locator('[name=reason]').fill('複数決済で先行退店');await expect(dialog).toContainText('カード端末での受取額');await expect(dialog).toContainText('¥1,650');await expect(dialog).toContainText('¥550');await expect(dialog).toContainText('¥1,050');await expect(dialog).toContainText('¥250');
+ const confirm=dialog.locator('[name=partialCheckoutExternalConfirmed]');await expect(confirm).toBeVisible();await expect(submit).toBeDisabled();await confirm.check();await expect(submit).toBeEnabled();
+ await dialog.locator('[name=partialCheckoutCard]').fill('1600');await expect(confirm).not.toBeChecked();await expect(submit).toBeDisabled();await dialog.locator('[name=partialCheckoutCard]').fill('1500');await confirm.check();await submit.click();
+ await expect(page.getByRole('heading',{name:/会計内訳 No./})).toBeVisible();const current=await page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')));
+ const source=current.tickets.find(row=>row.id===ticketId),child=current.tickets.find(row=>row.sameTableCheckout),cash=child.payments.find(row=>row.method==='cash').amount;
+ expect(child.status).toBe('departed');expect(source.guests).toBe(1);expect(child.lines.filter(row=>row.category==='延長').length).toBe(2);expect(child.lines.some(row=>row.menuId===premium)).toBeTruthy();
+ expect(child.payments.map(row=>[row.method,row.amount])).toEqual([['cash',cash],['card',1650],['card',550],['qr',1050]]);expect(child.settlement.cardFee).toBe(250);expect(source.discount+child.discount).toBe(originalDiscount);expect(child.discountDetails.allocatedFromAmount).toBe(originalDiscount);expect(quote(current,source.id).total+child.settlement.total).toBe(original+250);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+});
