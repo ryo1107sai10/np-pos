@@ -7,7 +7,7 @@ export function renderDeviceLockSettings({ enabled, minutes }, sample) {
   const intervals = deviceLockIntervals.map((value) => `<option value="${value}"${value === minutes ? ' selected' : ''}>${value}分</option>`).join('');
   return `<div class="device-lock-settings">
     <p class="form-copy">${sample ? 'デモ用の画面ロックです。このタブを再読み込みすると設定がリセットされます。'
-      : 'このブラウザーの画面をロックします。同じブラウザーのタブでロック状態を共有します。'}</p>
+      : 'このブラウザーの画面をロックします。同じブラウザーのタブでロック状態を共有します。クラウド店舗の注文下書きはPINで暗号化して端末内に保存され、ブラウザー終了後も同じPINで復元できます。PIN変更・解除前には、保存した注文下書きの処理を完了してください。'}</p>
     <label class="field"><span>画面ロック</span><select name="deviceLockEnabled" required>
       <option value="on"${enabled ? ' selected' : ''}>オン</option><option value="off"${enabled ? '' : ' selected'}>オフ</option>
     </select></label>
@@ -30,7 +30,7 @@ export function renderDeviceLockScreen({ sample, providers }) {
     <p class="device-lock-error" data-lock-error role="alert" hidden></p>
     ${sample ? '<p class="device-lock-hint">デモモードです。PINを忘れた場合は、ページの再読み込みで解除できます。</p>'
       : `<details class="device-lock-recovery"><summary>PINを忘れた場合</summary>
-        <p>アカウントで本人確認すると、この端末のPINをリセットできます。</p>
+        <p>アカウントで本人確認すると、この端末のPINをリセットできます。リセットすると旧PINで保護した未確定の注文下書きとオフライン保存データを復元できなくなります。確定済みの営業データは変更しません。</p>
         ${providers.includes('email') ? `<form id="device-recovery-form">
           <label class="field"><span>メールアドレス</span><input name="email" type="email" autocomplete="username" required></label>
           <label class="field"><span>アカウントのパスワード</span><input name="password" type="password" autocomplete="current-password" required></label>

@@ -26,7 +26,7 @@ export function orderDraftVisit(state,ticket){
  const revision=ticket.settlementRevision??0;if(!safeTime(revision))return null;
  return {date:state.day.date,ticketId:ticket.id,createdAt:ticket.createdAt,number:ticket.number,revision};
 }
-const key=(scope,visit)=>JSON.stringify([scope.mode,scope.uid,scope.storeId,scope.role,scope.profileId,visit.date,visit.ticketId,visit.createdAt,visit.number,visit.revision]);
+export const orderDraftIdentity=(scope,visit)=>JSON.stringify([scope.mode,scope.uid,scope.storeId,scope.role,scope.profileId,visit.date,visit.ticketId,visit.createdAt,visit.number,visit.revision]);
 const validVisit=v=>object(v)&&/^\d{4}-\d{2}-\d{2}$/.test(v.date)&&text(v.ticketId)&&safeTime(v.createdAt)&&Number.isSafeInteger(v.number)&&v.number>=1&&safeTime(v.revision);
 const validScope=v=>object(v)&&orderDraftScope(v)!==null;
 function validLine(line){
@@ -44,26 +44,26 @@ export function validOrderDraftData(value){
  &&typeof value.category==='string'&&value.category.length<=120&&typeof value.search==='string'&&value.search.length<=200&&validRaw(value.raw)
  &&(value.editingIndex===null||Number.isInteger(value.editingIndex)&&value.editingIndex>=0&&value.editingIndex<value.items.length&&value.items[value.editingIndex].menuId===value.product)
  &&(value.product||value.items.length)&&(!value.product?value.raw===null:value.raw!==null)
- &&(value.operationId===undefined||text(value.operationId,128));
+ &&(value.operationId===undefined||text(value.operationId,128))&&(value.draftId===undefined||text(value.draftId,128));
 }
-function validRecord(r,mode,now){return object(r)&&validScope(r.scope)&&r.scope.mode===mode&&validVisit(r.visit)&&safeTime(r.savedAt)&&r.savedAt<=now&&r.savedAt+orderDraftLifetime>now&&validOrderDraftData(r.data);}
+export function validOrderDraftRecord(r,mode,now){return object(r)&&validScope(r.scope)&&r.scope.mode===mode&&validVisit(r.visit)&&safeTime(r.savedAt)&&r.savedAt<=now&&r.savedAt+orderDraftLifetime>now&&validOrderDraftData(r.data);}
 
 export function createOrderDraftStore({demoStorage,cloudStorage,now=Date.now}={}){
  const storage={demo:demoStorage,cloud:cloudStorage},names={demo:demoOrderDraftKey,cloud:cloudOrderDraftKey};
- const memory={demo:[],cloud:[],practice:[]};const failed=new Set();
+ const memory={demo:[],cloud:[],practice:[]};const failed=new Set();let cloudProtected=false;
  function read(mode){
   if(!validMode(mode))return [];
-  if(mode!=='practice'&&!failed.has(mode))try{
+  if(mode!=='practice'&&!(mode==='cloud'&&cloudProtected)&&!failed.has(mode))try{
    const raw=storage[mode]?.getItem(names[mode]);
    if(!storage[mode])failed.add(mode);
    else memory[mode]=raw&&raw.length<=maxBytes?JSON.parse(raw):[];
   }catch{failed.add(mode);}
   if(!Array.isArray(memory[mode]))memory[mode]=[];
-  return memory[mode].filter(row=>validRecord(row,mode,now())).sort((a,b)=>b.savedAt-a.savedAt).slice(0,maxRecords);
+  return memory[mode].filter(row=>validOrderDraftRecord(row,mode,now())).sort((a,b)=>b.savedAt-a.savedAt).slice(0,maxRecords);
  }
  function write(mode,records){
   memory[mode]=records;
-  if(mode==='practice')return true;
+  if(mode==='practice'||mode==='cloud'&&cloudProtected)return true;
   if(failed.has(mode))return false;
   try{
    const data=JSON.stringify(records);if(!storage[mode]||data.length>maxBytes)throw new Error('Draft storage limit');
@@ -73,22 +73,34 @@ export function createOrderDraftStore({demoStorage,cloudStorage,now=Date.now}={}
  }
  const removeWhere=(mode,predicate)=>{const all=read(mode),remaining=all.filter(row=>!predicate(row));return write(mode,remaining);};
  return {
-  get(scope,visit){if(!validScope(scope)||!validVisit(visit))return null;const hit=read(scope.mode).find(row=>key(row.scope,row.visit)===key(scope,visit));return hit?structuredClone(hit):null;},
+  get(scope,visit){if(!validScope(scope)||!validVisit(visit))return null;const hit=read(scope.mode).find(row=>orderDraftIdentity(row.scope,row.visit)===orderDraftIdentity(scope,visit));return hit?structuredClone(hit):null;},
   save(scope,visit,data){
    if(!validScope(scope)||!validVisit(visit)||!validOrderDraftData(data))return false;
    const record={scope:structuredClone(scope),visit:structuredClone(visit),savedAt:now(),data:structuredClone(data)};
-   const rows=[record,...read(scope.mode).filter(row=>key(row.scope,row.visit)!==key(scope,visit))];
+   const rows=[record,...read(scope.mode).filter(row=>orderDraftIdentity(row.scope,row.visit)!==orderDraftIdentity(scope,visit))];
    // Never silently evict an older unfinished order to make room.
    if(rows.length>maxRecords||JSON.stringify(rows).length>maxBytes)return false;
    return write(scope.mode,rows);
   },
-  discard(scope,visit){if(!validScope(scope)||!validVisit(visit))return false;return removeWhere(scope.mode,row=>key(row.scope,row.visit)===key(scope,visit));},
+  discard(scope,visit){if(!validScope(scope)||!validVisit(visit))return false;return removeWhere(scope.mode,row=>orderDraftIdentity(row.scope,row.visit)===orderDraftIdentity(scope,visit));},
   clearMode(mode){if(validMode(mode))write(mode,[]);},
+  cloudRecords(uid){return structuredClone(read('cloud').filter(row=>row.scope.uid===uid));},
+  activateProtectedCloud(uid,records){
+   const checked=records.filter(row=>row.scope.uid===uid&&validOrderDraftRecord(row,'cloud',now()));
+   if(checked.length>maxRecords||JSON.stringify(checked).length>maxBytes)throw new Error('保護された注文下書きの保存上限を確認してください。');
+   // Remove any prior plain-session representation before enabling protected mode.
+   if(cloudStorage)cloudStorage.removeItem(cloudOrderDraftKey);
+   cloudProtected=true;memory.cloud=structuredClone(checked);return true;
+  },
+  suspendProtectedCloud(){if(cloudProtected){memory.cloud=[];cloudStorage?.removeItem(cloudOrderDraftKey);}},
+  deactivateProtectedCloud(uid,records=[]){cloudProtected=false;memory.cloud=[];failed.delete('cloud');return write('cloud',records.filter(row=>row.scope.uid===uid&&validOrderDraftRecord(row,'cloud',now())));},
+  get cloudProtected(){return cloudProtected;},
+
   // Explicit sign-out / newly authenticated different UID: erase other cloud drafts.
   retainCloudUser(uid){return removeWhere('cloud',row=>row.scope.uid!==uid);},
   discardCloudRole(uid,storeId,role,profileId=''){return removeWhere('cloud',row=>row.scope.uid===uid&&row.scope.storeId===storeId&&(row.scope.role!==role||row.scope.profileId!==profileId));},
-  prune(scope,state){if(!validScope(scope)||!state?.day)return;const live=new Set((state.tickets??[]).map(ticket=>orderDraftVisit(state,ticket)).filter(Boolean).map(visit=>key(scope,visit)));
-   return removeWhere(scope.mode,row=>row.scope.uid===scope.uid&&row.scope.storeId===scope.storeId&&row.scope.role===scope.role&&row.scope.profileId===scope.profileId&&!live.has(key(row.scope,row.visit)));},
+  prune(scope,state){if(!validScope(scope)||!state?.day)return;const live=new Set((state.tickets??[]).map(ticket=>orderDraftVisit(state,ticket)).filter(Boolean).map(visit=>orderDraftIdentity(scope,visit)));
+   return removeWhere(scope.mode,row=>row.scope.uid===scope.uid&&row.scope.storeId===scope.storeId&&row.scope.role===scope.role&&row.scope.profileId===scope.profileId&&!live.has(orderDraftIdentity(row.scope,row.visit)));},
  };
 }
 

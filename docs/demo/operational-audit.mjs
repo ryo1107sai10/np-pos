@@ -568,7 +568,7 @@ export function buildOperationAudit(before, after, action, at, actor) {
       before:{status:'cancelled',businessDate:date,ticketId,ticketNumber:archived.ticketNumber},
       after:{...ticketValues(archivedReopening),reopenedFrom:archivedReopening.reopenedFrom,
         stockMovements:auditMovements(before,after)},reason:textReason(action.reason)};
-  } else if (['splitTicket','mergeTicket'].includes(action.type)) {
+  } else if (['splitTicket','mergeTicket','partialSettleTicket'].includes(action.type)) {
     const old=before.tickets.find(({id})=>id===action.ticketId);
     const source=after.tickets.find(({id})=>id===action.ticketId);
     const oldTarget=before.tickets.find(({id})=>id===action.targetTicketId);
@@ -577,7 +577,7 @@ export function buildOperationAudit(before, after, action, at, actor) {
     const values=ticket=>({...ticketValues(ticket),ticketId:ticket.id,ticketNumber:ticket.number,guests:ticket.guests,lines:ticket.lines.map(auditLine)});
     details={target:target('ticket',source.id,`伝票 No. ${source.number} → No. ${nextTarget.number}`),relatedTicketIds:[source.id,nextTarget.id],
       before:{tickets:[values(old),...(oldTarget?[values(oldTarget)]:[])]},
-      after:{tickets:[values(source),values(nextTarget)]},reason:textReason(action.reason)};
+      after:{tickets:[values(source),values(nextTarget)],...(action.type==='partialSettleTicket'&&{sameTableCheckout:true})},reason:textReason(action.reason)};
   } else if (ticketActions.has(action.type)) {
     details = auditTicket(before, after, action);
   } else if (action.type === 'changeCastRotation' && action.mode === 'next') {
@@ -623,7 +623,7 @@ export function buildOperationAudit(before, after, action, at, actor) {
     details={businessDate:refund.refundDate,target:target('ticket',action.ticketId,`伝票 No. ${refund.ticketNumber}`),
       before:{...ticketValues(old.ticket),line:auditLine(old.ticket.lines.find(row=>row.id===action.lineId))},
       after:{...ticketValues(current.ticket),line:auditLine(current.ticket.lines.find(row=>row.id===action.lineId)),
-        refund:{id:refund.id,originalDate:refund.date,date:refund.refundDate,payments:refund.refundPayments,...(refund.paymentChange&&{paymentReductions:refund.paymentChange.reductions}),...(refund.quantityChange&&{refundQuantity:refund.quantityChange.refundQuantity,remainingQuantity:refund.quantityChange.remainingQuantity,previousQuantity:refund.quantityChange.before.quantity}),...(refund.cashMovementId&&{cashMovementId:refund.cashMovementId})},
+        refund:{id:refund.id,originalDate:refund.date,date:refund.refundDate,payments:refund.refundPayments,...(refund.paymentChange&&{paymentReductions:refund.paymentChange.reductions,...(refund.paymentChange.allocation&&{paymentAllocation:refund.paymentChange.allocation}),...(refund.paymentChange.terminalEvidence&&{paymentTerminalEvidence:refund.paymentChange.terminalEvidence})}),...(refund.quantityChange&&{refundQuantity:refund.quantityChange.refundQuantity,remainingQuantity:refund.quantityChange.remainingQuantity,previousQuantity:refund.quantityChange.before.quantity}),...(refund.cashMovementId&&{cashMovementId:refund.cashMovementId})},
         stockMovements:auditMovements(before,after)},reason:textReason(action.reason)};
   } else if (action.type === 'correctSettledContents') {
     const old = findSettledCustomerTicket(before,action.ticketId);

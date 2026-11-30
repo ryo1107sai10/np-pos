@@ -65,6 +65,7 @@ export function renderCloudBanner(cloud, api) {
 }
 
 function loginPanel(cloud, api) {
+  if(cloud.mfaChallenge?.mode==='signin')return renderMfaChallenge(cloud.mfaChallenge,api,Boolean(cloud.busy));
   const unavailable = cloud.cloudConfigured === false;
   const providers = cloud.providers ?? ['email'];
   const google = providers.includes('google');
@@ -88,6 +89,28 @@ function loginPanel(cloud, api) {
   </section>`}
   <div class="np-cloud-buttons">${button('サインインなしで試す', 'cloud-demo', api, { glyph: 'arrow-left', tone: 'quiet' })}
     ${button('店舗グループのデモ', 'cloud-groups-demo', api, { glyph: 'users', tone: 'quiet' })}</div>`;
+}
+export function renderMfaChallenge(challenge,{escape,icon},busy=false){
+  return `<section class="np-cloud-card np-cloud-sign-in" aria-labelledby="cloud-mfa-heading"><h3 id="cloud-mfa-heading">二段階認証</h3><p class="np-cloud-copy">認証アプリに表示された6桁の確認コードを入力してください。確認完了まで店舗のデータは開きません。</p>
+    <label class="field"><span>認証方法</span><select name="cloud-mfa-factor"${busy?' disabled':''}>${challenge.hints.map(hint=>`<option value="${escape(hint.id)}">${escape(hint.label)}</option>`).join('')}</select></label>
+    <label class="field"><span>確認コード（6桁）</span><input name="cloud-mfa-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"${busy?' disabled':''}></label>
+    <div class="np-cloud-buttons">${button('確認してサインイン','cloud-mfa-resolve',{escape,icon},{tone:'primary',disabled:busy})}${button('取り消す','cloud-mfa-cancel',{escape,icon},{tone:'quiet',disabled:busy})}</div></section>`;
+}
+function mfaAccountPanel(cloud,api){
+  if(!cloud.mfaEnabled||!cloud.userVerified)return '';
+  const {escape}=api,busy=Boolean(cloud.busy);
+  if(cloud.mfaEnrollment){const enrollment=cloud.mfaEnrollment;return `<section class="np-cloud-card"><h3>認証アプリの登録</h3>
+    <p class="np-cloud-copy">認証アプリで時間ベースのアカウント「NP POS」を追加し、次の秘密鍵を手入力してください。秘密鍵は他の人に共有しないでください。</p>
+    <label class="field"><span>登録用秘密鍵</span><input type="text" readonly autocomplete="off" value="${escape(enrollment.secretKey)}"></label>
+    <p class="np-cloud-copy">${escape(enrollment.algorithm??'SHA1')} / ${escape(enrollment.interval??30)}秒 / 6桁</p><label class="field"><span>認証アプリの確認コード</span><input name="cloud-mfa-enroll-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6"${busy?' disabled':''}></label>
+    <div class="np-cloud-buttons">${button('登録を確定','cloud-mfa-enroll-confirm',api,{tone:'primary',disabled:busy})}${button('取り消す','cloud-mfa-cancel',api,{tone:'quiet',disabled:busy})}</div></section>`;}
+  if(!cloud.mfaEnrollmentSupported)return '<section class="np-cloud-card"><h3>二段階認証</h3><p>このブラウザーの認証機能では登録できません。</p></section>';
+  if(cloud.mfaFactorCount!==0)return `<section class="np-cloud-card"><h3>二段階認証</h3><p>${cloud.mfaFactorCount===null?'登録状態を確認できません。再度サインインしてください。':'登録済みです。認証アプリ紛失時は本人確認のうえ管理者へ連絡してください。'}</p></section>`;
+  const providers=cloud.mfaProviders??[];
+  if(!providers.length)return '';
+  return `<section class="np-cloud-card"><h3>二段階認証（任意）</h3><p class="np-cloud-copy">登録すると次回から認証アプリのコードが必要です。紛失時の本人確認・復旧手続きを店舗管理者と確認してから登録してください。</p>
+    ${providers.includes('password')?`${field('現在のパスワード','cloud-mfa-password','password','autocomplete="current-password"'+(busy?' disabled':''))}${button('本人確認して登録を開始','cloud-mfa-enroll-email',api,{tone:'primary',disabled:busy})}`:''}
+    ${providers.includes('google.com')?button('Googleで本人確認して登録','cloud-mfa-enroll-google',api,{tone:'secondary',disabled:busy}):''}</section>`;
 }
 
 function storeChooser(cloud, api) {
@@ -197,6 +220,7 @@ function accountPanel(cloud, api) {
   ${verified === false ? `<section class="np-cloud-card np-cloud-verification">${heading('info', 'メールアドレスの確認', api)}
     <p class="np-cloud-copy">確認リンクを開いたら、この画面で「更新」を押すと招待された店舗を確認できます。</p>
     <div class="np-cloud-buttons">${button('確認メールを再送', 'cloud-email-verify', api, { disabled: cloud.busy })}${button('更新', 'cloud-refresh', api, { glyph: 'refresh', tone: 'quiet', disabled: cloud.busy })}</div></section>` : ''}
+  ${mfaAccountPanel(cloud,api)}
   ${storePreparation(cloud, api)}
   ${verified === false ? '' : storeChooser(cloud, api)}
   ${membersPanel(cloud, api)}

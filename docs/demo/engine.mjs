@@ -35,7 +35,7 @@ import { createCashMovement, editableCashMovement, getCashMovement, getCashMovem
 import { calculateCashTender, getCashCountTotal } from './register-cash.mjs';
 import { applyPrintCommand } from './print-domain.mjs';
 import { applyAccountingCsv } from './accounting-csv.mjs';
-import { partialFinancialReceipt, partialRefundDelta, partialRefundsFor, originalRefundLineFields, planRefundLineQuantity, lineWithRefundFields, refundTenderAllocation, validRefundTenderSelection, planPartialRefundPayments, validRetainedRefundDeposits } from './partial-refund.mjs';
+import { partialFinancialReceipt, partialRefundDelta, partialRefundsFor, originalRefundLineFields, planRefundLineQuantity, lineWithRefundFields, refundTenderAllocation, validRefundTenderSelection, planPartialRefundPayments, validRetainedRefundDeposits, validRefundPaymentRows, paymentPrincipal, originalRefundPaymentRows, planRowPartialRefundPayments, reductionTenderTotals, validRowRefundRequest, refundTerminalEvidence, attachRefundTerminalEvidence } from './partial-refund.mjs';
 import { normalizeRolePolicy, roleAllowsCommand } from './role-policy.mjs';
 import { getPersonalSalesDiscountMode, isPersonalSalesDiscountMode, personalSalesAdjustmentDetails,
   recordPersonalSalesAdjustment } from './personal-sales.mjs';
@@ -1161,36 +1161,50 @@ export function recalculatedPartialReceipt(ticket,payments,lines=ticket.lines) {
 export function previewPartialRefund(state,ticket,lineId,now=Date.now(),quantity=undefined) {
   assert(state.day.status==='open','最初に返金する営業日を開店してください。');
   assert(['paid','departed'].includes(ticket.status)&&ticket.settlement,'会計済みの伝票を選んでください。');
-  assert(validRetainedRefundDeposits(ticket.deposits) && !ticket.settlement.cardFee && !ticket.settlement.receivable
-    && ticket.payments.every(p=>methods.includes(p.method)), '決済加算・特殊決済・加算付き前受金のある伝票は部分返金の対象外です。');
+  assert(validRetainedRefundDeposits(ticket.deposits) && !ticket.settlement.receivable && validRefundPaymentRows(ticket.payments),
+    '特殊決済・加算付き前受金・根拠不明の決済加算のある伝票は部分返金の対象外です。');
   const line=ticket.lines.find(row=>row.id===lineId && row.cancelledAt===null);
   assert(line && !['セット','延長'].includes(line.category) && line.menuId!=='nominationExtra' && !line.extensionGroupId,
     '部分返金する通常注文明細を選択してください。');
   const quantityPlan=planRefundLineQuantity(line,originalRefundLineFields(state,ticket.id,line),quantity===undefined?line.quantity:quantity,now,stockReusable(line));
   const old=ticket.settlement;
   const revised={...ticket,lines:ticket.lines.map(row=>row.id===lineId?lineWithRefundFields(row,quantityPlan.after):row),payments:[]};
-  const totals=calculateQuote(revised,old);
+  const totals=calculateQuote(revised);
   assert(revised.discount <= getTicketDiscountableSubtotal(totals),'値引き額を小計以下にしてください。');
   const deposit=totalDepositsReceived(ticket.deposits);
   assert(totals.total>=deposit && (ticket.paymentsCorrectedAt===undefined||totals.total>deposit),
     '訂正後の会計額が前受金を下回るか、訂正済み決済の残金がなくなります。この場合は部分返金を記録できません。');
-  const change=totals.total-old.total;
-  const amount=-change;
+  // The line changes principal; the surcharge depends on which original
+  // payment rows the operator explicitly selects, not the current fee setting.
+  const amount=(old.baseTotal??old.total)-totals.total;
   assert(Number.isSafeInteger(amount)&&amount>0&&totals.total>0,'部分返金後も会計額を残してください。');
-  const original=partialFinancialReceipt(ticket), allocations=tallySettlementPayments(ticket.payments);
-  assert(JSON.stringify(recalculatedPartialReceipt(ticket,ticket.payments))===JSON.stringify(original),
+  const original=partialFinancialReceipt(ticket), allocations=tallySettlementPayments(ticket.payments),recalculated=calculateQuote(ticket);
+  const requiresRows=Boolean(old.cardFee);
+  assert((!requiresRows||ticket.paymentsCorrectedAt===undefined&&recalculated.cardFee===old.cardFee&&recalculated.cardFeeTax===old.cardFeeTax&&recalculated.baseTotal===old.baseTotal)
+    &&JSON.stringify(partialFinancialReceipt({...ticket,settlement:recalculated}))===JSON.stringify(original),
     '元会計の税率別内訳と再計算額が一致しないため部分返金できません。');
   // External payment rows of the same method are ambiguous; do not select an
   // external transaction silently. Cash is fungible, including across its rows.
-  const caps=Object.fromEntries(methods.map(method=>[method,method==='cash'
-    ?Math.min(allocations.cash,Math.max(0,summary(state).expectedCash))
+  const cashAvailable=Math.max(0,summary(state).expectedCash);
+  const caps=Object.fromEntries(methods.map(method=>[method,requiresRows?0:method==='cash'
+    ?Math.min(allocations.cash,cashAvailable)
     :ticket.payments.filter(row=>row.method===method).length===1?allocations[method]:0]));
   const options=methods.filter(method=>caps[method]>=amount);
   const mixed=amount>=2&&methods.filter(method=>caps[method]>0).length>=2&&methods.reduce((sum,method)=>sum+caps[method],0)>=amount;
-  assert(options.length>0||mixed,'元の決済残高・レジの理論残高で返金額を賄えないか、同一決済方法に複数の決済明細があります。');
+  const paymentBasis=originalRefundPaymentRows(state,ticket);
+  let terminalEvidence=[],rowEvidenceAvailable=true;
+  try{terminalEvidence=refundTerminalEvidence(state,ticket,paymentBasis,ticket.payments.map(row=>row.id));}catch{rowEvidenceAvailable=false;}
+  const rowCaps=ticket.payments.map(row=>({paymentId:row.id,method:row.method,principal:paymentPrincipal(row),fee:row.cardFee??0,
+    cap:row.method==='cash'?Math.min(paymentPrincipal(row),cashAvailable):paymentPrincipal(row),brandName:row.brandName??'',at:row.at,
+    reference:terminalEvidence.find(item=>item.paymentId===row.id)?.reference??''}));
+  const rowChoice=rowEvidenceAvailable&&(requiresRows||['card','qr'].some(method=>ticket.payments.filter(row=>row.method===method).length>1))
+    &&amount<=Math.min(allocations.cash,cashAvailable)+rowCaps.filter(row=>row.method!=='cash').reduce((sum,row)=>sum+row.cap,0);
+  assert(!requiresRows||rowEvidenceAvailable,'元の決済端末明細と決済IDを照合できません。');
+  assert(options.length>0||mixed||rowChoice,'元の決済残高・レジの理論残高で返金額を賄えません。');
   // Validate actual per-tender limits and the exact frozen tax delta. The UI
   // supplies an explicit allocation; no automatic proportional refund is recorded.
   const makeResult=(method,allocation)=>{
+    assert(!requiresRows,'決済加算付き会計は元決済明細ごとの返金を選択してください。');
     const refundPayments=refundTenderAllocation(method,amount,allocation);
     assert(methods.every(name=>refundPayments[name]<=caps[name]),refundPayments.cash>caps.cash&&refundPayments.cash<=allocations.cash
       ?'レジの理論残高を超える現金返金は記録できません。':'元の決済方法と返金額を確認してください。');
@@ -1199,16 +1213,39 @@ export function previewPartialRefund(state,ticket,lineId,now=Date.now(),quantity
     partialRefundDelta(original,result,method,refundPayments);
     return result;
   };
+  const makeRowResult=rows=>{
+    assert(validRowRefundRequest(rows,amount),'返金元本と決済明細の指定額を一致させてください。');
+    const paymentChange=attachRefundTerminalEvidence(state,ticket,paymentBasis,planRowPartialRefundPayments(ticket.payments,paymentBasis,rows));
+    const refundPayments=reductionTenderTotals(paymentChange.reductions);
+    assert(refundPayments.cash<=cashAvailable,'レジの理論残高を超える現金返金は記録できません。');
+    const rowTotals=calculateQuote({...revised,payments:paymentChange.after});
+    const gross=amount+paymentChange.allocation.feeAmount;
+    assert((rowTotals.baseTotal??rowTotals.total)===totals.total&&old.total-rowTotals.total===gross
+      &&rowTotals.total>0&&(!rowTotals.cardFee||Number.isSafeInteger(rowTotals.cardFeeTax)&&rowTotals.cardFeeTax>=0&&rowTotals.cardFeeTax<=rowTotals.cardFee),
+      '決済加算・返金額の内訳を確認してください。');
+    const result=partialFinancialReceipt({...ticket,settlement:rowTotals,payments:paymentChange.after});
+    partialRefundDelta(original,result,'rows',refundPayments);
+    return {totals:rowTotals,result,paymentChange,refundPayments,amount:gross,baseAmount:amount,feeAmount:paymentChange.allocation.feeAmount};
+  };
   if(options.length)makeResult(options[0]);
-  else {
+  else if(mixed) {
     let remaining=amount;
     const sample=Object.fromEntries(methods.map(name=>{const value=Math.min(caps[name],remaining);remaining-=value;return [name,value];}));
     makeResult('mixed',sample);
+  }else if(!requiresRows){
+    // No method is unique enough for the legacy selector, but explicit
+    // row selection is possible. All no-fee allocations have identical taxes.
+    let remaining=amount,cash=cashAvailable;const sample=[];
+    for(const row of rowCaps){
+      const value=Math.min(remaining,row.cap,row.method==='cash'?cash:remaining);
+      if(value){sample.push({paymentId:row.paymentId,baseAmount:value});remaining-=value;if(row.method==='cash')cash-=value;}
+    }
+    makeRowResult(sample);
   }
   const entry=findSettledCustomerTicket(state,ticket.id);
   assert(entry && state.day.date>=entry.date,'返金営業日または元会計日を確認してください。');
   const carryPlan=planFinalPayrollCorrection(state,entry.date,old.commission,totals.commission,{beforeTicket:ticket,afterTicket:{...revised,settlement:totals}});
-  return {line,revised,totals,original,amount,options,mixed,caps,makeResult,carryPlan,quantityPlan};
+  return {line,revised,totals,original,amount,options,mixed,caps,requiresRows,rowChoice,rowCaps,makeResult,makeRowResult,carryPlan,quantityPlan};
 }
 
 function refundSettledLine(state,action,now,actor) {
@@ -1219,18 +1256,27 @@ function refundSettledLine(state,action,now,actor) {
   const {ticket,date}=entry;
   assert(action.expectedRevision===(ticket.settlementRevision??0)&&action.expectedPaymentsCorrectedAt===(ticket.paymentsCorrectedAt??0),
     '会計が更新されました。返金対象を開き直してください。');
-  const {line,revised,totals,original,amount,makeResult,carryPlan,quantityPlan}=previewPartialRefund(state,ticket,action.lineId,now,action.refundQuantity);
+  const preview=previewPartialRefund(state,ticket,action.lineId,now,action.refundQuantity);
+  const {line,revised,original,quantityPlan}=preview;
   assert(action.refundQuantity===undefined?action.expectedQuantity===undefined:action.expectedQuantity===line.quantity,'返金対象の残り数量が更新されました。再確認してください。');
-  assert(action.expectedAmount===amount && action.expectedTotal===totals.total,'返金額が更新されました。再確認してください。');
   assert(validRefundTenderSelection(action),'元の決済方法と返金額を確認してください。');
+  assert(!preview.requiresRows||action.method==='rows','決済加算付き会計は元決済明細ごとの返金を選択してください。');
+  const rowMode=action.method==='rows';
+  const planned=rowMode?preview.makeRowResult(action.refundRows):null;
+  const amount=planned?.amount??preview.amount,totals=planned?.totals??preview.totals;
+  assert(action.expectedAmount===amount && action.expectedTotal===totals.total
+    &&(!rowMode||action.expectedBaseAmount===planned.baseAmount&&action.expectedFeeAmount===planned.feeAmount),'返金額が更新されました。再確認してください。');
+  const carryPlan=rowMode?planFinalPayrollCorrection(state,date,ticket.settlement.commission,totals.commission,
+    {beforeTicket:ticket,afterTicket:{...revised,payments:planned.paymentChange.after,settlement:totals}}):preview.carryPlan;
   const closed=state.closedDays.find(day=>day.date===date);
   const archived=closed?.ticketSnapshots?.find(row=>row.id===ticket.id);
   assert(!closed || (archived && settledSnapshots(closed).length===closed.tickets && Number.isSafeInteger(closed.sales)
     && settledSnapshots(closed).reduce((sum,row)=>sum+calculateQuoteIfNeeded(row).total,0)===closed.sales
-    && JSON.stringify(partialFinancialReceipt(archived))===JSON.stringify(original)), '締め日報の伝票明細が不足しています。');
-  const result=makeResult(action.method,action.refundPayments);
-  const {refundPayments}=partialRefundDelta(original,result,action.method,action.refundPayments);
-  const paymentChange=planPartialRefundPayments(ticket.payments,refundPayments);
+    && JSON.stringify(partialFinancialReceipt(archived))===JSON.stringify(original)
+    && JSON.stringify(archived.payments)===JSON.stringify(ticket.payments)), '締め日報の伝票明細が不足しています。');
+  const result=planned?.result??preview.makeResult(action.method,action.refundPayments);
+  const {refundPayments}=partialRefundDelta(original,result,action.method,planned?.refundPayments??action.refundPayments);
+  const paymentChange=planned?.paymentChange??planPartialRefundPayments(ticket.payments,refundPayments);
   const record={id:createId(state,'partial-refund'),ticketId:ticket.id,ticketNumber:ticket.number,lineId:line.id,
     date,refundDate:state.day.date,at:now,reason,method:action.method,original,result,refundPayments,
     quantityChange:{...quantityPlan,stockMovementIds:[]},paymentChange};
@@ -1373,6 +1419,7 @@ function cancelSettledTicket(state,action,now,actor) {
   const {ticket,date} = entry;
   assert(!partialRefundsFor(state,ticket.id).length,'部分返金済みのため一括取消はできません。残りの通常注文明細は部分返金を利用してください。');
   const mode = action.mode;
+  assert(!ticket.sameTableCheckout||mode==='actualRefund','同卓先行会計は元の伝票に自動統合できません。実返金として取り消してください。');
   assert(!ticket.terminalPlanId||mode==='actualRefund','端末結果を確認済みの会計は実返金として記録してください。');
   assert(['accountingCorrection','actualRefund'].includes(mode),'画面を更新して会計取消の区分を選択してください。');
   if (mode === 'actualRefund') {
@@ -1853,7 +1900,7 @@ export function previewRefundAuthorization(state,action,now=Date.now(),actor=dem
   return {ticketId:ticket.id,ticketNumber:ticket.number,sourceDate:date,currentDate:state.day.date,dayStatus:state.day.status,
     businessDate:operationBusinessDate(state,now),revision:ticket.settlementRevision??0,paymentRevision:ticket.paymentsCorrectedAt??0,
     before,after:after?approvalFinancial(after.ticket):null,refundPayments:structuredClone(result.refundPayments??{cash:0,card:0,qr:0}),
-    line:line?{id:line.id,name:line.name,quantity:line.quantity,...(action.refundQuantity!==undefined&&{refundQuantity:result.quantityChange.refundQuantity,remainingQuantity:result.quantityChange.remainingQuantity})}:null,stockReturns,additional:{cashDrawerDelta:summary(copy).expectedCash-summary(state).expectedCash,payrollCorrections:(copy.payrollCorrections??[]).filter(row=>!(state.payrollCorrections??[]).some(old=>old.id===row.id)).map(({id,at,actor,...row})=>row)}};
+    line:line?{id:line.id,name:line.name,quantity:line.quantity,...(action.refundQuantity!==undefined&&{refundQuantity:result.quantityChange.refundQuantity,remainingQuantity:result.quantityChange.remainingQuantity})}:null,stockReturns,additional:{cashDrawerDelta:summary(copy).expectedCash-summary(state).expectedCash,payrollCorrections:(copy.payrollCorrections??[]).filter(row=>!(state.payrollCorrections??[]).some(old=>old.id===row.id)).map(({id,at,actor,...row})=>row),...(part&&action.method==='rows'&&{paymentAllocation:result.paymentChange.allocation,paymentReductions:result.paymentChange.reductions,...(result.paymentChange.terminalEvidence&&{paymentTerminalEvidence:result.paymentChange.terminalEvidence})})}};
 }
 
 export function apply(state, action, now = Date.now(), actor = demoActor) {
@@ -1892,7 +1939,51 @@ function transferDependencies(state) {
 export function previewTicketTransfer(state,action,now=Date.now(),actor=demoActor) {
   assert(roleAllowsCommand(state,actor.role,action,actor.profileId),'伝票の分割・統合権限がありません。');
   const next=structuredClone(state);
-  return applyTicketTransfer(next,action,now,actor,transferDependencies(next),{preview:true});
+  const transfer=applyTicketTransfer(next,action,now,actor,transferDependencies(next),{preview:true});
+  if(action.type==='partialSettleTicket')calculateCashTender(transfer.targetQuote.remaining>0?[{method:'cash',amount:transfer.targetQuote.remaining}]:[],action.cashReceived);
+  return transfer;
+}
+
+// Both normal checkout and atomic same-table partial checkout follow this exact settlement path.
+function settleOpenTicket(next,ticket,action,now,actor){
+  assert(!ticket.discountRequest, '承認待ちの値引き申請を処理してから会計してください。');
+  const due = quote(next, ticket.id).remaining;
+  assert(Array.isArray(action.payments) && action.payments.length <= 10, '支払内容を確認してください。');
+  for (const payment of action.payments) {
+    validateMethod(payment.method, { allowReceivable: true });
+    money(payment.amount, `${methodLabel[payment.method]}の支払額`, false);
+  }
+  assert(totalOf(action.payments) === due, '支払額の合計を未収額と一致させてください。');
+  const individual=normalizeIndividualCheckout(action.individualCheckout,action.payments,due,ticket.guests);
+  const cashTender = calculateCashTender(action.payments,action.cashReceived);
+  assert(canWaivePaymentFee(actor.role) || !action.payments.some(({waiveFee}) => waiveFee),
+    '決済加算を免除するにはマネージャー以上の権限が必要です。');
+  const {metadata,fees,total:cardFee} = getSettlementPaymentFees(next,action.payments);
+  if (cardFee > 0 || action.expectedCardFee !== undefined) {
+    const label = metadata.some(({brandId})=>brandId) ? '決済加算額' : 'カード加算額';
+    assert(action.expectedCardFee === cardFee, `${label}が更新されています。会計画面を開き直して金額を確認してください。`);
+  }
+  consumeTerminalPaymentPlan(next,ticket,action,{metadata,fees,total:cardFee},now,actor,{quote,fees:getSettlementPaymentFees});
+  const creditAmount = totalOf(action.payments.filter(({ method }) => method === 'receivable'));
+  if (creditAmount > 0) issueReceivable(next, ticket, action, creditAmount, now, actor);
+  ticket.payments = action.payments.map(({method, amount},index) => {
+    const fee = fees[index];
+    const {rate,...snapshot} = metadata[index];
+    return {id:createId(next,'payment'),method,amount:amount + fee,at:now,
+      ...snapshot,...(fee ? {baseAmount:amount,cardFee:fee,cardFeeRateBps:rate} : {})};
+  });
+  if (cashTender) ticket.cashTender = cashTender;
+  else delete ticket.cashTender;
+  delete ticket.paymentsCorrectedAt;
+  ticket.settlement = quote(next, ticket.id);
+  endTicketCastRotation(ticket,now,'checkout');
+  ticket.status = 'paid';
+  ticket.settledAt = now;
+  ticket.settledBy = { ...actor };
+  ticket.settlementRevision = (ticket.settlementRevision ?? 0) + 1;
+  delete ticket.individualCheckoutRetiredAt;
+  if(individual)ticket.individualCheckout=individualCheckoutSnapshot(individual,ticket,action.payments,{fees,total:cardFee},now);
+  else delete ticket.individualCheckout;
 }
 
 function reduce(state, action, now, actor) {
@@ -2142,6 +2233,7 @@ function reduce(state, action, now, actor) {
     const record = next.cancelledSettlements?.find(({id,ticketId}) =>
       ticketId === action.ticketId && (action.cancellationId === undefined || action.cancellationId === id));
     assert(action.cancellationId === undefined || record,'会計の取消履歴を確認してください。');
+    assert(!record?.receipt.sameTableCheckout&&!next.tickets.find(row=>row.id===action.ticketId)?.sameTableCheckout,'同卓先行会計の取消伝票は再オープンできません。必要な場合は新しい来店を登録してください。');
     if (record && (record.date !== next.day.date || record.mode === 'actualRefund')) reopenArchivedTicket(next,record,action,now);
     else reopenTicket(next,findTicket(next,action.ticketId),action,now,actor,record);
     return next;
@@ -2157,7 +2249,18 @@ function reduce(state, action, now, actor) {
   }
   if(action.type==='kitchenStage'){applyKitchenStage(next,ticket,action,now,actor);return next;}
   requireOrderable(ticket);
-  if (isTicketTransferCommand(action.type)) { applyTicketTransfer(next,action,now,actor,transferDependencies(next)); return next; }
+  if (isTicketTransferCommand(action.type)) {
+    const transfer=applyTicketTransfer(next,action,now,actor,transferDependencies(next));
+    if(action.type==='partialSettleTicket'){
+      const child=transfer.target,due=transfer.targetQuote.remaining;
+      settleOpenTicket(next,child,{type:'settle',ticketId:child.id,payments:due>0?[{method:'cash',amount:due}]:[],
+        expectedCardFee:0,...(action.cashReceived!==undefined&&{cashReceived:action.cashReceived})},now,actor);
+      // No second occupied ticket survives the command. Release only the child’s
+      // historical table assignments; the source still occupies every table.
+      recordTableAssignment(child,[],now);child.status='departed';child.departedAt=now;
+    }
+    return next;
+  }
   switch (action.type) {
     case 'saveTicketNote':
       saveTicketNote(ticket, action.note, actor);
@@ -2290,44 +2393,7 @@ function reduce(state, action, now, actor) {
       break;
     }
     case 'settle': {
-      assert(!ticket.discountRequest, '承認待ちの値引き申請を処理してから会計してください。');
-      const due = quote(next, ticket.id).remaining;
-      assert(Array.isArray(action.payments) && action.payments.length <= 10, '支払内容を確認してください。');
-      for (const payment of action.payments) {
-        validateMethod(payment.method, { allowReceivable: true });
-        money(payment.amount, `${methodLabel[payment.method]}の支払額`, false);
-      }
-      assert(totalOf(action.payments) === due, '支払額の合計を未収額と一致させてください。');
-      const individual=normalizeIndividualCheckout(action.individualCheckout,action.payments,due,ticket.guests);
-      const cashTender = calculateCashTender(action.payments,action.cashReceived);
-      assert(canWaivePaymentFee(actor.role) || !action.payments.some(({waiveFee}) => waiveFee),
-        '決済加算を免除するにはマネージャー以上の権限が必要です。');
-      const {metadata,fees,total:cardFee} = getSettlementPaymentFees(next,action.payments);
-      if (cardFee > 0 || action.expectedCardFee !== undefined) {
-        const label = metadata.some(({brandId})=>brandId) ? '決済加算額' : 'カード加算額';
-        assert(action.expectedCardFee === cardFee, `${label}が更新されています。会計画面を開き直して金額を確認してください。`);
-      }
-      consumeTerminalPaymentPlan(next,ticket,action,{metadata,fees,total:cardFee},now,actor,{quote,fees:getSettlementPaymentFees});
-      const creditAmount = totalOf(action.payments.filter(({ method }) => method === 'receivable'));
-      if (creditAmount > 0) issueReceivable(next, ticket, action, creditAmount, now, actor);
-      ticket.payments = action.payments.map(({method, amount},index) => {
-        const fee = fees[index];
-        const {rate,...snapshot} = metadata[index];
-        return {id:createId(next,'payment'),method,amount:amount + fee,at:now,
-          ...snapshot,...(fee ? {baseAmount:amount,cardFee:fee,cardFeeRateBps:rate} : {})};
-      });
-      if (cashTender) ticket.cashTender = cashTender;
-      else delete ticket.cashTender;
-      delete ticket.paymentsCorrectedAt;
-      ticket.settlement = quote(next, ticket.id);
-      endTicketCastRotation(ticket,now,'checkout');
-      ticket.status = 'paid';
-      ticket.settledAt = now;
-      ticket.settledBy = { ...actor };
-      ticket.settlementRevision = (ticket.settlementRevision ?? 0) + 1;
-      delete ticket.individualCheckoutRetiredAt;
-      if(individual)ticket.individualCheckout=individualCheckoutSnapshot(individual,ticket,action.payments,{fees,total:cardFee},now);
-      else delete ticket.individualCheckout;
+      settleOpenTicket(next,ticket,action,now,actor);
       break;
     }
     case 'serve': {
