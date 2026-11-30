@@ -1,0 +1,3 @@
+.kitchen-board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start;margin:14px 0}
+.kitchen-column{min-width:0}.kitchen-order{margin:10px 0;padding:12px;overflow-wrap:anywhere}.kitchen-order h3{margin:5px 0}.kitchen-overdue{border:2px solid #c56c25!important}.kitchen-overdue h3{color:inherit}.kitchen-order .ops-actions{flex-wrap:wrap;gap:6px}.kitchen-order .btn{min-height:44px}
+@media(max-width:900px){.kitchen-board{grid-template-columns:1fr}}

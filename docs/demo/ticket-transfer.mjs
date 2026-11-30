@@ -1,0 +1,198 @@
+import { getTicketCalculationSettings } from './calculation-settings.mjs';
+import { getLinkedTablesAutoExtensionEnabled, isVisitAutoExtensionPaused } from './auto-extension.mjs';
+
+const check = (condition,message) => { if (!condition) throw new Error(message); };
+const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 128 && id.trim() === id;
+const validYen = amount => Number.isSafeInteger(amount) && amount >= 0;
+const active = ticket => ticket.lines.filter(line => line.cancelledAt === null);
+const knownTransfer = type => type === 'splitTicket' || type === 'mergeTicket';
+export const isTicketTransferCommand = knownTransfer;
+
+export function isValidTicketTransferCommand(command,{preview=false}={}) {
+  if (!knownTransfer(command?.type) || !validId(command.ticketId)
+    || typeof command.reason !== 'string' || !command.reason.trim() || command.reason.trim().length > 120
+    || (!preview && (!validYen(command.expectedSourceTotal) || !validYen(command.expectedTargetTotal)))) return false;
+  if (command.type === 'mergeTicket') return validId(command.targetTicketId) && command.targetTicketId !== command.ticketId;
+  return validId(command.targetTableId) && Number.isInteger(command.guests) && command.guests > 0 && command.guests < 100
+    && Array.isArray(command.lines) && command.lines.length <= 100
+    && new Set(command.lines.map(row=>row?.lineId)).size === command.lines.length
+    && command.lines.every(row=>validId(row?.lineId) && Number.isInteger(row.quantity) && row.quantity > 0 && row.quantity <= 100)
+    && Array.isArray(command.depositIds) && command.depositIds.length <= 100
+    && new Set(command.depositIds).size === command.depositIds.length && command.depositIds.every(validId);
+}
+
+export function transferRestriction(ticket) {
+  if (!ticket || ticket.status !== 'open' || ticket.settlement != null || ticket.payments.length) return '会計前の伝票を選択してください。';
+  if (ticket.discount || ticket.discountRequest || ticket.personalSalesAdjustments?.length) return '値引き・個人売上調整のある伝票は、金額の帰属を確認してから操作してください。';
+  if ((ticket.admittedGuests ?? ticket.guests) !== ticket.guests) return '途中入退店のある伝票は分割・統合できません。';
+  if (ticket.castRotation?.some(row => row.endedAt == null)) return '付け回しを終了してから操作してください。';
+  if (!ticket.tableIds.length || !Number.isInteger(ticket.guests) || ticket.guests < 1 || ticket.guests > 100) return '伝票の使用卓と人数を確認してください。';
+  return '';
+}
+
+export function splitRestriction(ticket) {
+  const common=transferRestriction(ticket);
+  if (common) return common;
+  if (ticket.guests < 2) return '2名以上の伝票を選択してください。';
+  if (ticket.companionCustomerIds?.length) return '同席者の登録を解除してから分割してください。';
+  const lines = active(ticket);
+  const sets = lines.filter(line => line.category === 'セット');
+  if (sets.length !== 1 || sets[0].quantity !== ticket.guests || sets[0].stockUses?.length || sets[0].lineDiscount
+    || lines.some(line => line.category === '延長' || line.extensionGroupId || line.menuId === 'nominationExtra' || line.autoExtension))
+    return '初回セット1種類・延長未登録の伝票だけ分割できます。';
+  return '';
+}
+
+export function canPartiallyTransferLine(line) {
+  return !line.stockUses?.length && !line.lineDiscount && line.providedAt==null && line.kitchenStartedAt==null && line.kitchenReadyAt==null;
+}
+
+function aggregate(quotes) {
+  // Integer yen and scaled points only. Compare every tax group and every cast,
+  // including sales and incentives; an apparently equal gross total is not enough.
+  const amountKeys=['subtotal','discount','service','tax','total','deposit','paid','remaining','lineDiscount','cardFee','depositFee','cardFeeTax'];
+  const sums=Object.fromEntries(amountKeys.map(key=>[key,0]));
+  const tax=new Map(), commission=new Map(), attribution=new Map();
+  for(const quote of quotes){
+    for(const key of amountKeys)sums[key]+=quote[key]??0;
+    for(const row of quote.taxBreakdown??[]){
+      const total=tax.get(row.rate)??{base:0,tax:0};total.base+=row.base;total.tax+=row.tax;tax.set(row.rate,total);
+    }
+    for(const row of quote.commission??[]){
+      const total=commission.get(row.castId)??{sales:0,amount:0,points:0};
+      total.sales+=row.sales;total.amount+=row.amount;total.points+=Math.round(row.points*1000);
+      commission.set(row.castId,total);
+    }
+    for(const row of quote.commissionDetails??[]){
+      const total=attribution.get(row.castId)??{quantity:0,cost:0};
+      total.quantity+=Math.round((row.quantity??0)*10_000);total.cost+=row.cost??0;
+      attribution.set(row.castId,total);
+    }
+  }
+  const sorted=map=>[...map.entries()].sort(([a],[b])=>String(a).localeCompare(String(b)))
+    .filter(([,row])=>Object.values(row).some(value=>value!==0));
+  return JSON.stringify([sums,sorted(tax),sorted(commission),sorted(attribution)]);
+}
+
+function ensureConserved(before,after) {
+  check(aggregate(before)===aggregate(after),'税・サービス料・歩合・前受金の端数差が生じるため操作できません。組合せを変更してください。');
+}
+
+function baseTransferChecks(ticket) { const error=transferRestriction(ticket);check(!error,error); }
+
+function splitLine(line,quantity,createId) {
+  check(quantity>0 && quantity<=line.quantity,'分割する明細の数量を確認してください。');
+  if (quantity===line.quantity) return {moved:line,remaining:null};
+  check(canPartiallyTransferLine(line),'在庫連動・明細値引き・調理済みの注文は明細全体で移してください。');
+  const moved={...structuredClone(line),id:createId('line'),quantity,total:quantity*line.price};
+  const remaining={...line,quantity:line.quantity-quantity,total:(line.quantity-quantity)*line.price};
+  return {moved,remaining};
+}
+
+function split(next,source,action,now,deps) {
+  const error=splitRestriction(source);check(!error,error);
+  check(action.guests<source.guests,'元の伝票にも1名以上を残してください。');
+  check(!source.tableIds.includes(action.targetTableId),'別の空席を選択してください。');
+  const tableIds=deps.tableSet([action.targetTableId],action.guests);
+  // A newly assigned table must not conflict with a reservation.
+  deps.assertReservationAvailability?.(tableIds,now,Math.max(now+60_000,source.endsAt));
+  deps.tableSet(source.tableIds,source.guests-action.guests,source.id);
+  const originalQuote=deps.quote(source);
+  const set=active(source).find(line=>line.category==='セット');
+  const requested=new Map(action.lines.map(({lineId,quantity})=>[lineId,quantity]));
+  check(!requested.has(set.id),'初回セット料金は人数に応じて自動配分します。');
+  const available=new Set(active(source).filter(line=>line.id!==set.id).map(line=>line.id));
+  check([...requested.keys()].every(id=>available.has(id)),'移す注文明細を確認してください。');
+  requested.set(set.id,action.guests);
+  const depositIds=new Set(action.depositIds);
+  check(action.depositIds.every(id=>source.deposits.some(row=>row.id===id)),'移す前受金を確認してください。');
+  const movedLines=[],remainingLines=[];
+  for (const line of source.lines) {
+    if(!requested.has(line.id)){remainingLines.push(line);continue;}
+    const {moved,remaining}=splitLine(line,requested.get(line.id),deps.createId);
+    movedLines.push(moved);if(remaining)remainingLines.push(remaining);
+  }
+  const child={id:deps.createId('ticket'),number:next.nextTicket++,tableIds,guests:action.guests,
+    tableHistory:tableIds.map(tableId=>({tableId,attachedAt:now,releasedAt:null})),
+    createdAt:source.createdAt,status:'open',endsAt:source.endsAt,lines:movedLines,discount:0,
+    deposits:source.deposits.filter(row=>depositIds.has(row.id)),payments:[],settledAt:null,departedAt:null,
+    serviceRate:source.serviceRate,calculationSettings:structuredClone(getTicketCalculationSettings(source)),settlement:null,
+    splitFrom:{ticketId:source.id,ticketNumber:source.number,at:now},
+    ...(source.setStartedAt!==undefined&&{setStartedAt:source.setStartedAt}),
+    ...(source.seatRecordedAt!==undefined&&{seatRecordedAt:source.seatRecordedAt}),
+    ...(source.autoExtensionResumedAt!==undefined&&{autoExtensionResumedAt:source.autoExtensionResumedAt}),
+    ...(isVisitAutoExtensionPaused(source)&&{autoExtensionPausedAt:source.autoExtensionPausedAt,autoExtensionPauseSource:source.autoExtensionPauseSource}),
+  };
+  if(!getLinkedTablesAutoExtensionEnabled(next,source.tableIds)&&getLinkedTablesAutoExtensionEnabled(next,tableIds))
+    child.autoExtensionResumedAt=now;
+  source.guests-=action.guests;
+  if(source.admittedGuests!==undefined)source.admittedGuests=source.guests;
+  source.lines=remainingLines;
+  source.deposits=source.deposits.filter(row=>!depositIds.has(row.id));
+  next.tickets.push(child);
+  const after=[deps.quote(source),deps.quote(child)];
+  check(after.every(row=>row.deposit<=row.total),'配分した前受金が伝票の会計額を超えています。');
+  ensureConserved([originalQuote],after);
+  return {source,target:child,sourceQuote:after[0],targetQuote:after[1]};
+}
+
+function merge(next,source,target,action,now,deps) {
+  baseTransferChecks(source);baseTransferChecks(target);
+  check(source.endsAt===target.endsAt,'終了時刻が異なる伝票は先に時刻を確認してください。');
+  check(JSON.stringify(getTicketCalculationSettings(source))===JSON.stringify(getTicketCalculationSettings(target)),'会計ルールが異なる伝票は統合できません。');
+  check(isVisitAutoExtensionPaused(source)===isVisitAutoExtensionPaused(target)
+    && getLinkedTablesAutoExtensionEnabled(next,source.tableIds)===getLinkedTablesAutoExtensionEnabled(next,target.tableIds)
+    && (source.autoExtensionResumedAt??0)===(target.autoExtensionResumedAt??0),'自動延長の状態が異なる伝票は統合できません。');
+  check(!source.floorBookingId&&!target.floorBookingId,'予約・待機受付から案内した伝票は統合できません。');
+  check(!source.companionCustomerIds?.length&&!target.companionCustomerIds?.length,'同席者の登録を解除してから統合してください。');
+  check((source.customerId==null||source.customerId===target.customerId)
+    && (!source.customer||source.customer===target.customer),'統合元の顧客を確認してください。異なる代表顧客は統合できません。');
+  check(source.guests+target.guests<=100,'合計人数は100名以内にしてください。');
+  check(active(source).every(line=>line.category!=='延長'&&line.menuId!=='nominationExtra')
+    && active(target).every(line=>line.category!=='延長'&&line.menuId!=='nominationExtra'),'延長を登録した伝票は統合できません。');
+  const before=[deps.quote(source),deps.quote(target)];
+  const tableIds=[...target.tableIds,...source.tableIds];
+  check(new Set(tableIds).size===tableIds.length,'卓の重複を確認してください。');
+  const originalTables=source.tableIds.slice();
+  deps.recordTableAssignment(source,[],now);
+  source.status='void';source.voidedAt=now;
+  source.voidReason=('伝票統合：'+action.reason.trim()).slice(0,120);
+  source.voidRestockedLineIds=[];
+  source.mergedInto={ticketId:target.id,ticketNumber:target.number,at:now};
+  // Keep cancelled order history on the source. The live order IDs and physical
+  // outflows are not rewritten, duplicated or reversed.
+  const sourceLines=active(source);source.lines=source.lines.filter(line=>line.cancelledAt!==null);
+  const sourceDeposits=source.deposits;source.deposits=[];
+  check(sourceLines.every(line=>!target.lines.some(row=>row.id===line.id)),'明細IDが重複しています。');
+  check(sourceDeposits.every(row=>!target.deposits.some(deposit=>deposit.id===row.id)),'前受金IDが重複しています。');
+  target.guests+=source.guests;
+  if(target.admittedGuests!==undefined||source.admittedGuests!==undefined)target.admittedGuests=target.guests;
+  const accepted=deps.tableSet(tableIds,target.guests,target.id);
+  deps.recordTableAssignment(target,accepted,now);target.tableIds=accepted;
+  target.lines.push(...sourceLines);target.deposits.push(...sourceDeposits);
+  target.createdAt=Math.min(source.createdAt,target.createdAt);
+  source.tableIds=originalTables; // historical reference only; status is void
+  const targetQuote=deps.quote(target);
+  check(targetQuote.deposit<=targetQuote.total,'前受金が会計額を超えています。');
+  ensureConserved(before,[targetQuote]);
+  return {source,target,sourceQuote:deps.quote(source),targetQuote};
+}
+
+export function applyTicketTransfer(next,action,now,actor,deps,{preview=false}={}) {
+  check(['admin','manager'].includes(actor.role),'伝票の分割・統合にはマネージャー以上の権限が必要です。');
+  check(next.day.status==='open','最初に開店してください。');
+  check(isValidTicketTransferCommand(action,{preview}),'伝票・金額・操作理由を確認してください。');
+  const source=next.tickets.find(row=>row.id===action.ticketId);baseTransferChecks(source);
+  const target=action.type==='mergeTicket'?next.tickets.find(row=>row.id===action.targetTicketId):null;
+  const result=action.type==='splitTicket'?split(next,source,action,now,deps):merge(next,source,target,action,now,deps);
+  if(!preview)check(action.expectedSourceTotal===result.sourceQuote.total&&action.expectedTargetTotal===result.targetQuote.total,
+    '分割・統合の金額が変わりました。確認画面を開き直してください。');
+  return result;
+}
+
+// Exact yen allocations for a payment-method split without changing a receipt.
+export function equalPaymentShares(total,people) {
+  check(Number.isSafeInteger(total)&&total>=0&&Number.isInteger(people)&&people>=1&&people<=100,'金額と人数を確認してください。');
+  const base=Math.floor(total/people),rest=total%people;
+  return Array.from({length:people},(_,index)=>base+(index<rest?1:0));
+}

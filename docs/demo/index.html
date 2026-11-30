@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2f4fb">
+  <meta name="description" content="卓・伝票・歩合・在庫をつなぐ、ナイトワーク店舗向けPOSのデモ。">
+  <title>NP POS | ホール管理</title>
+  <link rel="icon" href="np-pos.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="np-pos-192.png">
+  <link rel="manifest" href="np-pos.webmanifest">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="clarity.css">
+  <link rel="stylesheet" href="reports.css">
+  <link rel="stylesheet" href="workspace-extra.css">
+  <link rel="stylesheet" href="shifts.css">
+  <link rel="stylesheet" href="floor-layout.css">
+  <link rel="stylesheet" href="layout-transfer.css">
+  <link rel="stylesheet" href="store-settings.css">
+  <link rel="stylesheet" href="cloud-ui.css">
+  <link rel="stylesheet" href="operations-ui.css">
+  <link rel="stylesheet" href="customer-ui.css">
+  <link rel="stylesheet" href="print-ui.css">
+  <link rel="stylesheet" href="auto-extension-ui.css">
+  <link rel="stylesheet" href="workspace-menu.css">
+  <link rel="stylesheet" href="ticket-history.css">
+  <link rel="stylesheet" href="device-lock.css">
+  <link rel="stylesheet" href="kitchen.css">
+  <link rel="stylesheet" href="guest-order.css">
+  <link rel="stylesheet" href="theme-generated.css">
+  <link rel="stylesheet" href="theme.css">
+  <script type="module" src="app.mjs"></script>
+  <script type="module" src="public-offline.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">メインへ移動</a>
+  <div id="app"></div>
+  <div id="device-lock-screen" hidden></div>
+  <dialog id="workspace-menu" class="workspace-menu" aria-labelledby="workspace-menu-title"></dialog>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="notifications" aria-live="polite"></div>
+  <div id="auto-extension-live" class="sr-only" role="status" aria-live="polite"></div>
+  <div id="visit-end-live" class="sr-only" role="status" aria-live="polite"></div>
+  <div id="print-output" aria-hidden="true"></div>
+  <noscript>このアプリの操作にはJavaScriptが必要です。</noscript>
+</body>
+</html>

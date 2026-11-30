@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
+<title>NP POS | お客様のご注文</title>
+<link rel="icon" href="np-pos.svg" type="image/svg+xml">
+<link rel="stylesheet" href="guest-order.css">
+<script type="module" src="guest-order-page.mjs"></script>
+</head>
+<body class="guest-page">
+<header class="guest-page-header"><span class="guest-wordmark">NP <strong>POS</strong></span><span>お客様専用</span></header>
+<main class="guest-main" id="guest-main">
+<h1>お客様のご注文</h1>
+<p class="guest-subtitle">メニューから商品を選んでご注文ください。スタッフ確認後に受付が確定します。</p>
+<p class="guest-notice" id="guest-status" role="status">注文リンクを確認しています…</p>
+<section id="guest-menu" aria-label="メニュー"></section>
+<section id="guest-history" aria-live="polite"></section>
+</main>
+<footer class="guest-footer" id="guest-cart" hidden><div><span>商品小計</span><strong id="guest-total">¥0</strong></div><button id="guest-send" type="button">注文を依頼する</button></footer>
+</body>
+</html>
