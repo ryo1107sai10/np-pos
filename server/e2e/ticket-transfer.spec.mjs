@@ -1,0 +1,25 @@
+import {test,expect} from '@playwright/test';
+import {createDemo,apply} from '../../docs/engine.mjs';
+test('demo split preview, independent ticket and equal payment rows',async({page})=>{
+  await page.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:8120/')?route.continue():route.abort());
+  const now=Date.now();
+  let state=apply(createDemo('closed',now),{type:'open',openingCash:20000},now);
+  state=apply(state,{type:'seat',tableIds:['a1'],guests:3,setId:'set60'},now);
+  await page.addInitScript(snapshot=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',snapshot);},JSON.stringify(state));
+  await page.goto('/#floor');
+  await page.getByRole('button',{name:/A-01 利用中/}).click();
+  await page.getByRole('button',{name:'伝票分割',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'伝票を分割'})).toBeVisible();
+  await page.locator('[name=targetTableId]').selectOption('a2');
+  await page.locator('textarea[name=reason]').fill('ブラウザー試験：個別会計');
+  await expect(page.locator('#ticket-transfer-preview')).toContainText('¥6,600');
+  await expect(page.locator('#ticket-transfer-preview')).toContainText('¥13,200');
+  await page.getByRole('button',{name:'分割を確定',exact:true}).click();
+  await expect(page.getByRole('button',{name:/A-02 利用中/})).toBeVisible();
+  await page.getByRole('button',{name:/A-01 利用中/}).click();
+  await page.getByRole('button',{name:'会計へ進む',exact:true}).click();
+  await page.getByRole('button',{name:'均等割を支払行に入力',exact:true}).click();
+  await expect(page.locator('[name=paymentAmount]')).toHaveCount(2);
+  await expect(page.locator('[name=paymentAmount]').first()).toHaveValue('6600');
+  await expect(page.locator('[name=paymentAmount]').last()).toHaveValue('6600');
+});

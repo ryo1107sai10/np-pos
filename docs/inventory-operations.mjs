@@ -68,8 +68,9 @@ export function stockUsesCostYen(uses) {
   return amount;
 }
 
-export function purchaseCancellationBlocker(state, purchase) {
+export function purchaseCancellationBlocker(state, purchase, {procurementReceipt=false}={}) {
   if (purchase?.kind !== 'purchase') return '取り消す入庫記録を選んでください。';
+  if (purchase.purchaseReceiptId && !procurementReceipt) return 'この入庫は発注書に紐づいています。発注・仕入先から入庫を取り消してください。';
   const stock = state.stock.find(({id}) => id === purchase.stockId);
   if (!stock) return '在庫品目が見つかりません。';
   const itemHistory = state.movements.filter(({stockId}) => stockId === purchase.stockId);
@@ -80,8 +81,8 @@ export function purchaseCancellationBlocker(state, purchase) {
   return '';
 }
 
-export function replayPurchaseCancellation(state, stock, purchase) {
-  const blocker = purchaseCancellationBlocker(state,purchase);
+export function replayPurchaseCancellation(state, stock, purchase, options) {
+  const blocker = purchaseCancellationBlocker(state,purchase,options);
   if (blocker) throw new Error(blocker);
   const history = state.movements.filter(({stockId}) => stockId === stock.id);
   const checkpoint = history.findIndex(({kind}) => kind === 'stocktake');

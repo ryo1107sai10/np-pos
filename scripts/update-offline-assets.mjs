@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
+// Keep color-only dark mode overrides synchronized with the screen styles.
+import './update-dark-theme.mjs';
 
 const docs = new URL('../docs/', import.meta.url);
 const workerFile = 'offline-worker.js';

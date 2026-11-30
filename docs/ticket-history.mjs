@@ -41,7 +41,7 @@ function makeRow(state, date, ticket, canViewCustomer, tableId, cancelled) {
   }
   return {
     id:cancelled?.id ?? ticket.id, number:ticket.number, date, at,
-    time:Number.isFinite(at) ? time.format(at) : '', status,
+    time:Number.isFinite(at) ? time.format(at) : '', status, mergedInto:ticket.mergedInto,
     room:tableLabels.join('・'), customer:canViewCustomer(ticket) && typeof ticket.customer === 'string' ? ticket.customer : '',
     guests:ticket.admittedGuests ?? ticket.guests,
     methods:paymentKinds(ticket),
@@ -89,7 +89,7 @@ function renderRows(result, api) {
   const dateHeading = result.tableId ? '営業日・使用開始' : '営業日';
   const rows = result.rows.map((row) => {
     const {status,id,number,date,time:clock,room,customer,guests,methods:kinds,total} = row;
-    const restore = status === 'void' && api.role === 'admin' && date === api.currentOpenDate;
+    const restore = status === 'void' && !row.mergedInto && api.role === 'admin' && date === api.currentOpenDate;
     const detail = status === 'void' ? restore
       ? `<button type="button" class="np-history-link" data-action="reopen-ticket" data-id="${escape(id)}">No. ${escape(number)} を復元</button>`
       : `<button class="np-history-link" type="button" data-action="history-receipt"
@@ -102,7 +102,7 @@ function renderRows(result, api) {
       <td data-label="${dateHeading}">${escape(date)} ${escape(clock)}</td>
       <td data-label="伝票">${detail}</td><td data-label="卓・人数">${escape(room || '—')}${Number.isFinite(guests) ? ` · ${guests}名` : ''}</td>
       <td data-label="顧客">${escape(customer || '—')}</td><td data-label="支払方法">${kinds.map((method) => methods[method]).join('・') || '—'}</td>
-      <td data-label="状態"><span class="np-history-status${status === 'cancelled' || status === 'void' ? ' np-history-status-cancelled' : ''}">${statuses[status]}</span></td>
+      <td data-label="状態"><span class="np-history-status${status === 'cancelled' || status === 'void' ? ' np-history-status-cancelled' : ''}">${row.mergedInto?'統合済み':statuses[status]}</span></td>
       <td data-label="税込金額" class="np-history-amount">${total == null ? '—' : yen(total)}</td>
     </tr>`;
   });

@@ -1,3 +1,6 @@
+import {isProductImage,validateProductImages} from './product-image.mjs';
+import {outstandingProcurement} from './procurement.mjs';
+import {commissionCampaignDeletionBlocker} from './commission-campaigns.mjs';
 const orderCategories = new Set(['ドリンク', 'ボトル', 'フード', '指名']);
 const menuCategories = new Set(['セット', '延長', ...orderCategories]);
 export function getOrderCategories(state) {
@@ -7,7 +10,7 @@ const castColors = new Set(['violet', 'rose', 'sky', 'green', 'amber']);
 const generatedId = /^(menu|cast|stock)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const stockIdPattern = /^[a-zA-Z0-9_-]+$/;
 const menuFields = ['id', 'name', 'category', 'price', 'duration', 'enabled', 'popular', 'requiresCast',
-  'taxRate', 'serviceEligible', 'printName', 'hideReceiptLine'];
+  'taxRate', 'serviceEligible', 'printName', 'hideReceiptLine','productImage'];
 const castFields = ['id', 'name', 'initials', 'color', 'enabled'];
 const stockFields = ['id', 'name', 'category', 'unit', 'minimum', 'hidden', 'maximum', 'itemCode', 'barcode'];
 const commissionFields = ['fixed', 'rate', 'points'];
@@ -117,6 +120,7 @@ function normalizeMenu(item, { menuIds, stockIds, customMenuCategories }) {
   assert(!timed || !item.requiresCast, `${label}では担当キャストの選択を必須にできません。`);
   validateCommission(item.commission, label);
   validateRecipe(item.recipe, !['セット','延長'].includes(item.category), stockIds, label);
+  assert(isProductImage(item.productImage) && (item.productImage===undefined||!['セット','延長'].includes(item.category)),`${label}の商品画像を確認してください。`);
   const output = { ...projectMenu(item), name };
   if (item.printName !== undefined) output.printName = normalizeName(item.printName,60,'帳票に印字する商品名');
   return output;
@@ -180,6 +184,7 @@ export function normalizeStoreSettings(settings, { menuIds, castIds, stockMaster
     && customMenuCategories.every((name) => !menuCategories.has(name) && name !== 'よく使う'), 'カテゴリ名が重複しています。');
   const menu = settings.menu.map((item) => normalizeMenu(item, { menuIds, stockIds, customMenuCategories }));
   const cast = settings.cast.map((person) => normalizeCast(person, { castIds }));
+  assert(validateProductImages(menu),'商品画像の合計容量は192KiB以内にしてください。不要な写真を削除してください。');
   assert(new Set(menu.map(({ id }) => id)).size === menu.length, '同じメニューIDが重複しています。');
   assert(new Set(cast.map(({ id }) => id)).size === cast.length, '同じキャストIDが重複しています。');
   assert(menu.some((item) => item.category === 'セット' && item.enabled !== false),
@@ -191,6 +196,7 @@ export function stockDeletionBlocker(state, stockId, menu = state.menu) {
   const item = state.stock.find(({ id }) => id === stockId);
   if (!item) return '削除する在庫品目が見つかりません。';
   const label = `「${item.name}」`;
+  if (outstandingProcurement(state,stockId)>0) return `${label}には未入庫の発注があるため削除できません。`;
   if (item.quantity !== 0) return `${label}は在庫が残っているため削除できません。`;
   if (menu.some((product) => product.recipe?.some((use) => use.stockId === stockId))) {
     return `${label}はメニューにひもづいているため削除できません。`;
@@ -205,6 +211,8 @@ export function catalogDeletionBlocker(state, kind, id, menu = state.menu) {
   if (kind !== 'menu' && kind !== 'cast') return '削除する設定項目を確認してください。';
   const item = state[kind].find((entry) => entry.id === id);
   if (!item) return '削除する設定項目が見つかりません。';
+  const campaignBlocker=commissionCampaignDeletionBlocker(state,kind,id);
+  if(campaignBlocker)return campaignBlocker;
   if (kind === 'cast' && state.tickets.some((ticket) => ticket.castRotation?.some((entry) => entry.castId === id && entry.endedAt === null))) {
     return `「${item.name}」の接客・待機を終了してから削除してください。`;
   }
@@ -257,6 +265,8 @@ export function replaceStoreSettings(state, { menu, cast, stock, customMenuCateg
   const archivedStock = new Map((state.archivedStock ?? []).map((item) => [item.id, item]));
   for (const item of stock ?? []) {
     const existing = existingStock.get(item.id);
+    assert(!existing || existing.unit === item.unit || outstandingProcurement(state,item.id)===0,
+      `「${item.name}」には未入庫の発注があるため単位を変更できません。`);
     const updated = existing ? { ...existing, ...item } : {
       ...item, quantity: 0, unitCost: item.defaultUnitCost, value: 0,
     };

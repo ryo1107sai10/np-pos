@@ -4,7 +4,8 @@ export const castRotationLimit = 200;
 export const castRotationEndLabels = Object.freeze({finished:'終了',removed:'待機取消',swapped:'交代',
   moved:'別の伝票へ移動',checkout:'会計',voided:'伝票取消',departed:'退店',unavailable:'在籍設定の変更'});
 
-const rowFields = new Set(['id','castId','castName','queuedAt','startedAt','endedAt','endReason']);
+export const castRotationAssignmentLabels = Object.freeze({main:'通常接客',help:'ヘルプ'});
+const rowFields = new Set(['id','castId','castName','queuedAt','startedAt','endedAt','endReason','assignmentKind']);
 const id = (value) => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 128;
 const instant = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15;
 const live = (entry) => entry.endedAt === null;
@@ -39,7 +40,7 @@ export function getRotationAssignableCast(state, at) {
 export function isValidCastRotationCommand(action) {
   if (!id(action?.ticketId)) return false;
   switch (action.mode) {
-    case 'enqueue': return id(action.castId);
+    case 'enqueue': return id(action.castId) && (action.assignmentKind === undefined || Object.hasOwn(castRotationAssignmentLabels,action.assignmentKind));
     case 'start': return id(action.assignmentId) && (action.sourceId === undefined || id(action.sourceId));
     case 'swap': return id(action.assignmentId) && id(action.nextId);
     case 'next':
@@ -78,7 +79,8 @@ export function applyCastRotation(state, action, at, actor, allocateId) {
     check(cast,'在籍キャストを選択してください。');
     check(!rows.some((entry) => entry.castId === cast.id && live(entry)), 'このキャストは同じ伝票で待機または接客中です。');
     check(rows.length < castRotationLimit, 'この伝票に登録できる付け回しは200件までです。');
-    rows.push({id:allocateId('rotation'),castId:cast.id,castName:cast.name,queuedAt:at,startedAt:null,endedAt:null});
+    rows.push({id:allocateId('rotation'),castId:cast.id,castName:cast.name,queuedAt:at,startedAt:null,endedAt:null,
+      ...(action.assignmentKind && {assignmentKind:action.assignmentKind})});
     return;
   }
   const entry = rows.find(({id:entryId}) => entryId === action.assignmentId);
@@ -121,6 +123,7 @@ function validTicketRotation(ticket, casts) {
     if (!row || Array.isArray(row) || Object.keys(row).some((key) => !rowFields.has(key)) || !id(row.id) || ids.has(row.id)
       || !casts.has(row.castId) || typeof row.castName !== 'string' || !row.castName.trim() || row.castName.length > 80
       || /[\p{Cc}\u2028\u2029]/u.test(row.castName) || !instant(row.queuedAt)
+      || (row.assignmentKind !== undefined && !Object.hasOwn(castRotationAssignmentLabels,row.assignmentKind))
       || (row.startedAt !== null && (!instant(row.startedAt) || row.startedAt < row.queuedAt))) return false;
     if (live(row)) {
       if (ticket.status !== 'open' || row.endReason !== undefined || liveCasts.has(row.castId)) return false;

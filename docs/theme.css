@@ -1,0 +1,81 @@
+/* Device presentation only. All print output retains the original white paper. */
+.np-theme-switch { flex: none; margin: 10px 13px 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 7px; min-width: 0; }
+.np-theme-switch legend { margin-inline: 4px; padding: 0 4px; font-size: 12px; font-weight: 720; color: var(--text); }
+.np-theme-switch legend span { margin-inline-start: 5px; color: var(--muted); font-size: 10px; font-weight: 500; }
+.np-theme-options { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; }
+.np-theme-options label { display: grid; position: relative; min-height: 44px; place-items: center; padding: 5px 3px; border-radius: 8px; cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 650; text-align: center; }
+.np-theme-options input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.np-theme-options label:has(input:checked) { background: #eee8fc; color: #4a3496; border: 1px solid #d7c9f3; }
+.np-theme-options label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media screen {
+  html[data-theme-changing] *, html[data-theme-changing] *::before, html[data-theme-changing] *::after { transition: none !important; }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #111b2b;
+    --panel: #1b2638;
+    --panel-high: #26344b;
+    --line: #475873;
+    --line-soft: #34455e;
+    --text: #edf3ff;
+    --muted: #bfcee4;
+    --accent: #cabbff;
+    --deep-accent: #a78dfa;
+    --green: #9fe4c9;
+    --amber: #ffd39a;
+    --pink: #ffc1d3;
+    --blue: #bbdbff;
+  }
+  html[data-theme="dark"] body {
+    background: radial-gradient(ellipse 760px 470px at 89% 0%,#302a4b8c 0%,transparent 100%),
+      radial-gradient(ellipse 520px 380px at 19% 0%,#24405a91 0%,transparent 100%),linear-gradient(150deg,#111b2b,#101827 65%);
+  }
+  :where(html[data-theme="dark"]) :focus-visible { outline-color: #d6c7ff; }
+  :where(html[data-theme="dark"]) .np-theme-options label:has(input:checked) { background: #3b315a; border-color: #806bca; color: #f0e8ff; }
+  :where(html[data-theme="dark"]) .sidebar { background: linear-gradient(138deg,#1c283bf5,#20283cf5 70%); border-color: #3a4b64; }
+  :where(html[data-theme="dark"]) .workspace-top { background: linear-gradient(115deg,#1b293de8,#25253dee); border-color: #42536d; }
+  :where(html[data-theme="dark"]) .metrics,
+  :where(html[data-theme="dark"]) .detail,
+  :where(html[data-theme="dark"]) .modal,
+  :where(html[data-theme="dark"]) .lr-panel { background: var(--panel); color: var(--text); border-color: var(--line); }
+  :where(html[data-theme="dark"]) .seat { background: #202d41; color: var(--text); border-color: #4f6281; }
+  :where(html[data-theme="dark"]) .seat.is-selected { background: linear-gradient(138deg,#322b52,#222e43 78%); border-color: #b29aff; box-shadow: 0 0 0 1px #a88dfc6b,0 7px 22px #03081266; }
+  :where(html[data-theme="dark"]) .seat-available:not(.is-selected) { background: #172234; border-color: #4b607f; }
+  :where(html[data-theme="dark"]) .seat-soon:not(.is-selected) { background: #3a2d23; border-color: #936f47; }
+  :where(html[data-theme="dark"]) .seat-overtime:not(.is-selected) { background: #3c2637; border-color: #a96785; }
+  :where(html[data-theme="dark"]) .seat-paid:not(.is-selected) { background: #1b2f49; border-color: #547caf; }
+  :where(html[data-theme="dark"]) .seat-name,
+  :where(html[data-theme="dark"]) .metric-value,
+  :where(html[data-theme="dark"]) .seat-price,
+  :where(html[data-theme="dark"]) .detail-title h3,
+  :where(html[data-theme="dark"]) .totals .total dd,
+  :where(html[data-theme="dark"]) .lr-spotlight-value { color: var(--text); }
+  :where(html[data-theme="dark"]) .seat-area,
+  :where(html[data-theme="dark"]) .seat-guests,
+  :where(html[data-theme="dark"]) .metric-hint,
+  :where(html[data-theme="dark"]) .metric-title,
+  :where(html[data-theme="dark"]) .form-copy { color: var(--muted); }
+  :where(html[data-theme="dark"]) .pill-active { color: #b0f3da; border-color: #518e7d; background: #20473c; }
+  :where(html[data-theme="dark"]) .pill-soon { color: #ffe2b0; border-color: #a78552; background: #503c26; }
+  :where(html[data-theme="dark"]) .pill-overtime { color: #ffd1de; border-color: #ad738d; background: #573145; }
+  :where(html[data-theme="dark"]) .pill-paid { color: #c1deff; border-color: #658bbb; background: #284365; }
+  :where(html[data-theme="dark"]) input:not([type="radio"]):not([type="checkbox"]):not([type="hidden"]),
+  :where(html[data-theme="dark"]) select,
+  :where(html[data-theme="dark"]) textarea { color: var(--text); background-color: #162234; border-color: #647995; }
+  :where(html[data-theme="dark"]) :is(input,textarea)::placeholder { color: #a6bad5; opacity: 1; }
+  :where(html[data-theme="dark"]) .btn-primary { color: #fff; background: linear-gradient(152deg,#705bd0,#4f3daa); border-color: #ab92fb; }
+  :where(html[data-theme="dark"]) .btn-primary:hover:not(:disabled) { color: #fff; background: linear-gradient(152deg,#7c65dd,#5944b6); }
+  :where(html[data-theme="dark"]) .workspace-menu { background: linear-gradient(150deg,#202b40,#1b2539 64%,#182234); border-color: #495b77; color: var(--text); }
+  :where(html[data-theme="dark"]) .workspace-menu-head p,
+  :where(html[data-theme="dark"]) .workspace-menu-nav h3 { color: var(--muted); }
+  :where(html[data-theme="dark"]) .workspace-menu-nav ul { background: var(--panel-high); border-color: var(--line); }
+  :where(html[data-theme="dark"]) .workspace-menu-item { color: var(--text); }
+  :where(html[data-theme="dark"]) .workspace-menu-item:hover,
+  :where(html[data-theme="dark"]) .workspace-menu-item[aria-current="page"] { background: #383054; border-color: #685b99; color: #ece4ff; }
+  :where(html[data-theme="dark"]) .workspace-menu-item .icon:first-child { color: var(--accent); }
+  :where(html[data-theme="dark"]) .workspace-menu-item .icon:last-child { color: var(--muted); }
+  :where(html[data-theme="dark"]) .np-print-paper { color-scheme: light; color: #161616; background: #fff; }
+  @media (prefers-reduced-transparency: reduce) {
+    :where(html[data-theme="dark"]) .sidebar, :where(html[data-theme="dark"]) .workspace-menu,
+    :where(html[data-theme="dark"]) .workspace-top { background: var(--panel); backdrop-filter: none; }
+  }
+}

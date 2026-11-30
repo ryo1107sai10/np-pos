@@ -1,3 +1,4 @@
+import { getAdvancedAnalytics } from './advanced-analytics.mjs';
 import { encodeCsv } from './csv-file.mjs';
 import { getTicketCommissionDetails, quote } from './engine.mjs';
 import { getReportPeriod, isReportDate } from './report-period.mjs';
@@ -282,6 +283,7 @@ export function renderAnalytics(page, state, api) {
         `<option value="${key}"${key === data.comparison ? ' selected' : ''}>${label}</option>`).join('')}</select></label>`}
       </div></div><div class="lr-period-exports">
       <button type="button" class="btn btn-secondary" data-action="analytics-csv"${download ? '' : ' disabled'}>${icon('download',16)}CSV出力</button>
+      ${product?'':`<button type="button" class="btn" data-action="analytics-breakdown-csv"${download?'':' disabled'}>卓・時間帯CSV</button>`}
       <button type="button" class="btn" data-action="analytics-print"${download ? '' : ' disabled'}>${icon('printer',16)}印刷</button></div></section>`;
   if (!download) return `<div class="lr-view">${controls}<p class="notice" role="status">${escape(period.error || 'この期間の営業データはありません。')}</p></div>`;
   const caveat = complete ? '' : `<p class="notice">${statusLabel(complete)}</p>`;
@@ -299,6 +301,7 @@ export function renderAnalytics(page, state, api) {
   const tenderTotal = methods.reduce((total,[key])=>total + asYen(tender[key]),0) + (totals.hasCombinedOnlyPayments ? 0 : totals.depositsApplied);
   const tenderRows = methods.map(([key,label]) => [label,yen(tender[key]),percent(tender[key],tenderTotal)]);
   if (!totals.hasCombinedOnlyPayments) tenderRows.push(['前受金の充当',yen(totals.depositsApplied),percent(totals.depositsApplied,tenderTotal)]);
+  const breakdown=getAdvancedAnalytics(state,period,api.includeCustomers===true);
   const labor = api.laborReport;
   const wageShare = labor?.valid && labor.hasKnownCost && !labor.partial ? proportion(labor.knownCost,totals.sales) : null;
   return `<div class="lr-view analytics-view">${controls}${caveat}
@@ -324,6 +327,9 @@ export function renderAnalytics(page, state, api) {
     <div class="lr-split">${panel(totals.hasCombinedOnlyPayments ? '決済別入金（前受金を含む）' : '決済別内訳',rows(['区分','金額','構成比'],tenderRows,escape))}
       ${panel('商品別売上 上位5件',products.length ? rows(['商品','数量','商品小計'],products.slice(0,5).map(({name,quantity,sales}) => [name,quantity,yen(sales)]),escape)
         : '<p class="field-help">この期間に会計済みの商品はありません。</p>')}</div>
+    ${panel('時間帯別売上（会計時刻・日本時間）',rows(['時間帯','確定売上','会計件数'],[...breakdown.hourly.filter(row=>row.tickets>0).map(row=>[`${String(row.hour).padStart(2,'0')}:00〜`,yen(row.sales),row.tickets]),['時刻不明',yen(breakdown.notTimed.sales),breakdown.notTimed.tickets]],escape)+(!breakdown.complete?`<p class="notice">明細と日報との差額 ${escape(yen(breakdown.unclassifiedSales))} は未分類です。</p>`:''))}
+    ${panel('卓別売上と完了利用回数',rows(['卓','主卓売上','会計件数','完了利用回数','占有時間','営業日あたり'],breakdown.tables.map(row=>[row.name,yen(row.sales),row.tickets,row.turns,`${row.occupiedMinutes}分`,row.turnsPerRecordedDay]),escape)+`<p class="field-help">売上は会計時の主卓1卓に計上。利用回数は重複する占有区間をまとめます。終了時刻未記録の占有区間 ${breakdown.unknownIntervals}件は除外。卓不明売上 ${escape(yen(breakdown.unattributedSales))}。営業日あたりの利用回数は、記録営業日数を分母とする参考値です。</p>`)}
+    ${breakdown.firstVisits?panel('記録上の初回来店・再来店',rows(['区分','件数'],[['初回の顧客来店日',breakdown.firstVisits.new],['再来の顧客来店日',breakdown.firstVisits.repeat],['顧客未指定の会計伝票',breakdown.firstVisits.unlinkedTickets]],escape)+`<p class="field-help">代表顧客IDと営業日で集計。同日に同一顧客の会計が複数ある場合は1来店日として扱います。保存されている履歴で判定するため、実際の初回来店と異なる場合があります。再来率 ${percent(breakdown.firstVisits.repeat,breakdown.firstVisits.new+breakdown.firstVisits.repeat)}</p>`):''}
     ${panel('営業日ごとの実績',rows(['営業日','確定売上','組数','客数','客単価','平均滞在','計測組数','指名率','指名区分を確認'],
     days.map(({date,sales,tickets,guests,averageSpend:spend,visits:dayVisits}) =>
       [date,yen(sales),tickets,guests,yen(spend),minutesLabel(dayVisits.averageMinutes),groupLabel(dayVisits.measured),

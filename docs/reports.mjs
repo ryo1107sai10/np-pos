@@ -157,7 +157,7 @@ function renderCommission(state, api) {
     const rows = details
       .filter(({isPending}) => isPending === set.pending)
       .map(({date,ticket,entry,at,name}) => `<tr><td>${print ? escape(ticket.number ?? ticket.id) : set.pending ? ticketLink(ticket, api) : receiptLink(ticket, date, api)}</td>
-        <td><strong>${escape(entry.name)}</strong>${entry.adjustmentReason ? `<span class="lr-row-note">${escape(entry.adjustmentReason)}</span>` : ''}
+        <td><strong>${escape(entry.name)}</strong>${entry.campaignLabel ? `<span class="lr-row-note">歩合施策：${escape(entry.campaignLabel)}</span>` : ''}${entry.adjustmentReason ? `<span class="lr-row-note">${escape(entry.adjustmentReason)}</span>` : ''}
         ${Number.isFinite(entry.quantity) ? `<span class="lr-row-note">担当数量 ${commissionQuantity.format(entry.quantity)}${canViewCommissionCost && entry.cost > 0 ? ` ／ 個人原価 ${yen(entry.cost)}` : ''}</span>` : ''}</td><td>${escape(name)}</td>
         <td class="lr-muted">${period.mode === 'day' ? '' : `${escape(date)} `}${timeLabel(at)}</td>
         <td class="lr-numeric">${print ? '' : '<span class="lr-mobile-label" aria-hidden="true">個人売上</span>'}${yen(entry.sales)}</td>

@@ -1,14 +1,16 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import { applyCommand, changeMember, createStore, getStoreOverview, inviteMember, listAudit, listMembers, listStores, migrateState, readState, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
+import { applyCommand, changeMember, createStore, getStoreOverview, inviteMember, listAudit, listMembers, listStores, migrateState, readState, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
 import { changeGroupMember, createStoreGroup, inviteGroupMember, listStoreGroups, renameStoreGroup, revokeGroupInvite, setGroupStore } from './store-groups.mjs';
 import { maxStoreSnapshotBytes } from './state-storage.mjs';
 import { listSecurityEvents } from './security-events.mjs';
+import { consumeRequestLimit,ownerStoreLimit,pruneRequestLimits,requestLimitOptions } from './request-limits.mjs';
 import { requireActiveFirebaseSession } from './session-status.mjs';
 import { ApiError, isRecord, requireCondition } from './policy.mjs';
 import { answerGuideTopic, getGuideAccess } from './guide-assistant.mjs';
 import { readBackupHealth, requireBackupMonitor } from './backup-health.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
 import { openBackupVault } from './backup-vault.mjs';
+import { mirrorSecurityEvents,readSecuritySealHealth } from './security-seals.mjs';
 import { mirrorAuditVault } from './audit-integrity.mjs';
 import { dispatchLineJobs, getLineSettings, primeLineReminders, queueLineTest, saveLineSettings } from './line-notifications.mjs';
 import { beginLinePairing, confirmLinePairing, getLinePairing, processLineWebhook } from './line-pairing.mjs';
@@ -133,7 +135,7 @@ function validPathId(value) {
   }
 }
 
-async function routeGroups(request, db, actor, [, rawGroup, section, rawId]) {
+async function routeGroups(request, db, actor, [, rawGroup, section, rawId], auditVault) {
   const method = request.method;
   const groupId = rawGroup && validPathId(rawGroup);
   const id = rawId && validPathId(rawId);
@@ -142,7 +144,7 @@ async function routeGroups(request, db, actor, [, rawGroup, section, rawId]) {
     if (method === 'GET') return listStoreGroups(db, actor);
     if (method === 'POST') return createStoreGroup(db, actor, (await jsonBody(request)).name);
   }
-  if (section === 'security-audit' && groupId && !id && method === 'GET') return listSecurityEvents(db,actor,'group',groupId,securityPage(new URL(request.url).searchParams));
+  if (section === 'security-audit' && groupId && !id && method === 'GET') return listSecurityEvents(db,actor,'group',groupId,securityPage(new URL(request.url).searchParams),auditVault);
   if (groupId && !section && method === 'PATCH') {
     const { name } = await jsonBody(request);
     return renameStoreGroup(db, actor, groupId, name);
@@ -176,16 +178,18 @@ async function route(request, env, url) {
   }
   const overview = method === 'GET' && url.pathname === '/api/stores/overview';
   const groupMatch = /^\/api\/groups(?:\/([^/]+)(?:\/(stores|members|invites|security-audit)(?:\/([^/]+))?)?)?$/.exec(url.pathname);
-  const match = /^\/api\/stores(?:\/([^/]+)\/(state|commands|migrate|members|invites|audit|security-audit|guide|line-notifications)(?:\/([^/]+))?)?$/.exec(url.pathname);
+  const match = /^\/api\/stores(?:\/([^/]+)\/(state|commands|migrate|members|invites|audit|security-audit|guide|line-notifications|settlement-facts)(?:\/([^/]+))?)?$/.exec(url.pathname);
   if (!overview && !match && !groupMatch) throw new ApiError(404, 'not-found', 'ページが見つかりません。');
   const actor = await firebaseActor(request, env);
   const db = env.DB.withSession?.('first-primary') ?? env.DB;
-  if (groupMatch) return routeGroups(request, db, actor, groupMatch);
+  await consumeRequestLimit(db,actor,method,requestLimitOptions(env));
+  const securityVault={binding:env.NP_POS_BACKUP_VAULT,secret:env.NP_POS_SECURITY_AUDIT_KEY??env.NP_POS_AUDIT_KEY??env.NP_POS_BACKUP_KEY};
+  if (groupMatch) return routeGroups(request, db, actor, groupMatch,securityVault);
   if (overview) return getStoreOverview(db,actor);
   const [, rawStore, section, rawId] = match;
   if (!section) {
     if (method === 'GET') return listStores(db, actor);
-    if (method === 'POST') return createStore(db, actor, (await jsonBody(request)).name);
+    if (method === 'POST') return createStore(db, actor, (await jsonBody(request)).name,{maxOwned:ownerStoreLimit(env)});
   }
   const storeId = rawStore && validPathId(rawStore);
   const id = rawId && validPathId(rawId);
@@ -215,8 +219,9 @@ async function route(request, env, url) {
     }
     if (method === 'POST' && id === 'test') return queueLineTest(db,env,actor,storeId);
   }
+  if (section === 'settlement-facts' && method === 'GET' && !id) return readSettlementFacts(db,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')});
   if (section === 'state' && method === 'GET' && !id) return readState(db, actor, storeId, sinceRevision(url.searchParams));
-  if (section === 'security-audit' && method === 'GET' && !id) return listSecurityEvents(db,actor,'store',storeId,securityPage(url.searchParams));
+  if (section === 'security-audit' && method === 'GET' && !id) return listSecurityEvents(db,actor,'store',storeId,securityPage(url.searchParams),securityVault);
   if (section === 'audit' && method === 'GET' && !id) return listAudit(db, actor, storeId, auditPage(url.searchParams),{
     binding:env.NP_POS_BACKUP_VAULT,secret:env.NP_POS_AUDIT_KEY ?? env.NP_POS_BACKUP_KEY,
   });
@@ -247,13 +252,17 @@ export default {
     const db = env.DB.withSession?.('first-primary') ?? env.DB;
     const backupEnv = env.NP_POS_BACKUP_VAULT && !env.NP_POS_BACKUPS
       ? {...env,NP_POS_BACKUPS:openBackupVault(env.NP_POS_BACKUP_VAULT)} : env;
-    const [line,backup,extensions,audit] = await Promise.allSettled([
+    const [line,backup,extensions,audit,securityAudit,limits] = await Promise.allSettled([
       dispatchLineJobs(db,env),runDailyBackup(backupEnv),runScheduledAutoExtensions(db),
       mirrorAuditVault(db,env.NP_POS_BACKUP_VAULT,env.NP_POS_AUDIT_KEY ?? env.NP_POS_BACKUP_KEY),
+      mirrorSecurityEvents(db,env.NP_POS_BACKUP_VAULT,env.NP_POS_SECURITY_AUDIT_KEY??env.NP_POS_AUDIT_KEY??env.NP_POS_BACKUP_KEY),
+      pruneRequestLimits(db),
     ]);
     if (backup.status === 'rejected') console.error(JSON.stringify({event:'daily_backup_failed',name:backup.reason?.name ?? 'Error'}));
     if (extensions.status === 'rejected') console.error(JSON.stringify({event:'scheduled_auto_extensions_failed',name:extensions.reason?.name ?? 'Error'}));
     if (audit.status === 'rejected') console.error(JSON.stringify({event:'audit_vault_seal_failed',name:audit.reason?.name ?? 'Error'}));
+    if (securityAudit.status==='rejected') console.error(JSON.stringify({event:'security_event_seal_failed',name:securityAudit.reason?.name??'Error'}));
+    if (limits.status==='rejected') console.error(JSON.stringify({event:'request_limits_cleanup_failed',name:limits.reason?.name??'Error'}));
     if (line.status === 'rejected') throw line.reason;
     if (backup.status === 'rejected') throw backup.reason;
   },
@@ -261,6 +270,12 @@ export default {
     let headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
     try {
       const url = new URL(request.url);
+      if(request.method==='GET'&&url.pathname==='/api/operations/security-audit-health'){
+        await requireBackupMonitor(request,env);
+        const db=env.DB.withSession?.('first-primary')??env.DB;
+        const result=await readSecuritySealHealth(db,env.NP_POS_BACKUP_VAULT,env.NP_POS_SECURITY_AUDIT_KEY??env.NP_POS_AUDIT_KEY??env.NP_POS_BACKUP_KEY);
+        return Response.json(result,{status:result.ok?200:503,headers});
+      }
       if (request.method==='GET' && url.pathname==='/api/operations/backup-health') {
         await requireBackupMonitor(request,env);
         const result=await readBackupHealth(env);
@@ -271,6 +286,7 @@ export default {
       return Response.json(await route(request, env, new URL(request.url)), { headers });
     } catch (error) {
       if (error instanceof ApiError) {
+        if(error.status===429)headers['Retry-After']='60';
         return Response.json({ error: { code: error.code, message: error.message } }, { status: error.status, headers });
       }
       console.error('NP POS API request failed', error.name, error.message);

@@ -546,3 +546,24 @@ CREATE TABLE IF NOT EXISTS np_state_sections (
   payload TEXT NOT NULL,
   PRIMARY KEY (store_id,section,position)
 );
+
+-- Independent authorization-event sealing queue.
+CREATE TABLE IF NOT EXISTS np_security_seal_pending (
+  event_id TEXT PRIMARY KEY,
+  queued_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS np_security_seal_pending_order ON np_security_seal_pending(queued_at,event_id);
+CREATE TRIGGER IF NOT EXISTS np_security_event_enqueue
+AFTER INSERT ON np_security_events BEGIN
+  INSERT INTO np_security_seal_pending(event_id,queued_at) VALUES (NEW.id,NEW.recorded_at) ON CONFLICT DO NOTHING;
+END;
+
+CREATE TABLE IF NOT EXISTS np_request_limits (
+  uid TEXT NOT NULL,
+  bucket TEXT NOT NULL CHECK(bucket IN ('read','write')),
+  window_start INTEGER NOT NULL,
+  count INTEGER NOT NULL CHECK(count>0),
+  PRIMARY KEY(uid,bucket)
+);
+CREATE INDEX IF NOT EXISTS np_request_limits_age ON np_request_limits(window_start);
+CREATE INDEX IF NOT EXISTS np_stores_owner_created ON np_stores(owner_uid,created_at);

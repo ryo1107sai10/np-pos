@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {apply,createDemo,quote,summary,exportStoreConfiguration,parseStoreConfiguration,editTicketLineSnapshot,getItemCommission} from '../docs/engine.mjs';
+import {validLineCampaignSnapshot} from '../docs/commission-campaigns.mjs';
+import {projectState,validateSnapshot,verifyCommand} from '../server/policy.mjs';
+import {catalogDeletionBlocker} from '../docs/store-settings.mjs';
+
+const now=Date.parse('2026-11-30T20:00:00+09:00');
+const admin={id:'owner',label:'管理者',role:'admin'};
+const staff={id:'staff',label:'担当者',role:'staff'};
+const createRule=(overrides={})=>({type:'addCommissionCampaign',rule:{name:'月末ボーナス',menuId:'castDrink',castId:null,startDate:'2026-11-30',endDate:'2026-11-30',fixed:600,rate:0,points:2,...overrides}});
+const order=(ticketId,castIds=['cast1'],menuId='castDrink')=>({type:'order',ticketId,items:[{menuId,quantity:1,castIds}]});
+const open=()=>apply(createDemo('closed',now),{type:'open',openingCash:0},now,admin);
+const seat=state=>apply(state,{type:'seat',tableIds:['a1'],guests:2,setId:'set60'},now,admin);
+const cancel=(ruleId)=>({type:'cancelCommissionCampaign',ruleId,reason:'期間施策を変更'});
+
+test('specific cast overrides product campaign; order and settled historical commission retain immutable rule versions',()=>{
+  let state=seat(open());const ticketId=state.tickets[0].id;
+  state=apply(state,createRule(),now,admin);
+  const global=state.commissionCampaigns[0];
+  state=apply(state,createRule({castId:'cast2',name:'個別ボーナス',fixed:900,points:4}),now,admin);
+  const individual=state.commissionCampaigns[1];
+  assert.throws(()=>apply(state,createRule({name:'重複'}),now,admin),/重複/);
+  state=apply(state,order(ticketId,['cast2']),now,staff);
+  const original=structuredClone(state.tickets[0].lines.at(-1));
+  const detail=quote(state,ticketId).commissionDetails.at(-1);
+  assert.equal(detail.amount,900);assert.equal(detail.points,4);assert.equal(detail.campaignId,individual.id);
+  assert.equal(original.commission.fixed,600);assert.equal(original.castCommissions[0].fixed,900);
+  state=apply(state,cancel(individual.id),now+1000,admin);
+  assert.equal(quote(state,ticketId).commissionDetails.at(-1).amount,900);
+  state=apply(state,order(ticketId,['cast2']),now+2000,staff);
+  assert.equal(quote(state,ticketId).commissionDetails.at(-1).amount,600);
+  assert.equal(quote(state,ticketId).commissionDetails.at(-1).campaignId,global.id);
+  const late=editTicketLineSnapshot(state,original,{quantity:1,castIds:['cast1','cast2']},now+3000);
+  assert.deepEqual(late.castCommissions.map(rule=>rule.fixed),[600,900]);
+  assert.ok(validLineCampaignSnapshot(late));
+  state=apply(state,{type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]},now+4000,staff);
+  const settled=structuredClone(state.tickets[0].settlement);
+  state=apply(state,cancel(global.id),now+5000,admin);
+  assert.deepEqual(state.tickets[0].settlement,settled);
+  assert.deepEqual(validateSnapshot(state).tickets[0].settlement,settled);
+  assert.equal(state.auditLog[0].action,'cancelCommissionCampaign');
+  assert.equal(state.auditLog[0].after.cancelReason,'期間施策を変更');
+});
+
+test('next-day rule boundary follows business day and portfolio remains portable and idempotent',()=>{
+  let state=apply(open(),createRule({startDate:'2026-12-01',endDate:'2026-12-01',fixed:1000}),now,admin);
+  const version=state.commissionCampaigns[0].id;
+  assert.equal(getItemCommission(state.menu.find(row=>row.id==='castDrink'),undefined,state).fixed,300);
+  const file=parseStoreConfiguration(JSON.stringify(exportStoreConfiguration(state)));
+  assert.equal(file.commissionCampaigns[0].id,version);
+  let target=apply(createDemo('closed',now),{type:'importStoreConfiguration',configuration:file},now,admin);
+  target=apply(target,{type:'importStoreConfiguration',configuration:file},now,admin);
+  assert.equal(target.commissionCampaigns.length,1);
+  assert.equal(target.commissionCampaigns[0].id,version);
+  assert.match(catalogDeletionBlocker(state,'menu','castDrink'),/キャンペーン/);
+  state=apply(state,{type:'close',actualCash:0},now,admin);
+  state=apply(state,{type:'open',date:'2026-12-01',openingCash:0},now+86400000,admin);
+  state=apply(state,{type:'seat',tableIds:['a1'],guests:2,setId:'set60'},now+86400000,admin);
+  state=apply(state,order(state.tickets[0].id),now+86400000,staff);
+  assert.equal(summary(state).pendingCommission[0].amount,1000);
+  assert.equal(state.tickets[0].lines.at(-1).commissionCampaign.date,'2026-12-01');
+});
+
+test('campaign rules are admin-only, validated and removed from restricted role projections',()=>{
+  let state=seat(open());
+  const campaign=createRule({menuId:'highball',fixed:500});
+  assert.throws(()=>verifyCommand('staff',campaign,state),{code:'forbidden'});
+  assert.throws(()=>apply(state,campaign,now,staff),/管理者/);
+  assert.throws(()=>verifyCommand('admin',createRule({rate:100.01}),state),{code:'invalid-command'});
+  state=apply(state,campaign,now,admin);
+  state=apply(state,order(state.tickets[0].id,['cast1'],'highball'),now,staff);
+  const view=projectState(state,'staff','staff');
+  assert.equal(view.commissionCampaigns,undefined);
+  assert.equal(view.tickets[0].lines.at(-1).commissionCampaign,undefined);
+  assert.equal(view.menu.find(row=>row.id==='highball').acceptsCast,true);
+  const changed=structuredClone(state);changed.tickets[0].lines.at(-1).castCommissions[0].fixed=9999;
+  assert.throws(()=>validateSnapshot(changed),/読み取れません/);
+  const overlap=structuredClone(state);overlap.commissionCampaigns.push({...overlap.commissionCampaigns[0],id:'campaign-'+crypto.randomUUID()});
+  assert.throws(()=>validateSnapshot(overlap),/歩合キャンペーン/);
+});

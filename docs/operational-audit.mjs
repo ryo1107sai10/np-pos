@@ -1,3 +1,5 @@
+import {isMenuSoldOut} from './menu-availability.mjs';
+import {isProcurementCommand,getProcurement,receivedQuantity} from './procurement.mjs';
 import { getAutoExtensionSettings, getTableAutoExtensionEnabled, isVisitAutoExtensionPaused } from './auto-extension.mjs';
 import { depositGrossAmount, getCardFeeSettings } from './card-fee.mjs';
 import { findSettledCustomerTicket } from './customers.mjs';
@@ -14,11 +16,13 @@ import { getCalculationSettings } from './calculation-settings.mjs';
 import { getOrderLineDiscountAmount } from './order-line-discount.mjs';
 import { getEmployeeProfile } from './payroll-records.mjs';
 import { getCastDutyMode } from './cast-duty.mjs';
+import { getFloorBooking, isFloorBookingCommand } from './floor-queue.mjs';
+import { isCommissionCampaignCommand } from './commission-campaigns.mjs';
 
 const ticketActions = new Set([
   'discount', 'approveDiscount', 'rejectDiscount', 'settle', 'cancelSettlement', 'reopenTicket',
   'cancelLine', 'void', 'deposit','editDeposit','cancelDeposit', 'extendOverdue',
-  'seat', 'order', 'move', 'extend', 'serve', 'depart', 'editTicketLine', 'cancelTicketExtension',
+  'seat', 'order', 'move', 'extend', 'serve', 'kitchenStage', 'depart', 'editTicketLine', 'cancelTicketExtension',
 ]);
 const settingActions = new Set(['saveLayout', 'importLayout', 'saveStoreSettings', 'importStoreConfiguration']);
 const customerActions = new Set(['saveCustomer', 'linkCustomer', 'mergeCustomers', 'importCustomers']);
@@ -68,8 +72,10 @@ function auditSettings(before, after, action) {
   for (const key of ['menu', 'cast', 'stock']) {
     const changes = changedRecords(oldSettings[key], newSettings[key]);
     if (changes.before.length) {
-      beforeInfo[key] = changes.before;
-      afterInfo[key] = changes.after;
+      // Photo audit records describe the change without copying base64 payloads.
+      const describe=rows=>rows.map(row=>Object.hasOwn(row,'productImage')?{...row,productImage:row.productImage?`登録済み（${row.productImage.length}文字）`:'未登録'}:row);
+      beforeInfo[key] = key==='menu'?describe(changes.before):changes.before;
+      afterInfo[key] = key==='menu'?describe(changes.after):changes.after;
     }
   }
   const tableFields = ({ id, name, area, capacity, x, y }) => ({ id, name, area, capacity, x, y });
@@ -92,6 +98,8 @@ function auditSettings(before, after, action) {
     beforeInfo.bulkExtensionEnabled = before.bulkExtensionEnabled !== false;
     afterInfo.bulkExtensionEnabled = after.bulkExtensionEnabled !== false;
   }
+  const campaigns=changedRecords(before.commissionCampaigns??[],after.commissionCampaigns??[]);
+  if (campaigns.before.length) { beforeInfo.commissionCampaigns=campaigns.before;afterInfo.commissionCampaigns=campaigns.after; }
   if (!Object.keys(beforeInfo).length) return null;
   return {
     target: target('settings', null, '店舗設定'), before: beforeInfo, after: afterInfo,
@@ -138,9 +146,10 @@ function auditPurchaseCash(state, id) {
   return {cashMovementId:payment.id,amount,destination,...(voidedAt != null && {voidedAt})};
 }
 
-function auditLine({id,name,quantity,price,total,castIds,castNames,cancelledAt,providedAt,serviceExcluded,taxRate,originalTaxRate,lineDiscount}) {
+function auditLine({id,name,quantity,price,total,castIds,castNames,cancelledAt,providedAt,kitchenStartedAt,kitchenReadyAt,serviceExcluded,taxRate,originalTaxRate,lineDiscount,commissionCampaign}) {
   return {id,name,quantity,price,amount:total,castNames:castNames ?? castIds,
-    ...(cancelledAt && {cancelledAt}),...(providedAt && {providedAt}),
+    ...(cancelledAt && {cancelledAt}),...(providedAt && {providedAt}),...(kitchenStartedAt&&{kitchenStartedAt}),...(kitchenReadyAt&&{kitchenReadyAt}),
+    ...(commissionCampaign&&{commissionCampaignIds:commissionCampaign.rows.map(row=>row.id)}),
     ...(originalTaxRate !== undefined && {taxRate,originalTaxRate}),
     ...(lineDiscount && {lineDiscount:{kind:lineDiscount.kind,amount:getOrderLineDiscountAmount({total,lineDiscount}),
       ...(lineDiscount.kind === 'percent' && {lineDiscountRateBps:lineDiscount.value})}}),
@@ -152,8 +161,9 @@ function auditTicket(before, after, action) {
     const current = after.tickets.at(-1);
     return { target:target('ticket',current.id,`伝票 No. ${current.number}`),before:null,
       after:{guests:current.guests,tableIds:current.tableIds,arrivedAt:current.createdAt,endsAt:current.endsAt,
+        ...(current.floorBookingId && {bookingId:current.floorBookingId,bookingStatus:'seated'}),
         ...(current.companionCustomerIds?.length && {companionCustomerIds:current.companionCustomerIds}),
-        lines:current.lines.map(auditLine)},reason:'来店を登録' };
+        lines:current.lines.map(auditLine)},reason:current.floorBookingId?'予約・待機から来店を登録':'来店を登録' };
   }
   const previous = before.tickets.find(({ id }) => id === action.ticketId);
   const current = after.tickets.find(({ id }) => id === action.ticketId);
@@ -211,7 +221,7 @@ function auditTicket(before, after, action) {
       newValues.endsAt = current.endsAt;
     }
   }
-  if (action.type === 'editTicketLine' || action.type === 'serve') {
+  if (action.type === 'editTicketLine' || action.type === 'serve' || action.type === 'kitchenStage') {
     const oldLine = previous.lines.find(({id}) => id === action.lineId);
     const newLine = current.lines.find(({id}) => id === action.lineId);
     oldValues.line = auditLine(oldLine);
@@ -252,7 +262,7 @@ function auditTicket(before, after, action) {
     action: auditAction, target: target('ticket', current.id, `伝票 No. ${current.number}`),
     before: oldValues, after: newValues, reason: reason || {
       settle: '会計を確定', deposit: '前受金を登録', cancelDeposit: '前受金を取り消し', void: '伝票を取り消し',
-      order:'注文を登録',move:'使用卓を変更',extend:'延長を登録',serve:'提供済みに変更',depart:'退店を登録',
+      order:'注文を登録',move:'使用卓を変更',extend:'延長を登録',serve:'提供済みに変更',kitchenStage:'厨房の提供状況を変更',depart:'退店を登録',
     }[action.type] || '',
   };
 }
@@ -488,7 +498,19 @@ export function buildOperationAudit(before, after, action, at, actor) {
   const cancellation = action.type === 'cancelSettlement' ? after.cancelledSettlements?.[0] : null;
   const archivedReopening = action.type === 'reopenTicket' ? after.tickets.find(({reopenedFrom,id}) =>
     reopenedFrom?.ticketId === action.ticketId && !before.tickets.some((ticket) => ticket.id === id)) : null;
-  if (cancellation && before.closedDays.some(({date}) => date === cancellation.date)) {
+  if(action.type==='reviewOperationalAlert'){const row=after.operationalAlertReviews.at(-1);details={target:target('operational-alert',row.alertId,row.title),before:null,after:row,reason:row.reason};}
+  else if (isCommissionCampaignCommand(action.type)) {
+    const previous=action.ruleId?before.commissionCampaigns.find(row=>row.id===action.ruleId):null;
+    const row=action.ruleId?after.commissionCampaigns.find(row=>row.id===action.ruleId):after.commissionCampaigns.at(-1);
+    details={target:target('settings',row.id,'歩合キャンペーン'),before:previous,after:row,
+      reason:action.type==='cancelCommissionCampaign'?textReason(action.reason):'歩合キャンペーンの新しい版を登録'};
+  } else if (isFloorBookingCommand(action.type)) {
+    const row = action.bookingId ? getFloorBooking(after,action.bookingId) : after.floorBookings.at(-1);
+    const previous = action.bookingId ? getFloorBooking(before,action.bookingId) : null;
+    details = {target:target('booking',row.id,'予約・待機'),
+      before:previous ?? null,after:row,reason:textReason(action.reason) ||
+        (action.type === 'markFloorBookingArrival' ? '予約来店を受付' : action.bookingId ? '予約・待機を訂正' : '予約・待機を登録')};
+  } else if (cancellation && before.closedDays.some(({date}) => date === cancellation.date)) {
     const select = (state) => {
       const {sales,expectedCash,actualCash,discrepancy} = state.closedDays.find(({date}) => date === cancellation.date);
       return {sales,expectedCash,actualCash,discrepancy};
@@ -503,6 +525,16 @@ export function buildOperationAudit(before, after, action, at, actor) {
       before:{status:'cancelled',businessDate:date,ticketId,ticketNumber:archived.ticketNumber},
       after:{...ticketValues(archivedReopening),reopenedFrom:archivedReopening.reopenedFrom,
         stockMovements:auditMovements(before,after)},reason:textReason(action.reason)};
+  } else if (['splitTicket','mergeTicket'].includes(action.type)) {
+    const old=before.tickets.find(({id})=>id===action.ticketId);
+    const source=after.tickets.find(({id})=>id===action.ticketId);
+    const oldTarget=before.tickets.find(({id})=>id===action.targetTicketId);
+    const nextTarget=action.type==='mergeTicket' ? after.tickets.find(({id})=>id===action.targetTicketId)
+      : after.tickets.find(({splitFrom,id})=>splitFrom?.ticketId===action.ticketId&&!before.tickets.some(row=>row.id===id));
+    const values=ticket=>({...ticketValues(ticket),ticketId:ticket.id,ticketNumber:ticket.number,guests:ticket.guests,lines:ticket.lines.map(auditLine)});
+    details={target:target('ticket',source.id,`伝票 No. ${source.number} → No. ${nextTarget.number}`),relatedTicketIds:[source.id,nextTarget.id],
+      before:{tickets:[values(old),...(oldTarget?[values(oldTarget)]:[])]},
+      after:{tickets:[values(source),values(nextTarget)]},reason:textReason(action.reason)};
   } else if (ticketActions.has(action.type)) {
     details = auditTicket(before, after, action);
   } else if (action.type === 'changeCastRotation' && action.mode === 'next') {
@@ -638,6 +670,20 @@ export function buildOperationAudit(before, after, action, at, actor) {
     const current = getCalculationSettings(after);
     if (!sameValue(previous,current)) details = {target:target('settings',null,'税とサービス料'),
       before:previous,after:current,reason:'新規来店の会計計算設定を更新'};
+  } else if (isProcurementCommand(action.type)) {
+    const previous=getProcurement(before),latest=getProcurement(after);
+    const suppliers=action.type==='saveSupplier';
+    const oldRows=suppliers?previous.suppliers:previous.orders;
+    const newRows=suppliers?latest.suppliers:latest.orders;
+    const id=action.supplierId && suppliers?action.supplierId:action.orderId??newRows.find(row=>!oldRows.some(old=>old.id===row.id))?.id;
+    const prior=oldRows.find(row=>row.id===id),current=newRows.find(row=>row.id===id);
+    // Audit only the changed order summary and receipt, keeping event size bounded.
+    const selectedReceipt=action.receiptId??current?.receipts?.at(-1)?.id;
+    const snapshot=row=>!row?null:suppliers?row:{id:row.id,supplierName:row.supplierName,status:row.status,
+      lines:row.lines.map(line=>({...line,received:receivedQuantity(row,line.id)})),
+      ...(['receivePurchaseOrder','cancelPurchaseReceipt'].includes(action.type)&&{receipt:row.receipts.find(item=>item.id===selectedReceipt)??null})};
+    if(current)details={target:target(suppliers?'supplier':'purchase-order',id,current.name??current.supplierName),
+      before:snapshot(prior),after:{...snapshot(current),stockMovements:auditMovements(before,after)},reason:textReason(action.reason)};
   } else if (action.type === 'stockAdjust' || action.type === 'recordStockOperation') {
     const previous = before.stock.find(({ id }) => id === action.stockId);
     const current = after.stock.find(({ id }) => id === action.stockId);
@@ -654,6 +700,10 @@ export function buildOperationAudit(before, after, action, at, actor) {
         ...(cashAfter && {cashPayment:cashAfter}) },
       reason: textReason(action.reason),
     };
+  } else if (action.type === 'setMenuSoldOut') {
+    const previous=isMenuSoldOut(before,action.menuId),current=isMenuSoldOut(after,action.menuId);
+    if(previous!==current)details={target:target('menu',action.menuId,after.menu.find(row=>row.id===action.menuId)?.name??action.menuId),
+      before:{soldOut:previous},after:{soldOut:current},reason:textReason(action.reason)};
   } else if (action.type === 'saveControls') {
     const previous = before.controls?.managerDiscountRateBps ?? 1_000;
     const current = after.controls.managerDiscountRateBps;
@@ -765,7 +815,9 @@ export function buildOperationAudit(before, after, action, at, actor) {
     details = {
       target: target('day', date, date),
       before: null,
-      after: { expectedCash, actualCash, discrepancy, ...(cashDenominations ? {cashDenominations} : {}) },
+      after: { expectedCash, actualCash, discrepancy, ...(cashDenominations ? {cashDenominations} : {}),
+        ...(before.floorBookings?.some(row=>row.status==='waiting'&&row.date===date) &&
+          {endedWaitingIds:before.floorBookings.filter(row=>row.status==='waiting'&&row.date===date).map(row=>row.id)}) },
       reason,
     };
   } else if (action.type === 'recoverReceivable') {

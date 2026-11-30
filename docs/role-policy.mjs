@@ -10,22 +10,25 @@ export const editableRoles = Object.freeze({
 
 const groups = {
   floor:{
-    title:'卓の操作', detail:'開店・来店、卓移動、付け回し、延長、退店、閉店',
+    title:'卓の操作', detail:'開店・来店、予約・待機、卓移動、付け回し、延長、退店、閉店',
     commands:['open','close','seat','move','extend','extendOverdue','depart','saveTicketNote','setTableAutoExtension',
-      'pauseVisitAutoExtension','resumeVisitAutoExtension','adjustTicketEnd','adjustTicketGuests','cancelTicketExtension','changeCastRotation'],
+      'pauseVisitAutoExtension','resumeVisitAutoExtension','adjustTicketEnd','adjustTicketGuests','cancelTicketExtension','changeCastRotation',
+      'saveFloorBooking','markFloorBookingArrival','closeFloorBooking'],
     actions:['open','close','seat','move','extend','extend-overdue','depart','ticket-note','table-auto-extension',
       'auto-extension-pause','auto-extension-resume','auto-extension-checkout','ticket-end','ticket-set-time','ticket-guests','cancel-ticket-extension',
-      'rotation-board','rotation-ticket','rotation-change','rotation-transfer'],
+      'rotation-board','rotation-ticket','rotation-change','rotation-transfer',
+      'floor-queue','floor-booking-new','floor-wait-new','floor-booking-edit','floor-booking-arrive','floor-booking-close','floor-booking-seat'],
   },
   orders:{
     title:'注文の操作', detail:'注文の追加・訂正・取消、提供済みの記録',
-    commands:['order','serve','cancelLine','editTicketLine'],
-    actions:['order','category','product','serve','cancel-line','edit-ticket-line','order-line-stage','order-line-reset','order-line-edit','order-line-remove'],
+    commands:['order','serve','kitchenStage','cancelLine','editTicketLine','setMenuSoldOut'],
+    pages:['kitchen'],
+    actions:['order','category','product','serve','kitchen-stage','cancel-line','edit-ticket-line','order-line-stage','order-line-reset','order-line-edit','order-line-remove','menu-sold-out','menu-sold-out-change'],
   },
   checkout:{
     title:'会計の操作', detail:'会計確定、値引き、前受金、伝票取消',
-    commands:['deposit','editDeposit','cancelDeposit','discount','settle','void'],
-    actions:['settle','auto-extension-checkout','deposit','edit-deposit','cancel-deposit','discount','void','payment-add','payment-remove'],
+    commands:['deposit','editDeposit','cancelDeposit','discount','settle','void','splitTicket','mergeTicket'],
+    actions:['settle','auto-extension-checkout','deposit','edit-deposit','cancel-deposit','discount','void','ticket-split','ticket-merge','payment-add','payment-remove','payment-equal-split'],
   },
   printing:{
     title:'帳票の発行', detail:'確認伝票、レシート、領収書、延長見積書',
@@ -41,15 +44,15 @@ const groups = {
   },
   inventory:{
     title:'在庫管理', detail:'在庫残高・原価・履歴の閲覧、入出庫・棚卸',
-    commands:['stockAdjust','recordStockOperation','cancelStockPurchase'],
-    actions:['stock-adjust','stocktake','stock-history','stock-cancel-purchase','stock-ticket'],
+    commands:['stockAdjust','recordStockOperation','cancelStockPurchase','saveSupplier','requestPurchaseOrder','approvePurchaseOrder','cancelPurchaseOrder','receivePurchaseOrder','cancelPurchaseReceipt'],
+    actions:['stock-adjust','stocktake','stock-history','stock-cancel-purchase','stock-ticket','procurement','procurement-detail','procurement-supplier','procurement-request','procurement-approve','procurement-cancel','procurement-receive','procurement-reverse','procurement-add-line'],
     pages:['stock'],
   },
   reports:{
     title:'レポート・入出金', detail:'日報・過去伝票・分析の閲覧、個人売上の調整、レジ入出金',
     commands:['recordCashMovement','editCashMovement','voidCashMovement','recoverReceivable','adjustPersonalSales'],
     actions:['record-cash','edit-cash-movement','void-cash-movement','report-mode','report-day','report-export','cash-export',
-      'analytics-csv','analytics-print','history-receipt','personal-sales-adjustment'],
+      'analytics-csv','analytics-breakdown-csv','analytics-print','history-receipt','personal-sales-adjustment'],
     pages:['commission','reports','tickets','analytics','product-sales','cash','team-performance'],
   },
   staffing:{
@@ -64,7 +67,9 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
 const profileKey = /^role-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const permissions = {
   serviceHours:{title:'開店・閉店',commands:['open','close'],actions:['open','close']},
-  seatGuests:{title:'来店・人数の登録',commands:['seat','adjustTicketGuests'],actions:['seat','ticket-guests']},
+  seatGuests:{title:'来店・人数の登録、予約・待機',commands:['seat','adjustTicketGuests','saveFloorBooking','markFloorBookingArrival','closeFloorBooking'],
+    actions:['seat','ticket-guests','floor-queue','floor-booking-new','floor-wait-new','floor-booking-edit',
+      'floor-booking-arrive','floor-booking-close','floor-booking-seat']},
   moveGuests:{title:'卓移動・退店',commands:['move','depart'],actions:['move','depart']},
   castRotation:{title:'付け回し',commands:['changeCastRotation'],actions:['rotation-board','rotation-ticket','rotation-change','rotation-transfer']},
   extendVisits:{title:'延長・終了時刻の変更',commands:['extend','extendOverdue','adjustTicketEnd','cancelTicketExtension',
@@ -72,18 +77,19 @@ const permissions = {
     actions:['extend','extend-overdue','ticket-end','ticket-set-time','cancel-ticket-extension','table-auto-extension',
       'auto-extension-pause','auto-extension-resume','auto-extension-checkout']},
   ticketNotes:{title:'伝票メモ',commands:['saveTicketNote'],actions:['ticket-note']},
-  addOrders:{title:'注文・提供済みの登録',commands:['order','serve'],actions:['order','category','product','serve','order-line-stage','order-line-reset']},
-  editOrders:{title:'注文の訂正・取消',commands:['cancelLine','editTicketLine'],actions:['cancel-line','edit-ticket-line','order-line-edit','order-line-remove']},
-  takePayment:{title:'会計確定',commands:['settle'],actions:['settle','auto-extension-checkout','payment-add','payment-remove']},
+  addOrders:{title:'注文・提供済みの登録',commands:['order','serve','kitchenStage'],pages:['kitchen'],actions:['order','category','product','serve','kitchen-stage','order-line-stage','order-line-reset']},
+  editOrders:{title:'注文の訂正・取消',commands:['cancelLine','editTicketLine','setMenuSoldOut'],actions:['cancel-line','edit-ticket-line','order-line-edit','order-line-remove','menu-sold-out','menu-sold-out-change']},
+  takePayment:{title:'会計確定',commands:['settle'],actions:['settle','auto-extension-checkout','payment-add','payment-remove','payment-equal-split']},
   deposits:{title:'前受金の登録・訂正',commands:['deposit','editDeposit','cancelDeposit'],actions:['deposit','edit-deposit','cancel-deposit']},
   discounts:{title:'値引きの登録・申請',commands:['discount'],actions:['discount']},
+  transferTickets:{title:'伝票の分割・統合',commands:['splitTicket','mergeTicket'],actions:['ticket-split','ticket-merge']},
   voidTickets:{title:'使用中の伝票取消',commands:['void'],actions:['void']},
   printing:groups.printing,
   customers:{...groups.customers,commands:['setTicketCustomer','setTicketCompanion','saveCustomer','recoverReceivable']},
   editCustomers:{title:'顧客情報の登録・編集',commands:['saveCustomer'],actions:['customer-new','customer-edit',
     'customer-anniversary-add','customer-anniversary-remove']},
-  inventory:{...groups.inventory,commands:[],actions:['stock-history','stock-ticket','stock-barcode-search']},
-  editInventory:{title:'入出庫・棚卸',commands:groups.inventory.commands,actions:['stock-adjust','stocktake','stock-cancel-purchase']},
+  inventory:{...groups.inventory,commands:[],actions:['stock-history','stock-ticket','stock-barcode-search','procurement','procurement-detail']},
+  editInventory:{title:'入出庫・棚卸',commands:groups.inventory.commands,actions:['stock-adjust','stocktake','stock-cancel-purchase','procurement-supplier','procurement-request','procurement-approve','procurement-cancel','procurement-receive','procurement-reverse','procurement-add-line']},
   reports:{...groups.reports,commands:['recoverReceivable'],actions:groups.reports.actions.filter((action) =>
     !['record-cash','edit-cash-movement','void-cash-movement','personal-sales-adjustment'].includes(action))},
   registerCash:{title:'レジの入出金を記録・訂正',commands:['recordCashMovement','editCashMovement','voidCashMovement'],
@@ -97,7 +103,7 @@ const permissions = {
     actions:['shift-new','shift-edit','shift-remove','attendance-editor','attendance-review','attendance-break-add','attendance-break-remove',
       'attendance-staff-editor','attendance-staff-void','attendance-batch','attendance-batch-back']},
 };
-const managerOnly = new Set(['serviceHours','editOrders','discounts','voidTickets','editCustomers','editInventory',
+const managerOnly = new Set(['transferTickets','serviceHours','editOrders','discounts','voidTickets','editCustomers','editInventory',
   'registerCash','personalSales','staffing','editStaffing','viewPayslips','viewHourlyRates','editHourlyRates']);
 export const isCustomRoleId = (value) => typeof value === 'string' && profileKey.test(value);
 export const getCustomRole = (state,id) => isCustomRoleId(id) ? state?.rolePolicy?.custom?.[id] : undefined;

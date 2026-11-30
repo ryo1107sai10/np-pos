@@ -12,9 +12,12 @@ const omittedAuditFields = new Set(['receivable', 'receivableSales', 'recoveries
 const roles = { admin: '店舗管理者', manager: 'マネージャー', staff: 'スタッフ', cast:'キャスト' };
 
 const auditLabels = {
+  setMenuSoldOut:'本日の売切設定',
+  saveSupplier:'仕入先の登録・訂正', requestPurchaseOrder:'発注申請', approvePurchaseOrder:'発注承認',
+  cancelPurchaseOrder:'発注取消', receivePurchaseOrder:'発注の入庫',cancelPurchaseReceipt:'発注入庫取消',
   discount: '値引き', discountRequest: '値引き申請', approveDiscount: '値引き承認', rejectDiscount: '値引き却下',
   adjustPersonalSales: '個人売上の調整',
-  cancelLine: '注文取消', void: '伝票取消', settle: '会計確定', cancelSettlement: '会計取消', reopenTicket: '伝票の再オープン',
+  splitTicket:'伝票分割',mergeTicket:'伝票統合',cancelLine: '注文取消', void: '伝票取消', settle: '会計確定', cancelSettlement: '会計取消', reopenTicket: '伝票の再オープン',
   correctSettledTicketPayments: '会計済み伝票の支払方法訂正',
   correctSettledContents:'会計済み伝票の注文・値引き訂正',
   deposit: '前受金の登録', editDeposit: '前受金の訂正', cancelDeposit: '前受金の取消', stockAdjust: '在庫調整', recordStockOperation: '在庫の入出庫・棚卸',
@@ -41,8 +44,10 @@ const auditLabels = {
   requestDailyPay: '日払いの申請', reviewDailyPay: '日払いの審査', payDailyPay: '日払いの支給',
   saveTicketNote: '伝票メモの変更', adjustTicketEnd: '終了時刻の調整', adjustTicketGuests: '利用人数の変更',
   extendOverdue:'一括延長', seat:'来店登録', order:'注文登録', move:'卓移動・連結', extend:'延長登録',
-  depart:'退店', serve:'提供済み', editTicketLine:'注文訂正', cancelTicketExtension:'延長の取消',
+  depart:'退店', serve:'提供済み', kitchenStage:'厨房の提供状況',reviewOperationalAlert:'営業確認候補の確認記録', editTicketLine:'注文訂正', cancelTicketExtension:'延長の取消',
   changeCastRotation:'付け回しの変更',
+  saveFloorBooking:'予約・待機の保存',markFloorBookingArrival:'予約来店の受付',closeFloorBooking:'予約・待機の終了',
+  addCommissionCampaign:'歩合キャンペーンの登録',cancelCommissionCampaign:'歩合キャンペーンの取消',
   bindCastAccount:'キャストアカウントの設定', castClockIn:'出勤打刻', castClockOut:'退勤打刻', reviewCastAttendance:'勤怠の確認',
   castRequestShift:'勤務希望の申請', castRequestDailyPay:'本人の日払い申請',
   saveCalculationSettings:'税とサービス料の計算設定',
@@ -51,6 +56,7 @@ const auditLabels = {
 };
 
 const valueLabels = {
+  soldOut:'本日売切', productImage:'商品写真',
   personalSales:'個人売上', adjustmentAmount:'調整額', adjustmentId:'調整記録ID',
   personalSalesMode:'値引きの個人売上への反映', ...personalSalesDiscountModes,
   calculationSettings:'会計の計算設定', serviceRateBps:'サービス料率', serviceRounding:'サービス料の端数',

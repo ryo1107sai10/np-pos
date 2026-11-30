@@ -9,3 +9,10 @@ if(!response.ok)throw new Error(`Backup monitor failed (HTTP ${response.status})
 const result=await response.json();
 if(result.ok!==true||result.status!=='healthy')throw new Error('Backup freshness could not be verified.');
 console.log(`Backup verified: ${result.completedDay}; snapshot age ${result.snapshotAgeSeconds??'n/a'}s.`);
+
+const securityUrl=new URL('/api/operations/security-audit-health',url);
+const securityResponse=await fetch(securityUrl,{headers:{Authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(15000)});
+if(!securityResponse.ok)throw new Error(`Security audit monitoring failed (HTTP ${securityResponse.status}). Review audit queues.`);
+const audit=await securityResponse.json();
+if(audit.ok!==true||!['healthy','pending'].includes(audit.status))throw new Error('Security audit seal freshness could not be verified.');
+console.log(`Security audit: ${audit.status}; pending ${audit.pending}.`);

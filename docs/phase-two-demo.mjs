@@ -224,3 +224,17 @@ export function createVisitAnalyticsDemo(now = Date.now()) {
   }
   return state;
 }
+
+export function createOperationalReviewDemo(now=Date.now()) {
+  const start=now-10*60000;
+  let state=createDemo('closed',start);
+  const run=(command,offset)=>{state=apply(state,command,start+offset*1000,demoAdmin);};
+  run({type:'open',openingCash:20000},0);
+  run({type:'seat',tableIds:['a1'],guests:2,setId:'set60'},1);
+  const ticketId=state.tickets.at(-1).id;
+  run({type:'discount',ticketId,mode:'amount',value:4000,reasonCode:'coupon',reason:'デモのキャンペーン'},2);
+  run({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]},3);
+  run({type:'depart',ticketId},4);
+  run({type:'close',actualCash:summary(state).expectedCash-2000,reason:'デモの差額確認'},5);
+  return state;
+}

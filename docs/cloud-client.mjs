@@ -663,7 +663,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
 
   function offlineRoleAllows(command) {
     const {role,profileId} = current.store;
-    return ['admin','manager','staff'].includes(role) && offlineCommands.has(command?.type) && (role !== 'staff' || command.type !== 'open')
+    return ['admin','manager','staff'].includes(role) && offlineCommands.has(command?.type) && command.floorBookingId === undefined && (role !== 'staff' || command.type !== 'open')
       && roleAllowsCommand(current.state,role,command,profileId);
   }
 
@@ -884,6 +884,18 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       const data=await request(`${storePath(scope)}/security-audit?${query}`);
       assertScope(scope);
       if (scope.roleSerial!==roleSerial||current.store?.role!=='admin') throw new CloudError('forbidden','店舗管理者の権限が必要です。',403);
+      return data;
+    },
+    async settlementFacts({start,end}) {
+      const scope=activeScope; assertScope(scope);
+      const roleSerial=scope.roleSerial;
+      const assertAdmin=()=>{
+        if(current.store?.role!=='admin'||scope.roleSerial!==roleSerial)throw new CloudError('forbidden','店舗管理者の権限が必要です。',403);
+      };
+      assertAdmin();
+      if(current.status!=='synced'||current.pending||current.conflict)throw new CloudError('sync-required','未同期の操作を解消してから出力してください。',409);
+      const data=await request(`${storePath(scope)}/settlement-facts?${new URLSearchParams({start,end})}`);
+      assertScope(scope);assertAdmin();
       return data;
     },
     listMembers() { return request(`${storePath()}/members`); },

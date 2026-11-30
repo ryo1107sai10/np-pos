@@ -378,3 +378,8 @@
   .store-editor-tabs button { padding-inline: 1px; font-size: 11px; }
   .store-editor-commission-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.store-editor-image{display:grid;gap:10px;border:1px solid #e3e6ee;border-radius:14px;padding:12px;margin:12px 0}
+.store-editor-image h4{margin:0;font-size:13px}
+.menu-image-preview{width:96px;height:96px;object-fit:cover;border-radius:10px;background:#eef1f7}
+.store-editor-image input[type=file]{max-width:100%;font-size:12px}

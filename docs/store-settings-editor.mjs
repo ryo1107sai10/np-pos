@@ -1,3 +1,5 @@
+import {renderProductImageEditor} from './menu-image-ui.mjs';
+import {isProductImage} from './product-image.mjs';
 import { defaultItemTaxRateBps } from './calculation-settings.mjs';
 import { barcodeScannerAvailable } from './barcode-scanner.mjs';
 
@@ -228,6 +230,7 @@ function menuInspector(item, editor, api) {
     ${ordinary ? toggle('「よく使う」に表示する', 'popular', item.popular)
       + toggle('0円明細をお客様用伝票・レシートから外す','hide-receipt',item.hideReceiptLine) : ''}</div>
     ${item.category === 'セット' ? '<p class="field-help">来店登録に使う初回セットを1件以上残してください。</p>' : ''}
+    ${ordinary?renderProductImageEditor(item,api):''}
     ${menuCalculationInputs(item, api.icon)}
     ${ordinary || surcharge ? `<details class="store-editor-advanced"><summary>${api.icon('users', 16)}<span>商品の標準歩合</span>${api.icon('chevron-down', 14)}</summary>
     <div class="store-editor-advanced-body">${commissionInputs(item.commission)}
@@ -290,6 +293,9 @@ function commitMenuFields(dialog, entry, read, editor) {
       const custom = (editor.settings.customMenuCategories ??= []);
       if (!custom.includes(name)) custom.push(name);
     }
+    const image=read('product-image')?.value;
+    if(!image||read('remove-image')?.checked)delete entry.productImage;
+    else if(isProductImage(image))entry.productImage=image;
     if (read('hide-receipt').checked && entry.price === 0) entry.hideReceiptLine = true;
     else delete entry.hideReceiptLine;
   }
@@ -326,6 +332,7 @@ export function commitStoreSettingsEditor(dialog, editor) {
   const unit = unitInput?.value.trim().normalize('NFC');
   const error = dialog.querySelector('.form-error');
   error.hidden = true;
+  if(dialog.querySelector('[data-menu-image-processing]')){error.textContent='写真の読み込みが終わるまでお待ちください。';error.hidden=false;return false;}
   const invalidText = !name || /[\p{Cc}\u2028\u2029]/u.test(name) ? read('name')
     : unitInput && (!unit || /[\p{Cc}\u2028\u2029]/u.test(unit)) ? unitInput : null;
   if (invalidText) {

@@ -1,3 +1,7 @@
+import {validMenuSoldOutSnapshot} from './menu-availability.mjs';
+import {validOperationalAlertReviews} from './operational-alerts.mjs';
+import {validKitchenLine} from './kitchen.mjs';
+import {validateProcurementSnapshot} from './procurement.mjs';
 import { exportStoreConfiguration, parseStoreConfiguration, quote, summary } from './engine.mjs';
 import { normalizeAttendanceSnapshot, normalizePayrollSnapshot } from './payroll.mjs';
 import { validateCastAttendanceSnapshot } from './cast-self.mjs';
@@ -6,6 +10,8 @@ import { normalizeRolePolicy } from './role-policy.mjs';
 import { normalizeStaffLabor } from './labor-workspace.mjs';
 import { isCustomerAnniversaries } from './customers.mjs';
 import { isValidOrderLineDiscountSnapshot } from './order-line-discount.mjs';
+import { isValidFloorBookingsSnapshot } from './floor-queue.mjs';
+import { validCommissionCampaignsSnapshot,validLineCampaignSnapshot,validCampaignLineSources } from './commission-campaigns.mjs';
 
 const format = 'np-pos.demo-backup';
 export const demoBackupMaxBytes = 12 * 1024 * 1024;
@@ -31,11 +37,16 @@ function validateDemoSnapshot(state) {
     if (state.rolePolicy !== undefined) normalizeRolePolicy(state.rolePolicy);
     if (state.staffLabor !== undefined) normalizeStaffLabor(state.staffLabor);
     validateShiftsSnapshot(state);
+    validateProcurementSnapshot(state);
+    if(!validMenuSoldOutSnapshot(state))throw new Error(invalid);
     validateCastAttendanceSnapshot(state);
     normalizeAttendanceSnapshot(state);
     normalizePayrollSnapshot(state);
     const tickets = [...state.tickets,...state.closedDays.flatMap(({ticketSnapshots})=>ticketSnapshots ?? []),
       ...(state.cancelledSettlements ?? []).map(({receipt})=>receipt)];
+    if(!validOperationalAlertReviews(state.operationalAlertReviews)||tickets.some(ticket=>(ticket.lines??[]).some(line=>!validKitchenLine(line))))throw new Error(invalid);
+    if (!isValidFloorBookingsSnapshot(state,tickets)||!validCommissionCampaignsSnapshot(state)||!validCampaignLineSources(state,tickets)
+      ||tickets.some(ticket=>(ticket?.lines??[]).some(line=>!validLineCampaignSnapshot(line)))) throw new Error(invalid);
     if (tickets.some((ticket)=>(ticket?.lines ?? []).some((line)=>!isValidOrderLineDiscountSnapshot(line)))) {
       throw new Error(invalid);
     }

@@ -1,3 +1,4 @@
+import { buildSettlementFacts } from '../docs/settlement-facts.mjs';
 import { apply, createDemo } from '../docs/engine.mjs';
 import { getNextAutoExtensionAt } from '../docs/auto-extension.mjs';
 import { getMonthlyReportSales, getReportDay, isReportDate } from '../docs/report-period.mjs';
@@ -6,6 +7,7 @@ import { staffPayrollMemberRoles } from '../docs/staff-payroll.mjs';
 import { isConcurrentOrder, orderConcurrencyWindow } from '../docs/order-concurrency.mjs';
 import { ApiError, canOperate, projectState, requireCondition, roles, validateSnapshot, verifyCommand } from './policy.mjs';
 import { emailAddress, prepared, readRows, resultRow } from './db-queries.mjs';
+import { defaultOwnerStoreLimit } from './request-limits.mjs';
 import { securityBatch, securityRow } from './security-events.mjs';
 import { groupInviteAcceptance } from './store-groups.mjs';
 import { captureLineJobs } from './line-notifications.mjs';
@@ -87,15 +89,17 @@ export async function getStoreOverview(db, actor) {
   return {stores,...(rows.length > limit && {truncated:true})};
 }
 
-export async function createStore(db, actor, name) {
+export async function createStore(db, actor, name, {maxOwned=defaultOwnerStoreLimit}={}) {
   const label = typeof name === 'string' ? name.trim() : '';
   requireCondition(label.length > 0 && label.length <= 60 && !/[\u0000-\u001f]/.test(label),
     400, 'invalid-store-name', '店舗名を入力してください。');
   const id = crypto.randomUUID();
-  await securityBatch(db,actor,'create-store',[
-    prepared(db, 'INSERT INTO np_stores (id, name, owner_uid, created_at) VALUES (?, ?, ?, ?)', id, label, actor.uid, Date.now()),
-    prepared(db, `INSERT INTO np_members (store_id, uid, email, role) VALUES (?, ?, ?, 'admin')`, id, actor.uid, actor.email),
+  const [created]=await securityBatch(db,actor,'create-store',[
+    prepared(db, `INSERT INTO np_stores (id,name,owner_uid,created_at)
+      SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM np_stores WHERE owner_uid=?)<? RETURNING id`, id,label,actor.uid,Date.now(),actor.uid,maxOwned),
+    prepared(db, `INSERT INTO np_members (store_id,uid,email,role) SELECT ?,?,?,'admin' WHERE EXISTS(SELECT 1 FROM np_stores WHERE id=? AND owner_uid=?)`, id,actor.uid,actor.email,id,actor.uid),
   ]);
+  requireCondition(created.results?.length,409,'store-quota','作成できる店舗数の上限に達しました。店舗管理者にご確認ください。');
   return { store: { id, name: label, role: 'admin', hasState: false } };
 }
 
@@ -292,6 +296,14 @@ async function snapshot(db, actor, storeId, since = null) {
   return { state:stored?.state ?? createDemo('closed'),revision,role,storage:stored?.storage ?? null,...profile };
 }
 
+export async function readSettlementFacts(db,actor,storeId,{start,end}={}) {
+  // A single authorized database snapshot, without synchronizing extensions or changing the ledger.
+  const current=adminRequired(await snapshot(db,actor,storeId));
+  requireCondition(current.revision>0,409,'store-uninitialized','最初に店舗データを準備してください。');
+  try { return buildSettlementFacts(current.state,{start,end,role:current.role,storeId,revision:current.revision}); }
+  catch(error){ throw new ApiError(422,'settlement-facts-incomplete',error.message); }
+}
+
 function visibleSnapshot(result, actorUid) {
   if (result.restricted || result.unchanged) return result;
   const state = { ...result.state };
@@ -378,11 +390,11 @@ export async function listAudit(db, actor, storeId, { before = null, limit = 50,
     LEFT JOIN np_audit_events e ON e.store_id = m.store_id AND m.role = 'admin'
       AND (? IS NULL OR e.revision < ?)
       AND (? IS NULL OR CASE WHEN json_valid(e.payload) THEN json_extract(e.payload,'$.target.kind') = 'ticket'
-        AND json_extract(e.payload,'$.target.id') = ? END)
+        AND (json_extract(e.payload,'$.target.id') = ? OR EXISTS (SELECT 1 FROM json_each(e.payload,'$.relatedTicketIds') r WHERE r.value = ?)) END)
       AND (? IS NULL OR CASE WHEN json_valid(e.payload) THEN json_extract(e.payload,'$.businessDate') = ?
         AND json_extract(e.payload,'$.action') IN ('close','correctRegisterCount') END)
     WHERE m.store_id = ? AND m.uid = ? ORDER BY e.revision DESC LIMIT ?`,
-  before, before, ticketId, ticketId, registerDate, registerDate, storeId, actor.uid, limit + 1);
+  before, before, ticketId, ticketId, ticketId, registerDate, registerDate, storeId, actor.uid, limit + 1);
   adminRequired(memberRequired(rows[0]));
   const page = rows.slice(0, limit).filter((row) => row.payload !== null);
   const nextBefore = rows.length > limit ? page.at(-1).revision : null;

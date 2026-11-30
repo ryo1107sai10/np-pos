@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {apply,createDemo,summary,exportStoreConfiguration,parseStoreConfiguration} from '../docs/engine.mjs';
+import {isMenuSoldOut,validMenuSoldOutSnapshot} from '../docs/menu-availability.mjs';
+import {isProductImage,validateProductImages,productImageMax} from '../docs/product-image.mjs';
+import {createOfflineWorkspace} from '../docs/offline-snapshot.mjs';
+import {verifyCommand,validateSnapshot} from '../server/policy.mjs';
+const now=Date.parse('2026-11-30T19:00:00+09:00');
+const manager={id:'manager',label:'店員',role:'manager'},staff={id:'staff',label:'ホール',role:'staff'};
+const start=()=>apply(createDemo('closed',now),{type:'open',date:'2026-11-30',openingCash:0},now);
+const sell=(soldOut=true)=>({type:'setMenuSoldOut',menuId:'nuts',soldOut,reason:'在庫を確認'});
+const image='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAEKADAAQAAAABAAAAEAAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAEAAQAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A8a8BfDnWvHcOo2vhazivbzS7BtRmjcgSSRq6IUhB+9ITIAqDBboMnAPPeMvC8vhRrC01OS3+16jaQXyRQhi0cF1Ak8DM21VyyvgqCSpBz2Jp6H448QeFrTVIvD7rG2sWaWcsmSJYljmiuFaJgylXEkKkNzxnv0qeOfHfiv4meKx4u8W+V9tFtBbO0KLErrbRCJDsU4DMBliMDOcAdK/tPmxP1jW3s/xvp+G/3dblH//Z';
+
+test('sold-out blocks new and larger live orders, but retains historical values and reopens next business day',()=>{
+ let s=start();s=apply(s,{type:'seat',tableIds:['a1'],guests:1,setId:'set60'},now+1);const ticketId=s.tickets[0].id;
+ s=apply(s,{type:'order',ticketId,items:[{menuId:'nuts',quantity:2}]},now+2);
+ const line=s.tickets[0].lines.at(-1),stock=s.stock.find(row=>row.id==='nuts').quantity;
+ s=apply(s,sell(),now+3,manager);assert.equal(isMenuSoldOut(s,'nuts'),true);assert.equal(s.auditLog[0].action,'setMenuSoldOut');
+ assert.equal(s.menu.find(row=>row.id==='nuts').enabled,undefined);assert.equal(s.tickets[0].lines.at(-1).total,line.total);assert.equal(s.stock.find(row=>row.id==='nuts').quantity,stock);
+ const order={type:'order',ticketId,items:[{menuId:'nuts',quantity:1}]};assert.throws(()=>apply(s,order,now+4),/売切/);assert.throws(()=>verifyCommand('staff',order,s),{code:'sold-out'});
+ assert.throws(()=>apply(s,{type:'editTicketLine',ticketId,lineId:line.id,quantity:3,reason:'追加'},now+5),/売切/);
+ s=apply(s,{type:'editTicketLine',ticketId,lineId:line.id,quantity:1,reason:'数量訂正'},now+6);
+ assert.equal(s.tickets[0].lines.at(-1).quantity,1);
+ s=apply(s,sell(false),now+7,manager);assert.equal(isMenuSoldOut(s,'nuts'),false);s=apply(s,order,now+8);
+ s=apply(s,sell(),now+9,manager);const snapshot=createOfflineWorkspace({uid:'user',store:{id:'store',role:'staff'},revision:4,state:s,savedAt:now+10});assert.equal(isMenuSoldOut(snapshot.state,'nuts'),true);
+ s=apply(s,{type:'void',ticketId,returnStock:true,reason:'テスト来店取消'},now+11);
+ s=apply(s,{type:'close',actualCash:summary(s).expectedCash},now+12);assert.equal(isMenuSoldOut(s,'nuts'),true);
+ s=apply(s,{type:'open',date:'2026-12-01',openingCash:0},now+86400000);assert.equal(isMenuSoldOut(s,'nuts'),false);assert.equal(s.menu.find(row=>row.id==='nuts').enabled,undefined);
+});
+test('sold-out permissions, settings migration, and catalog deletions are checked without exporting daily status',()=>{
+ let s=start();assert.throws(()=>apply(s,sell(),now+1,staff),/権限/);assert.throws(()=>verifyCommand('staff',sell(),s),{code:'forbidden'});
+ assert.throws(()=>apply(s,{...sell(),menuId:'set60'},now+1),/注文できる商品/);
+ s=apply(s,sell(),now+1,manager);const settings=exportStoreConfiguration(s);assert.equal(settings.menuSoldOut,undefined);
+ assert.equal(settings.settings.menuSoldOut,undefined);s=apply(s,{type:'saveStoreSettings',settings:settings.settings},now+2);assert.ok(isMenuSoldOut(s,'nuts'));
+ const corrupt=structuredClone(s);corrupt.menuSoldOut.menuIds.push('set60');assert.equal(validMenuSoldOutSnapshot(corrupt),false);assert.throws(()=>validateSnapshot(corrupt),/営業データ/);
+ settings.settings.menu=settings.settings.menu.filter(row=>row.id!=='nuts');s=apply(s,{type:'saveStoreSettings',settings:settings.settings,removeMenuIds:['nuts']},now+3);
+ assert.equal(isMenuSoldOut(s,'nuts'),false);validateSnapshot(s);
+});
+test('product photos accept bounded JPEG thumbnails and transfer through validated settings without raw photo audit payload',()=>{
+ assert.ok(isProductImage(image));assert.ok(image.length<productImageMax);
+ assert.equal(isProductImage('https://example.test/photo.jpg'),false);assert.equal(isProductImage('data:image/svg+xml;base64,PD94bWw+'),false);
+ assert.equal(isProductImage('data:image/jpeg;base64,'+Buffer.from('not an image').toString('base64')),false);
+ const bytes=Buffer.from(image.split(',')[1],'base64');const sof=bytes.indexOf(Buffer.from([255,192]));assert.ok(sof>0);const enormous=Buffer.from(bytes);enormous.writeUInt16BE(9999,sof+7);assert.equal(isProductImage('data:image/jpeg;base64,'+enormous.toString('base64')),false);
+ assert.equal(validateProductImages(Array.from({length:200},()=>({productImage:image}))),false);
+ let s=start();const saved=exportStoreConfiguration(s);saved.settings.menu.find(row=>row.id==='nuts').productImage=image;
+ s=apply(s,{type:'saveStoreSettings',settings:saved.settings},now+1);assert.equal(s.menu.find(row=>row.id==='nuts').productImage,image);
+ assert.ok(!JSON.stringify(s.auditLog[0]).includes(image));const transferred=parseStoreConfiguration(JSON.stringify(exportStoreConfiguration(s)));
+ assert.equal(transferred.settings.menu.find(row=>row.id==='nuts').productImage,image);assert.equal(validateSnapshot(s).menu.find(row=>row.id==='nuts').productImage,image);
+ const invalid=structuredClone(saved);invalid.settings.menu.find(row=>row.id==='nuts').productImage='javascript:alert(1)';assert.throws(()=>parseStoreConfiguration(JSON.stringify(invalid)),/画像/);
+});

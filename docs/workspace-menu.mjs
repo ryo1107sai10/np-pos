@@ -1,3 +1,4 @@
+import {renderThemeSelector} from './theme-settings.mjs';
 const groups = ['営業', '顧客・資金', '分析・レポート', 'スタッフ管理', '店舗設定', 'アカウント'];
 
 export function renderWorkspaceMenu({pages, page, ready, isOpen, hasTables, storeName, role, cloud, showOverview}, {escape, icon, canOpenPage, permittedAction}) {
@@ -8,15 +9,18 @@ export function renderWorkspaceMenu({pages, page, ready, isOpen, hasTables, stor
     {group:'営業', title:isOpen?'閉店処理':'開店する', glyph:isOpen?'checkout':'power', action:isOpen?'close':'open'},
     ...(isOpen && hasTables ? [{group:'営業', title:'来店登録', glyph:'plus', action:'seat'}] : []),
     {group:'営業', title:'営業のお知らせ', glyph:'alert', action:'ops-notices'},
+    {group:'営業', title:'本日の売切設定', glyph:'box', action:'menu-sold-out'},
     {group:'顧客・資金', title:'顧客を登録', glyph:'plus', action:'customer-new'},
     ...(isOpen ? [{group:'顧客・資金', title:'入出金を記録', glyph:'cash', action:'record-cash'}] : []),
     {group:'分析・レポート', title:'監査ログ', glyph:'history', action:'audit-log'},
+    {group:'分析・レポート',title:'NIGHT pallet 実績連携ファイル',glyph:'download',action:'settlement-facts-export'},
     {group:'店舗設定', title:'卓とフロアの配置', glyph:'table', action:'edit-layout'},
     {group:'店舗設定', title:'メニュー設定', glyph:'store', action:'store-settings', id:'menu'},
     {group:'店舗設定', title:'セット・延長料金', glyph:'clock', action:'store-settings', id:'plans'},
     {group:'店舗設定', title:'時間帯別セット', glyph:'calendar', action:'set-schedule'},
     {group:'店舗設定', title:'キャスト歩合設定', glyph:'users', action:'store-settings', id:'cast'},
     {group:'店舗設定', title:'在庫品目設定', glyph:'box', action:'stock-settings'},
+    {group:'店舗設定', title:'発注・仕入先', glyph:'box', action:'procurement'},
     {group:'店舗設定', title:'自動延長設定', glyph:'clock', action:'billing-settings', id:'auto'},
     ...(hasTables ? [{group:'店舗設定', title:'卓別の自動延長', glyph:'table', action:'table-auto-extension'}] : []),
     {group:'店舗設定', title:'カード会計加算', glyph:'card', action:'billing-settings', id:'card'},
@@ -50,5 +54,5 @@ export function renderWorkspaceMenu({pages, page, ready, isOpen, hasTables, stor
   return `<div class="workspace-menu-panel"><header class="workspace-menu-head">
     <img src="np-pos.svg" alt="" width="40" height="40"><div><h2 id="workspace-menu-title">メニュー</h2><p>${escape(storeName)} · ${escape(role)}</p></div>
     <button type="button" class="icon-btn workspace-menu-close" data-action="close-workspace-menu" aria-label="メニューを閉じる">${icon('x',20)}</button>
-  </header><nav class="workspace-menu-nav" aria-label="すべての機能">${sections}</nav></div>`;
+  </header>${renderThemeSelector()}<nav class="workspace-menu-nav" aria-label="すべての機能">${sections}</nav></div>`;
 }

@@ -14,6 +14,7 @@ const fmt=new Intl.DateTimeFormat('ja-JP',{dateStyle:'short',timeStyle:'medium',
 export function renderSecurityAudit(model,{escape,button}) {
   const values=record=>record===null ? '<span>なし</span>' : `<dl>${Object.entries(record).map(([key,value])=>`<dt>${escape(fields[key]??key)}</dt><dd>${escape(key==='role'?(roles[value]??value):key==='created_at'&&Number.isFinite(value)?fmt.format(value):String(value??'なし'))}</dd>`).join('')}</dl>`;
   return `<p class="form-copy">権限変更・招待・所属変更の時刻、操作者、変更前後を表示します。取引監査とは別の記録です。導入前の操作は遡って表示されません。</p>
+    ${model.integrity?`<p class="notice" role="status">${escape({verified:'表示範囲の外部保管照合済み',pending:'外部保管の照合待ちの記録があります',mismatch:'外部保管の記録と一致しません。管理者に確認してください。',unavailable:'外部保管の照合を利用できません'}[model.integrity.status]??'照合状態不明')}</p>`:''}
     ${model.failed?`<p class="notice" role="alert">${escape(model.failed)}</p>`:''}
     ${model.entries.map(event=>`<section class="np-cloud-card"><h3>${escape(descriptions[event.action]??event.action)} · ${escape(targets[event.target]??event.target)}</h3><p>${escape(fmt.format(event.at))} · ${escape(event.actor.label)}</p><div class="form-grid"><div><strong>変更前</strong>${values(event.before)}</div><div><strong>変更後</strong>${values(event.after)}</div></div><small>操作ID ${escape(event.requestId)}</small></section>`).join('')}
     ${!model.entries.length&&!model.loading&&!model.failed?'<p class="notice">記録はまだありません。</p>':''}
