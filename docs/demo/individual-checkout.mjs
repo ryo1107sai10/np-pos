@@ -61,7 +61,7 @@ export function individualCheckoutSnapshot(allocation,ticket,payments,terms,now)
 }
 export function isCurrentIndividualCheckout(ticket){
   const value=ticket?.individualCheckout;
-  return Boolean(value&&ticket.settlementRevision===value.settlementRevision&&ticket.paymentsCorrectedAt===undefined);
+  return Boolean(value&&ticket.settlementRevision===value.settlementRevision&&ticket.paymentsCorrectedAt===undefined&&ticket.individualCheckoutRetiredAt===undefined);
 }
 export function individualReceiptBreakdown(snapshot){
   return checkoutPersonBreakdown(checkoutAllocationRequest(snapshot),snapshot.rows.map(row=>({method:row.method,amount:row.baseAmount})),snapshot.rows.map(row=>row.fee));
@@ -69,7 +69,7 @@ export function individualReceiptBreakdown(snapshot){
 export function validIndividualCheckoutSnapshot(ticket){
   try{
     const value=ticket?.individualCheckout;
-    if(value===undefined)return true;
+    if(value===undefined)return ticket?.individualCheckoutRetiredAt===undefined;
     if(!value||!['paid','departed'].includes(ticket.status)||!['equal','custom'].includes(value.mode)
       ||!Number.isInteger(value.guestCount)||value.guestCount<2||value.guestCount>individualCheckoutLimit
       ||!Number.isSafeInteger(value.at)||value.at!==ticket.settledAt||!Number.isSafeInteger(value.settlementRevision)||value.settlementRevision<1
@@ -82,6 +82,8 @@ export function validIndividualCheckoutSnapshot(ticket){
     normalizeIndividualCheckout(checkoutAllocationRequest(value),value.rows.map(row=>({method:row.method,amount:row.baseAmount})),value.due,value.guestCount);
     if(sum(value.rows.map(row=>row.fee))!==value.fee||value.settledTotal!==value.due+value.fee+value.depositCredit)return false;
     if(ticket.paymentsCorrectedAt!==undefined&&(!Number.isSafeInteger(ticket.paymentsCorrectedAt)||ticket.paymentsCorrectedAt<value.at))return false;
+    if(ticket.individualCheckoutRetiredAt!==undefined&&(!Number.isSafeInteger(ticket.individualCheckoutRetiredAt)||ticket.individualCheckoutRetiredAt<value.at
+      ||(ticket.settlementRevision===value.settlementRevision&&ticket.paymentsCorrectedAt===undefined)))return false;
     if(isCurrentIndividualCheckout(ticket)){
       if(ticket.guests!==value.guestCount||ticket.settlement?.total!==value.settledTotal||ticket.settlement?.deposit!==value.depositCredit||ticket.payments?.length!==value.rows.length)return false;
       for(const [index,row] of value.rows.entries()){

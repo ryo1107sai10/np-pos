@@ -73,6 +73,7 @@ function endpointFor(apiBase) {
 export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
   onChange = () => {},
   pollMs = 6500,
+  revisionWaitMs = 8000,
   firebaseLoader = loadFirebase,
   fetchImpl = globalThis.fetch,
   isOnline = networkAvailable,
@@ -103,6 +104,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
   let takingOrder = false;
   let writingQueue = false;
   let polling = false;
+  let revisionWait;
   let ended = false;
   let workspaceLocked = false;
 
@@ -113,6 +115,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
   };
 
   function clearStore() {
+    stopRevisionWait();
     activeScope = undefined;
     clearTimeout(leaseTimer);
     patch({ store: null, state: null, revision: null, storage: null, restricted: false, pending: 0, waiting: [], pendingVolatile: false, conflict: '',
@@ -198,14 +201,17 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     if (workspaceLocked) throw new CloudError('device-locked', '画面ロックを解除してから操作してください。', 423);
   }
 
-  async function request(path, { method = 'GET', body, actor = requireActor() } = {}) {
+  async function request(path, { method = 'GET', body, actor = requireActor(), signal } = {}) {
     assertWorkspaceUnlocked();
     const controller = new AbortController();
+    const cancel = () => controller.abort();
+    if(signal?.aborted)cancel();else signal?.addEventListener('abort',cancel,{once:true});
     const timeout = setTimeout(() => controller.abort(), 15000);
     let response;
     try {
       const idToken = await actor.getIdToken();
       assertWorkspaceUnlocked();
+      if(controller.signal.aborted)throw new CloudError('network-unavailable','同期接続を閉じました。');
       if (auth?.currentUser?.uid !== actor.uid) throw new CloudError('auth-required', 'ログインし直してください。');
       response = await fetchImpl(`${endpoint}${path}`, {
         method,
@@ -228,6 +234,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       throw new CloudError('network-unavailable', '通信が切断されました。接続を確認してください。');
     } finally {
       clearTimeout(timeout);
+      signal?.removeEventListener('abort',cancel);
     }
   }
 
@@ -242,7 +249,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     scope.queue = rows;
     if (changed) patch({pending:rows.length,pendingVolatile:Boolean(scope.volatile),waiting:rows.map(({route,body,createdAt})=>({
       type:route === 'migrate' ? 'migrate' : body.command?.type,
-      ticketId:body.command?.ticketId,tableIds:body.command?.tableIds,createdAt,
+      operationId:body.operationId,ticketId:body.command?.ticketId,tableIds:body.command?.tableIds,createdAt,
     }))});
   }
 
@@ -379,20 +386,93 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     catch (error) { throw authError(error); }
   }
 
-  async function refreshStore(scope = activeScope) {
+  function timedRefreshAt(){
+    const deadline=current.state?.day?getNextAutoExtensionAt(current.state):null;
+    const duty=[current.state?.castDutyProjection,current.state?.castRotationDutyProjection]
+      .map(projection=>projection?.refreshAt);
+    const dates=[deadline,...duty].filter(value=>Number.isFinite(value));
+    return dates.length?Math.min(...dates):null;
+  }
+
+  async function refreshStore(scope = activeScope,{force=false,signal}={}) {
     assertScope(scope);
     const serial = ++scope.sequence;
     const at = Date.now();
-    const deadline = current.state?.day ? getNextAutoExtensionAt(current.state) : null;
-    const autoDue = deadline != null && deadline <= at;
-    const dutyDue = [current.state?.castDutyProjection,current.state?.castRotationDutyProjection]
-      .some((projection) => projection?.refreshAt != null && projection.refreshAt <= at);
-    const since = scope.cold || current.revision === null || current.restricted || !current.state || autoDue || dutyDue
+    const deadline=timedRefreshAt();
+    const due=deadline!=null&&deadline<=at;
+    const since = force || scope.cold || current.revision === null || current.restricted || !current.state || due
       ? '' : `?since=${current.revision}`;
-    const result = await request(`${storePath(scope)}/state${since}`);
-    if (acceptState(scope, result, serial)) return refreshStore(scope);
+    const result = await request(`${storePath(scope)}/state${since}`,{signal});
+    if(signal?.aborted)return currentStoreResult();
+    if (acceptState(scope, result, serial)) return refreshStore(scope,{force:true,signal});
     await saveOfflineSnapshot();
     return currentStoreResult();
+  }
+
+  function stopRevisionWait(){
+    revisionWait?.abort();revisionWait=undefined;
+  }
+
+  function canWaitRevision(scope=activeScope){
+    return revisionWaitMs>0&&scope===activeScope&&scope&&!scope.cold&&(!scope.queue.length||Boolean(current.conflict))&&
+      !current.restricted&&current.state&&Number.isSafeInteger(current.revision)&&
+      ['admin','manager','staff'].includes(current.store?.role)&&Date.now()>=(scope.eventsRetryAt??0);
+  }
+
+  function nextRefreshDelay(scope=activeScope){
+    const deadline=timedRefreshAt();
+    if(scope&&scope.readRetryAt>Date.now())return Math.max(pollMs,scope.readRetryAt-Date.now());
+    return canWaitRevision(scope)&&(deadline===null||deadline-Date.now()>=250)
+      ?Math.max(100,(scope.nextEventAt??0)-Date.now()):pollMs;
+  }
+
+  async function waitForRevision(scope){
+    const cursor=current.revision,role=current.store.role,profileId=current.store.profileId;
+    const deadline=timedRefreshAt();
+    const wait= Math.floor(Math.max(0,Math.min(8000,revisionWaitMs,deadline==null?Infinity:deadline-Date.now())));
+    if(wait<250)return refreshStore(scope);
+    // Under constant writes, cap resubscription frequency; each notification
+    // may be followed by a state request and shares the actor's read budget.
+    scope.nextEventAt=Date.now()+1000;
+    const controller=new AbortController();revisionWait=controller;
+    const stopped=()=>controller.signal.aborted||scope!==activeScope||workspaceLocked||ended||globalThis.document?.hidden||!isOnline();
+    try{
+      const query=new URLSearchParams({after:String(cursor),role,wait:String(wait)});
+      if(profileId)query.set('profile',profileId);
+      const result=await request(`${storePath(scope)}/events?${query}`,{signal:controller.signal});
+      if(stopped()||takingOrder||writingQueue||(scope.queue.length&&!current.conflict)||current.revision!==cursor||
+        current.store.role!==role||current.store.profileId!==profileId)return;
+      if(result.kind==='reset'){
+        // A changed role or a restored/pruned history needs a fresh authorized
+        // projection. Clear the old projection and invalidate older responses
+        // before subscribing again, including a genuinely lower restored cursor.
+        scope.roleSerial=++scope.sequence;
+        patch({state:null,revision:null,storage:null,status:'connecting'});
+        await clearOfflineSnapshot();
+        if(!stopped())await refreshStore(scope,{force:true,signal:controller.signal});
+      }else if(result.kind==='revisions'&&Number.isSafeInteger(result.cursor)&&result.cursor>cursor&&
+        result.cursor-cursor<=64&&Array.isArray(result.revisions)&&result.revisions.length===result.cursor-cursor&&
+        result.revisions.every((revision,index)=>revision===cursor+index+1)){
+        await refreshStore(scope,{signal:controller.signal});
+      }else if(result.kind==='idle'&&result.cursor===cursor){
+        // Time-based duties/extensions still need a normal state refresh even
+        // when no operation revision has changed. Otherwise the heartbeat is
+        // a current authorization check and no heavy state response is needed.
+        if(timedRefreshAt()!=null&&timedRefreshAt()<=Date.now())await refreshStore(scope,{signal:controller.signal});
+        else{
+          patch({status:current.conflict?'conflict':'synced',error:''});
+          await saveOfflineSnapshot();
+        }
+      }else throw new CloudError('invalid-event-cursor','同期の順序を確認できませんでした。');
+    }catch(error){
+      if(stopped())return;
+      // Older deployments and temporary notification failures use regular
+      // polling and retry the stream later. Auth failures are never masked.
+      if(error.status===401||error.status===403)throw error;
+      scope.eventsRetryAt=Date.now()+Math.max(30_000,pollMs*3);
+      if(error.status===429){scope.readRetryAt=Date.now()+60_000;scope.eventsRetryAt=Math.max(scope.eventsRetryAt,scope.readRetryAt);throw error;}
+      await refreshStore(scope,{force:true,signal:controller.signal});
+    }finally{if(revisionWait===controller)revisionWait=undefined;}
   }
 
   function currentStoreResult() {
@@ -433,12 +513,13 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
         const result = await sendPending(scope);
         sent = Boolean(result && !result.queued);
       }
+      else if(canWaitRevision(scope))await waitForRevision(scope);
       else await refreshStore(scope);
     } catch (error) {
-      if (!current.conflict) topicDenied(scope, error);
+      if ((!current.conflict||[401,403,404].includes(error.status))&&error.code!=='device-locked') topicDenied(scope, error);
     } finally {
       polling = false;
-      schedule(sent && scope.queue.length ? 0 : pollMs);
+      schedule(sent && scope===activeScope&&scope.queue.length ? 0 : nextRefreshDelay());
     }
   }
 
@@ -449,6 +530,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       if (isOnline() && current.userVerified && current.status === 'offline') void listStores().catch(() => {});
       return;
     }
+    if (!isOnline()||globalThis.document?.hidden)stopRevisionWait();
     if (!isOnline()) patch({ status: current.conflict ? 'conflict' : 'offline' });
     schedule(isOnline() ? 0 : pollMs);
   }
@@ -520,6 +602,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     if (!store) throw new CloudError('store-unknown', '店舗一覧を更新してから選び直してください。');
     if (activeScope?.storeId === storeId && current.revision !== null) return current;
     assertNoPending();
+    stopRevisionWait();
     if (activeScope) await clearOfflineSnapshot();
     const scope = { uid: actor.uid, storeId, key:JSON.stringify([endpoint,actor.uid,storeId]), sequence:0,roleSerial:0,queue:[] };
     activeScope = scope;
@@ -536,7 +619,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       topicDenied(scope, error);
       throw error;
     } finally {
-      schedule(scope.queue.length ? 0 : pollMs);
+      schedule(scope.queue.length ? 0 : nextRefreshDelay(scope));
     }
   }
 
@@ -594,13 +677,14 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     }
   }
 
-  async function queueOrSend(route, data) {
+  async function queueOrSend(route, data,{onEnqueued}={}) {
     assertWorkspaceUnlocked();
     const scope = activeScope;
     assertScope(scope);
     if (!scope.cold) requireActor();
     const operationId = globalThis.crypto.randomUUID();
     if (takingOrder || writingQueue || current.conflict) throw new CloudError('sync-pending', lockedMessage);
+    stopRevisionWait();
     const durable = route === 'commands' && offlineCommands.has(data.command?.type) && !isDutyOrder(data.command)
       && !(current.state?.terminalPaymentControl?.enabled&&data.command?.type==='settle');
     const operation = {route,body:{...data,operationId},createdAt:Date.now()};
@@ -631,6 +715,9 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
         rows = [operation];
       }
       setPending(scope,rows);
+      // The draft owner may associate the exact durable operation with a local
+      // draft. Listener failures must never alter the command or queue state.
+      try { void Promise.resolve(onEnqueued?.(operationId)).catch(()=>{}); } catch { /* Observer only. */ }
       patch({error:''});
       if (!isOnline() || scope.cold || rows[0].body.operationId !== operationId) {
         patch({ status: 'offline' });
@@ -639,7 +726,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       return await sendPending(scope,operationId);
     } finally {
       writingQueue = false;
-      schedule(current.pending > 1 && isOnline() && !current.conflict ? 0 : pollMs);
+      schedule(current.pending > 1 && isOnline() && !current.conflict ? 0 : nextRefreshDelay(scope));
     }
   }
 
@@ -648,7 +735,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       && command.items?.some(({castIds}) => castIds?.length);
   }
 
-  function submit(command, expectedRevision = current.revision) {
+  function submit(command, expectedRevision = current.revision,{onEnqueued}={}) {
     assertScope(activeScope);
     if (current.restricted || !current.state) throw new CloudError('store-restricted', 'この権限では営業データを変更できません。');
     const canCheckNewerOrders = expectedRevision > 0 && expectedRevision < current.revision && !current.pending
@@ -659,7 +746,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     if (activeScope.cold) validateColdCommand(command);
     if (!isOnline() && isDutyOrder(command)) throw new CloudError('offline-command',dutyOfflineMessage);
     if (!isOnline() && !offlineRoleAllows(command)) throw new CloudError('offline-command', 'この操作にはインターネット接続が必要です。');
-    return queueOrSend('commands', { command: structuredClone(command), expectedRevision });
+    return queueOrSend('commands', { command: structuredClone(command), expectedRevision },{onEnqueued});
   }
 
   function offlineRoleAllows(command) {
@@ -692,6 +779,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
 
   async function leaveStore({ discard = false } = {}) {
     assertNoPending(discard);
+    stopRevisionWait();
     const scope = activeScope;
     if (discard && scope && !scope.volatile && (scope.queue.length || !scope.storageUnavailable)) {
       await operationQueue.update(scope.key,()=>[]);
@@ -708,6 +796,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     assertWorkspaceUnlocked();
     if (activeScope?.cold) throw new CloudError('offline-command','店舗に再接続してから送信待ちを変更してください。');
     if (takingOrder || writingQueue) throw new CloudError('sync-pending', lockedMessage);
+    stopRevisionWait();
     const scope = activeScope;
     assertScope(scope);
     if (!scope.volatile) await operationQueue.update(scope.key,()=>[]);
@@ -740,6 +829,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     async setWorkspaceLocked(locked) {
       if (workspaceLocked === locked) return;
       workspaceLocked = locked;
+      stopRevisionWait();
       schedule(0);
       if (locked || activeScope || !current.userVerified) return;
       if (!isOnline()) { patch({status:'offline'}); return; }
@@ -927,6 +1017,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     cancelInvite(id) { return request(`${storePath()}/invites/${encodeURIComponent(id)}`, { method: 'DELETE' }); },
     async retrySync() {
       assertWorkspaceUnlocked();
+      stopRevisionWait();
       const scope = activeScope;
       assertScope(scope);
       if (scope.cold) {

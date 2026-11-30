@@ -1,9 +1,14 @@
 import { depositGrossAmount } from './card-fee.mjs';
+import { individualReceiptBreakdown, isCurrentIndividualCheckout, validIndividualCheckoutSnapshot } from './individual-checkout.mjs';
+
+export const individualReceiptKind = 'individualReceipt';
+export const printSettingsDocumentKinds = Object.freeze(['check','receipt','invoice']);
 
 export const printDocumentKinds = Object.freeze({
   check: '会計確認用伝票',
   receipt: 'レシート',
   invoice: '領収書',
+  [individualReceiptKind]: '個別支払受領書',
 });
 
 const defaults = Object.freeze({
@@ -50,6 +55,7 @@ function settlementRevision(ticket) {
 }
 
 function printVersion(ticket, kind) {
+  if (kind === individualReceiptKind && ticket.individualCheckout) return `settled:${ticket.individualCheckout.settlementRevision}`;
   const revision = settlementRevision(ticket);
   if (kind === 'check') return `draft:${revision}`;
   return revision ? `settled:${revision}` : `legacy:${Number.isSafeInteger(ticket.settledAt) && ticket.settledAt >= 0 ? ticket.settledAt : 0}`;
@@ -66,7 +72,7 @@ export function normalizePrintSettings(settings) {
   if (settings.documents !== undefined) {
     const {documents} = settings;
     assertPrint(documents && typeof documents === 'object' && !Array.isArray(documents)
-      && Object.keys(documents).every((kind)=>Object.hasOwn(printDocumentKinds,kind)), '帳票の印字設定を確認してください。');
+      && Object.keys(documents).every((kind)=>printSettingsDocumentKinds.includes(kind)), '帳票の印字設定を確認してください。');
     output.documents = {};
     for (const [kind,rules] of Object.entries(documents)) {
       assertPrint(rules && Object.hasOwn(printGroupingOptions,rules.grouping) && Object.hasOwn(printItemsOptions,rules.items)
@@ -116,11 +122,23 @@ export function getPrintTenderReceived(ticket) {
     + payments.reduce((total, {amount}) => total + amount,0);
 }
 
-export function getPrintDocuments(state, ticket, date, kind) {
+export function individualPaymentReceiptBasis(ticket, personIndex) {
+  if (!ticket || !Number.isInteger(personIndex) || personIndex<0 || !ticket.individualCheckout) return null;
+  const person = individualReceiptBreakdown(ticket.individualCheckout)[personIndex];
+  return person?.grossAmount>0 ? {personIndex,amount:person.grossAmount,baseAmount:person.baseAmount,fee:person.fee} : null;
+}
+
+export function canIssueIndividualPaymentReceipt(ticket, personIndex) {
+  return Boolean(settledStatuses.has(ticket?.status) && isCurrentIndividualCheckout(ticket)
+    && validIndividualCheckoutSnapshot(ticket) && individualPaymentReceiptBasis(ticket,personIndex));
+}
+
+export function getPrintDocuments(state, ticket, date, kind, personIndex) {
   if (!ticket || typeof kind !== 'string' || !Object.hasOwn(printDocumentKinds, kind)) return [];
   const version = printVersion(ticket, kind);
   return (state.printDocuments ?? []).filter((entry) =>
-    entry.ticketId === ticket.id && entry.date === date && entry.kind === kind && entry.version === version)
+    entry.ticketId === ticket.id && entry.date === date && entry.kind === kind && entry.version === version
+    && (kind !== individualReceiptKind || entry.individual?.personIndex === personIndex))
     .sort((first, second) => first.number - second.number);
 }
 
@@ -131,10 +149,52 @@ export function isValidPrintDocument(record) {
     && typeof record.version === 'string' && record.version.length <= 30 && versionPattern.test(record.version)
     && (record.kind === 'check' ? record.version.startsWith('draft:') : !record.version.startsWith('draft:'))
     && positiveInteger(record.number) && Number.isSafeInteger(record.at) && record.at >= 0
-    && (record.kind === 'invoice' ? validText(record.recipient, 80, true) && validText(record.purpose, 120, true)
+    && (['invoice',individualReceiptKind].includes(record.kind) ? validText(record.recipient, 80, true) && validText(record.purpose, 120, true)
       : record.recipient === '' && record.purpose === '')
+    && (record.kind === individualReceiptKind ? record.version.startsWith('settled:') && validIndividualReceiptBasis(record.individual) : record.individual === undefined)
     && validText(record.actor?.id, 256, true) && validText(record.actor?.label, 320, true)
     && operatorRoles.has(record.actor?.role);
+}
+
+function validIndividualReceiptBasis(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).every(key=>['personIndex','amount','baseAmount','fee'].includes(key))
+    && Number.isInteger(value.personIndex) && value.personIndex>=0 && value.personIndex<10
+    && positiveInteger(value.amount) && positiveInteger(value.baseAmount) && Number.isSafeInteger(value.fee) && value.fee>=0
+    && value.baseAmount+value.fee===value.amount);
+}
+
+// History is retained when the settlement is corrected or cancelled, but issuance is
+// allowed only while the original payer attribution still matches the current receipt.
+export function validIndividualReceiptHistory(state) {
+  try {
+    const records=(state.printDocuments??[]).filter(entry=>entry.kind===individualReceiptKind);
+    if(!records.length)return true;
+    const index=new Map(),earliestRefund=new Map();
+    for(const row of state.partialRefunds??[]){const key=JSON.stringify([row.date,row.ticketId]);earliestRefund.set(key,Math.min(earliestRefund.get(key)??Infinity,row.at));}
+    const add=(date,ticket,retiredAt)=>{
+      if(!ticket?.individualCheckout||!settledStatuses.has(ticket.status))return;
+      const key=JSON.stringify([date,ticket.id,ticket.number,printVersion(ticket,individualReceiptKind)]);
+      if(!index.has(key))index.set(key,{ticket,retiredAt:Math.min(retiredAt??Infinity,ticket.individualCheckoutRetiredAt??Infinity,ticket.paymentsCorrectedAt??Infinity,earliestRefund.get(JSON.stringify([date,ticket.id]))??Infinity)});
+    };
+    for(const ticket of state.tickets)add(state.day.date,ticket);
+    for(const day of state.closedDays)for(const ticket of day.ticketSnapshots??[])add(day.date,ticket);
+    for(const {date,receipt,at} of state.cancelledSettlements??[])add(date,receipt,at);
+    const counts=new Map();
+    for (const entry of records) {
+      if(!isValidPrintDocument(entry))return false;
+      const original=index.get(JSON.stringify([entry.date,entry.ticketId,entry.ticketNumber,entry.version]));
+      if(!original||!validIndividualCheckoutSnapshot(original.ticket)||entry.at<original.ticket.individualCheckout.at
+        ||entry.at>(original.retiredAt??Infinity)||entry.at>(original.ticket.paymentsCorrectedAt??Infinity))return false;
+      const basis=individualPaymentReceiptBasis(original.ticket,entry.individual.personIndex);
+      if(!basis||Object.keys(basis).some(key=>basis[key]!==entry.individual[key]))return false;
+      const key=JSON.stringify([entry.ticketId,entry.date,entry.version,entry.individual.personIndex]);
+      const previous=counts.get(key);
+      if(entry.number!==(previous?.number??0)+1||previous&&entry.at<previous.at)return false;
+      counts.set(key,entry);
+    }
+    return true;
+  } catch {return false;}
 }
 
 export function applyPrintCommand(state, action, actor, at, allocateId) {
@@ -157,19 +217,24 @@ export function applyPrintCommand(state, action, actor, at, allocateId) {
   } else {
     assertPrint(settledStatuses.has(ticket.status), '会計確定済みの伝票を選択してください。');
   }
-  const latest = getPrintDocuments(state, ticket, date, kind).at(-1);
+  const individual = kind === individualReceiptKind ? individualPaymentReceiptBasis(ticket,action.personIndex) : undefined;
+  assertPrint(kind===individualReceiptKind ? canIssueIndividualPaymentReceipt(ticket,action.personIndex) && action.expectedIndividualAmount===individual?.amount
+      && action.expectedIndividualRevision===ticket.individualCheckout.settlementRevision
+    : action.personIndex===undefined && action.expectedIndividualAmount===undefined && action.expectedIndividualRevision===undefined,
+    '個別支払の受領額と会計の状態を確認してください。訂正・返金後は元会計の内訳から発行できません。');
+  const latest = getPrintDocuments(state, ticket, date, kind, action.personIndex).at(-1);
   const number = (latest?.number ?? 0) + 1;
   assertPrint(positiveInteger(number), 'この書類の発行回数を確認できません。');
   let recipient = '';
   let purpose = '';
-  if (kind === 'invoice') {
-    assertPrint(getPrintTenderReceived(ticket) > 0, '会計時に受領した金額がある伝票から領収書を発行できます。');
+  if (kind === 'invoice' || kind===individualReceiptKind) {
+    if(kind==='invoice')assertPrint(getPrintTenderReceived(ticket) > 0, '会計時に受領した金額がある伝票から領収書を発行できます。');
     const previous = actor.role === 'admin' || latest?.actor?.id === actor.id ? latest : null;
     recipient = cleanText(action.recipient ?? previous?.recipient, '宛名', 80, true);
     purpose = cleanText(action.purpose ?? previous?.purpose, '但し書き', 120, true);
   }
   const version = printVersion(ticket, kind);
   const document = { id: allocateId(), ticketId: ticket.id, ticketNumber: ticket.number, date, kind,
-    version, number, at, recipient, purpose, actor: { ...actor } };
+    version, number, at, recipient, purpose, actor: { ...actor }, ...(individual&&{individual}) };
   (state.printDocuments ??= []).push(document);
 }

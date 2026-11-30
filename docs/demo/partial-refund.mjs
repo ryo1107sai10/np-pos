@@ -6,6 +6,47 @@ const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.te
 const assert = (value,message) => { if (!value) throw new Error(message); };
 export const partialRefundsFor = (state,ticketId) => (state.partialRefunds ?? []).filter(row=>row.ticketId===ticketId);
 
+// A mixed refund must explicitly specify every physical tender, in integer yen.
+// Old single-method commands remain readable without the allocation field.
+export function validMixedRefundAllocation(value,amount){
+  return !!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===methods.length
+    &&methods.every(method=>Object.hasOwn(value,method)&&money(value[method]))
+    &&methods.filter(method=>value[method]>0).length>=2&&money(amount)
+    &&methods.reduce((sum,method)=>sum+value[method],0)===amount;
+}
+export function validRefundTenderSelection(action){
+  return action?.method==='mixed'?validMixedRefundAllocation(action.refundPayments,action.expectedAmount):
+    methods.includes(action?.method)&&action.refundPayments===undefined;
+}
+export function refundTenderAllocation(method,amount,mixed){
+  assert(method==='mixed'?validMixedRefundAllocation(mixed,amount):methods.includes(method)&&money(amount)&&amount>0,
+    '元の決済方法と部分返金額を確認してください。');
+  return Object.fromEntries(methods.map(name=>[name,method==='mixed'?mixed[name]:name===method?amount:0]));
+}
+
+// A card or QR tender must identify a single outstanding original payment row.
+// Multiple rows of the same external tender would need a row-specific terminal
+// reference selection, which this method-level dialog deliberately does not infer.
+export function planPartialRefundPayments(payments,allocation){
+  assert(Array.isArray(payments)&&payments.length>0&&payments.length<=10
+    &&payments.every(row=>row&&typeof row.id==='string'&&row.id&&methods.includes(row.method)&&money(row.amount)&&row.amount>0
+      &&row.cardFee===undefined&&row.baseAmount===undefined&&row.cardFeeRateBps===undefined)
+    &&new Set(payments.map(row=>row.id)).size===payments.length,'元決済の明細を確認してください。');
+  const outstanding={...allocation},reductions=[];
+  assert(methods.every(method=>money(outstanding[method])&&
+    (!outstanding[method]||method==='cash'||payments.filter(row=>row.method===method).length===1)),
+    '同じ決済方法に複数の取引があります。元の決済明細を確認してください。');
+  const after=payments.flatMap(row=>{
+    const reduction=Math.min(row.amount,outstanding[row.method]);
+    if(!reduction)return [structuredClone(row)];
+    outstanding[row.method]-=reduction;
+    reductions.push({paymentId:row.id,method:row.method,amount:reduction});
+    return row.amount===reduction?[]:[{...structuredClone(row),amount:row.amount-reduction}];
+  });
+  assert(methods.every(method=>outstanding[method]===0),'元決済の返金額を確認してください。');
+  return {before:structuredClone(payments),after,reductions};
+}
+
 // A line may be partly refunded repeatedly. Freeze the original line's quantity,
 // fixed line discount and actual stock before the first refund; all later
 // calculations derive from that basis rather than accumulating rounding errors.
@@ -81,29 +122,37 @@ export function partialFinancialReceipt(ticket) {
   const {total,taxBreakdown} = ticket.settlement ?? {};
   const payments = methods.map(method=>({method,amount:(ticket.payments ?? []).filter(row=>row.method===method)
     .reduce((sum,row)=>sum+row.amount,0)})).filter(({amount})=>amount>0);
-  return {id:ticket.id,number:ticket.number,deposits:[],payments,settlement:{total,taxBreakdown:structuredClone(taxBreakdown)}};
+  return {id:ticket.id,number:ticket.number,deposits:structuredClone(ticket.deposits??[]),payments,settlement:{total,taxBreakdown:structuredClone(taxBreakdown)}};
 }
 
+// Deposit receipts are retained exactly, never reduced by a partial refund.
+// A surcharge or special tender is outside the supported frozen tax model.
+export function validRetainedRefundDeposits(deposits){
+  return Array.isArray(deposits)&&deposits.every(row=>row&&typeof row.id==='string'&&row.id&&methods.includes(row.method)
+    &&money(row.amount)&&row.amount>0&&row.cardFee===undefined&&row.cardFeeRateBps===undefined&&row.baseAmount===undefined)
+    &&new Set(deposits.map(row=>row.id)).size===deposits.length;
+}
 function validFinancialReceipt(row) {
   return row && typeof row.id==='string' && Number.isSafeInteger(row.number) && row.number>0
-    && Array.isArray(row.deposits) && row.deposits.length===0 && Array.isArray(row.payments)
+    && validRetainedRefundDeposits(row.deposits) && Array.isArray(row.payments)
     && row.payments.every(p=>methods.includes(p.method)&&money(p.amount)&&p.amount>0)
     && new Set(row.payments.map(p=>p.method)).size===row.payments.length
-    && money(row.settlement?.total) && row.payments.reduce((sum,p)=>sum+p.amount,0)===row.settlement.total
+    && money(row.settlement?.total) && [...row.payments,...row.deposits].reduce((sum,p)=>sum+p.amount,0)===row.settlement.total
     && Array.isArray(row.settlement.taxBreakdown) && row.settlement.taxBreakdown.every(g=>Number.isSafeInteger(g.rate)
       && g.rate>=0 && money(g.base) && money(g.tax) && (g.rate!==0 || g.tax===0))
     && new Set(row.settlement.taxBreakdown.map(g=>g.rate)).size===row.settlement.taxBreakdown.length
     && row.settlement.taxBreakdown.reduce((sum,g)=>sum+g.base+g.tax,0)===row.settlement.total;
 }
 
-export function partialRefundDelta(original,result,method) {
-  assert(validFinancialReceipt(original)&&validFinancialReceipt(result)&&methods.includes(method)
-    && original.id===result.id&&original.number===result.number,'部分返金の税率別内訳・決済額を確認してください。');
+export function partialRefundDelta(original,result,method,mixed) {
+  assert(validFinancialReceipt(original)&&validFinancialReceipt(result)
+    && original.id===result.id&&original.number===result.number&&same(original.deposits,result.deposits),'部分返金の税率別内訳・決済額・前受金を確認してください。');
   const amount = original.settlement.total-result.settlement.total;
   assert(money(amount)&&amount>0&&result.settlement.total>0,'部分返金後も会計額を残してください。');
   const refundPayments=Object.fromEntries(methods.map(name=>[name,(original.payments.find(p=>p.method===name)?.amount??0)
     -(result.payments.find(p=>p.method===name)?.amount??0)]));
-  assert(methods.every(name=>refundPayments[name]===(name===method?amount:0)), '元の決済方法と部分返金額を確認してください。');
+  const expected=refundTenderAllocation(method,amount,mixed);
+  assert(methods.every(name=>refundPayments[name]===expected[name]), '元の決済方法と部分返金額を確認してください。');
   const prior=new Map(original.settlement.taxBreakdown.map(g=>[g.rate,g]));
   const after=new Map(result.settlement.taxBreakdown.map(g=>[g.rate,g]));
   const taxBreakdown=[...new Set([...prior.keys(),...after.keys()])].map(rate=>({rate,
@@ -112,7 +161,7 @@ export function partialRefundDelta(original,result,method) {
   // Do not silently book a refund that would need another adjustment entry.
   assert(taxBreakdown.every(g=>money(g.base)&&money(g.tax))&&taxBreakdown.reduce((sum,g)=>sum+g.base+g.tax,0)===amount,
     '税率別の返金差額を正しく計上できないため、この明細の部分返金は記録できません。');
-  return {refundPayments, receipt:{id:original.id,number:original.number,deposits:[],payments:[{method,amount}],
+  return {refundPayments, receipt:{id:original.id,number:original.number,deposits:[],payments:methods.filter(method=>refundPayments[method]>0).map(method=>({method,amount:refundPayments[method]})),
     settlement:{total:amount,taxBreakdown:taxBreakdown.filter(g=>g.base+g.tax>0)}}};
 }
 
@@ -125,7 +174,7 @@ export function originalPartialReceipts(state,date) {
 
 export function actualPartialRefunds(state,date) {
   return (state.partialRefunds ?? []).filter(row=>row.refundDate===date).map(row=>({...row,
-    ...partialRefundDelta(row.original,row.result,row.method),mode:'partialRefund'}));
+    ...partialRefundDelta(row.original,row.result,row.method,row.refundPayments),mode:'partialRefund'}));
 }
 
 export function validPartialRefundLedger(state,recalculate) {
@@ -135,7 +184,7 @@ export function validPartialRefundLedger(state,recalculate) {
     const dates=new Set([state.day.date,...state.closedDays.map(d=>d.date)]);
     const tickets=new Map(state.closedDays.flatMap(day=>(day.ticketSnapshots??[]).map(ticket=>[ticket.id,{ticket,date:day.date}])));
     for(const ticket of state.tickets)tickets.set(ticket.id,{ticket,date:state.day.date});
-    const ids=new Set(),initialLines=new Map(),latest=new Map(),bases=new Map(),returnMovementIds=new Set();
+    const ids=new Set(),initialLines=new Map(),latest=new Map(),bases=new Map(),returnMovementIds=new Set(),paymentHistory=new Map();
     const movements=new Map((state.movements??[]).map(row=>[row.id,row]));
     const cashMovements=new Map((state.cashMovements??[]).map(row=>[row.id,row]));
     // Undo the history from the retained ticket, reconstructing the precise line inputs at its
@@ -193,8 +242,16 @@ export function validPartialRefundLedger(state,recalculate) {
       }else after=before.map(l=>l.id===row.lineId?{...l,cancelledAt:row.at}:l);
       if(recalculate&&!same(recalculate(entry.ticket,row.result.payments,after),row.result))return false;
       initialLines.set(row.ticketId,after);
-      const {refundPayments}=partialRefundDelta(row.original,row.result,row.method);
+      const {refundPayments}=partialRefundDelta(row.original,row.result,row.method,row.refundPayments);
       if(!same(refundPayments,row.refundPayments))return false;
+      if(row.paymentChange!==undefined){
+        const change=row.paymentChange,previous=paymentHistory.get(row.ticketId);
+        if(!change||!same(planPartialRefundPayments(change.before,refundPayments),change)
+          ||previous&&!same(previous,change.before)
+          ||!same(partialFinancialReceipt({...entry.ticket,payments:change.before,settlement:row.original.settlement}),row.original)
+          ||!same(partialFinancialReceipt({...entry.ticket,payments:change.after,settlement:row.result.settlement}),row.result))return false;
+        paymentHistory.set(row.ticketId,change.after);
+      }else if(row.method==='mixed'||paymentHistory.has(row.ticketId))return false;
       if(refundPayments.cash>0){
         if(typeof row.cashMovementId!=='string'||!row.cashMovementId)return false;
         const cash=cashMovements.get(row.cashMovementId);
@@ -208,9 +265,10 @@ export function validPartialRefundLedger(state,recalculate) {
     }
     return [...latest].every(([id,row])=>{
       const ticket=tickets.get(id).ticket,closed=state.closedDays.find(day=>day.date===row.date)?.ticketSnapshots?.find(ticket=>ticket.id===id);
-      return !ticket.deposits.length&&!ticket.settlement.cardFee&&!ticket.settlement.receivable
+      return validRetainedRefundDeposits(ticket.deposits)&&!ticket.settlement.cardFee&&!ticket.settlement.receivable
         && same(partialFinancialReceipt(ticket),row.result)
         && (!closed||same(partialFinancialReceipt(closed),row.result))
+        && (!paymentHistory.has(id)||same(ticket.payments,paymentHistory.get(id))&&(!closed||same(closed.payments,paymentHistory.get(id))))
         && same(initialLines.get(id).map(refundLineFields),ticket.lines.map(refundLineFields))
         && (!closed||same(closed.lines.map(refundLineFields),ticket.lines.map(refundLineFields)));
     });
