@@ -203,18 +203,22 @@ function accountPanel(cloud, api) {
   <div class="np-cloud-buttons">${button('デモを開く', 'cloud-demo', api, { glyph: 'arrow-left', tone: 'quiet' })}</div>`;
 }
 
-export function renderStoreOverview({overview,loading,error},{escape,icon,yen}) {
+export function renderStoreOverview({overview,loading,error,month},{escape,icon,yen}) {
   if (loading) return '<p class="notice" role="status">店舗の営業状況を読み込んでいます。</p>';
   if (error) return `<p class="form-error" role="alert">${escape(error)}</p>`;
   const stores = Array.isArray(overview?.stores) ? overview.stores : [];
   if (!stores.length) return '<p class="form-copy">管理者として所属する店舗がありません。</p>';
   const statuses = {open:'営業中',closed:'閉店',uninitialized:'初期設定待ち'};
+  const comparison=overview.comparison;
   return `<p class="form-copy">管理者として所属する店舗の、直近の営業日とその月の売上です。</p>
+    <div class="actions"><label>比較する営業月 <input type="month" name="overviewMonth" value="${escape(month??stores[0]?.date?.slice(0,7)??'')}"></label>${button('期間指定で比較','cloud-overview-compare',{escape,icon},{glyph:'chart'})}</div>
+    ${comparison?`<p class="notice">${escape(comparison.month)} 表示店舗の税込売上：${yen(comparison.gross)} ／ 推定営業利益：${comparison.profit==null?'未確定':yen(comparison.profit)}（内部取引消去なしの参考合算）</p>`:''}
     ${overview.truncated ? '<p class="ops-highlight">表示は20店舗までです。</p>' : ''}
     <ul class="np-cloud-portfolio">${stores.map((store)=>`<li class="np-cloud-card"><div class="np-cloud-identity">
       <strong>${escape(store.name)}</strong><small>${escape(store.date ?? '')} ／ ${escape(store.hasState ? statuses[store.status] ?? '—' : '初期設定待ち')}</small>
       </div><dl class="lr-money-list"><div><dt>営業日の売上</dt><dd>${store.hasState ? yen(store.dailySales) : '—'}</dd></div>
-      <div><dt>月間売上</dt><dd>${store.hasState ? yen(store.monthlySales) : '—'}</dd></div></dl>
+      <div><dt>直近営業月の売上</dt><dd>${store.hasState ? yen(store.monthlySales) : '—'}</dd></div>
+      ${store.comparison?`<div><dt>${escape(store.comparison.month)} 売上</dt><dd>${yen(store.comparison.gross)}</dd></div><div><dt>推定営業利益</dt><dd>${store.comparison.profit==null?'未確定':yen(store.comparison.profit)}</dd></div><div><dt>損益分岐点</dt><dd>${store.comparison.breakEven==null?'未確定':yen(store.comparison.breakEven)}</dd></div>`:''}</dl>
       ${store.hasState ? button('この店舗を開く','cloud-select-store',{escape,icon},{id:store.id,glyph:'chevron-right'}) : ''}</li>`).join('')}</ul>`;
 }
 

@@ -1,6 +1,8 @@
+import {normalizeBundleComponents,validateBundleCatalog} from './menu-bundles.mjs';
 import {isProductImage,validateProductImages} from './product-image.mjs';
 import {outstandingProcurement} from './procurement.mjs';
 import {commissionCampaignDeletionBlocker} from './commission-campaigns.mjs';
+import {normalizeMenuOptionGroups,optionReferencesStock,optionsCatalogFits} from './menu-options.mjs';
 const orderCategories = new Set(['ドリンク', 'ボトル', 'フード', '指名']);
 const menuCategories = new Set(['セット', '延長', ...orderCategories]);
 export function getOrderCategories(state) {
@@ -36,6 +38,8 @@ function projectMenu(item) {
   const output = pick(item, menuFields);
   if (item.commission !== undefined) output.commission = pick(item.commission, commissionFields);
   if (item.recipe !== undefined) output.recipe = item.recipe.map((entry) => pick(entry, ['stockId', 'quantity']));
+  if (item.optionGroups !== undefined) output.optionGroups = structuredClone(item.optionGroups);
+  if (item.bundleComponents !== undefined) output.bundleComponents = structuredClone(item.bundleComponents);
   return output;
 }
 
@@ -121,7 +125,13 @@ function normalizeMenu(item, { menuIds, stockIds, customMenuCategories }) {
   validateCommission(item.commission, label);
   validateRecipe(item.recipe, !['セット','延長'].includes(item.category), stockIds, label);
   assert(isProductImage(item.productImage) && (item.productImage===undefined||!['セット','延長'].includes(item.category)),`${label}の商品画像を確認してください。`);
+  const groups = normalizeMenuOptionGroups(item,stockIds);
   const output = { ...projectMenu(item), name };
+  if (groups.length) output.optionGroups = groups;
+  else delete output.optionGroups;
+  const bundle=normalizeBundleComponents(output);
+  if (bundle.length) output.bundleComponents=bundle;
+  else delete output.bundleComponents;
   if (item.printName !== undefined) output.printName = normalizeName(item.printName,60,'帳票に印字する商品名');
   return output;
 }
@@ -184,8 +194,10 @@ export function normalizeStoreSettings(settings, { menuIds, castIds, stockMaster
     && customMenuCategories.every((name) => !menuCategories.has(name) && name !== 'よく使う'), 'カテゴリ名が重複しています。');
   const menu = settings.menu.map((item) => normalizeMenu(item, { menuIds, stockIds, customMenuCategories }));
   const cast = settings.cast.map((person) => normalizeCast(person, { castIds }));
+  assert(optionsCatalogFits(menu),'商品オプション全体の容量は120KiB以内にしてください。');
   assert(validateProductImages(menu),'商品画像の合計容量は192KiB以内にしてください。不要な写真を削除してください。');
   assert(new Set(menu.map(({ id }) => id)).size === menu.length, '同じメニューIDが重複しています。');
+  validateBundleCatalog(menu);
   assert(new Set(cast.map(({ id }) => id)).size === cast.length, '同じキャストIDが重複しています。');
   assert(menu.some((item) => item.category === 'セット' && item.enabled !== false),
     '利用できる初回セットを1件以上設定してください。');
@@ -198,7 +210,7 @@ export function stockDeletionBlocker(state, stockId, menu = state.menu) {
   const label = `「${item.name}」`;
   if (outstandingProcurement(state,stockId)>0) return `${label}には未入庫の発注があるため削除できません。`;
   if (item.quantity !== 0) return `${label}は在庫が残っているため削除できません。`;
-  if (menu.some((product) => product.recipe?.some((use) => use.stockId === stockId))) {
+  if (menu.some((product) => product.recipe?.some((use) => use.stockId === stockId) || optionReferencesStock(product,stockId))) {
     return `${label}はメニューにひもづいているため削除できません。`;
   }
   const hasPendingReturn = state.tickets.some((ticket) => ticket.status === 'open' && ticket.lines.some((line) =>
@@ -213,12 +225,13 @@ export function catalogDeletionBlocker(state, kind, id, menu = state.menu) {
   if (!item) return '削除する設定項目が見つかりません。';
   const campaignBlocker=commissionCampaignDeletionBlocker(state,kind,id);
   if(campaignBlocker)return campaignBlocker;
+  if (kind==='menu'&&menu.some(product=>product.bundleComponents?.some(component=>component.menuId===id))) return `「${item.name}」はセット商品の構成に使われているため削除できません。`;
   if (kind === 'cast' && state.tickets.some((ticket) => ticket.castRotation?.some((entry) => entry.castId === id && entry.endedAt === null))) {
     return `「${item.name}」の接客・待機を終了してから削除してください。`;
   }
   const inUse = (state.tickets ?? []).some((ticket) => inUseTicketStatuses.has(ticket.status)
     && (ticket.lines ?? []).some((line) => line.cancelledAt == null
-      && (kind === 'menu' ? line.menuId === id : line.castIds?.includes(id))));
+      && (kind === 'menu' ? line.menuId === id || line.bundleSnapshot?.components?.some(row=>row.menuId===id) : line.castIds?.includes(id))));
   if (inUse) return `「${item.name}」は利用中または退店待ちの伝票にひもづいているため削除できません。`;
   if (kind === 'menu' && item.category === 'セット'
     && !menu.some((entry) => entry.id !== id && entry.category === 'セット' && entry.enabled !== false)) {

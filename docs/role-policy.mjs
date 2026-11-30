@@ -21,9 +21,9 @@ const groups = {
   },
   orders:{
     title:'注文の操作', detail:'注文の追加・訂正・取消、提供済みの記録',
-    commands:['order','serve','kitchenStage','cancelLine','editTicketLine','setMenuSoldOut'],
+    commands:['issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','order','serve','kitchenStage','cancelLine','editTicketLine','setMenuSoldOut'],
     pages:['kitchen'],
-    actions:['order','category','product','serve','kitchen-stage','cancel-line','edit-ticket-line','order-line-stage','order-line-reset','order-line-edit','order-line-remove','menu-sold-out','menu-sold-out-change'],
+    actions:['guest-orders','guest-issue','guest-revoke','guest-approve','guest-reject','guest-refresh','guest-copy','order','category','product','serve','kitchen-stage','cancel-line','edit-ticket-line','order-line-stage','order-line-reset','order-line-edit','order-line-remove','menu-sold-out','menu-sold-out-change'],
   },
   checkout:{
     title:'会計の操作', detail:'会計確定、値引き、前受金、伝票取消',
@@ -77,7 +77,7 @@ const permissions = {
     actions:['extend','extend-overdue','ticket-end','ticket-set-time','cancel-ticket-extension','table-auto-extension',
       'auto-extension-pause','auto-extension-resume','auto-extension-checkout']},
   ticketNotes:{title:'伝票メモ',commands:['saveTicketNote'],actions:['ticket-note']},
-  addOrders:{title:'注文・提供済みの登録',commands:['order','serve','kitchenStage'],pages:['kitchen'],actions:['order','category','product','serve','kitchen-stage','order-line-stage','order-line-reset']},
+  addOrders:{title:'注文・提供済みの登録',commands:['issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','order','serve','kitchenStage'],pages:['kitchen'],actions:['guest-orders','guest-issue','guest-revoke','guest-approve','guest-reject','guest-refresh','guest-copy','order','category','product','serve','kitchen-stage','order-line-stage','order-line-reset']},
   editOrders:{title:'注文の訂正・取消',commands:['cancelLine','editTicketLine','setMenuSoldOut'],actions:['cancel-line','edit-ticket-line','order-line-edit','order-line-remove','menu-sold-out','menu-sold-out-change']},
   takePayment:{title:'会計確定',commands:['settle'],actions:['settle','auto-extension-checkout','payment-add','payment-remove','payment-equal-split']},
   deposits:{title:'前受金の登録・訂正',commands:['deposit','editDeposit','cancelDeposit'],actions:['deposit','edit-deposit','cancel-deposit']},
@@ -176,6 +176,7 @@ function roleAllows(state, role, kind, value, profileId) {
 }
 
 export function roleAllowsCommand(state, role, command, profileId) {
+  if(['saveProfitInputs','saveAlertThresholds'].includes(command.type))return role==='admin';
   if (command.type === 'saveStaffRate' || command.type === 'savePayrollRate') {
     return canDelegatePayroll(state,role,profileId,'editHourlyRates');
   }

@@ -1,6 +1,12 @@
+import {validBundleSnapshot} from './menu-bundles.mjs';
+import { validAlertThresholds } from './operational-alerts.mjs';
+import { validProfitSnapshot } from './profit-analysis.mjs';
+import {validMenuOptionSnapshot} from './menu-options.mjs';
 import {validMenuSoldOutSnapshot} from './menu-availability.mjs';
 import {validOperationalAlertReviews} from './operational-alerts.mjs';
 import {validKitchenLine} from './kitchen.mjs';
+import {validPartialRefundLedger} from './partial-refund.mjs';
+import { recalculatedPartialReceipt } from './engine.mjs';
 import {validateProcurementSnapshot} from './procurement.mjs';
 import { exportStoreConfiguration, parseStoreConfiguration, quote, summary } from './engine.mjs';
 import { normalizeAttendanceSnapshot, normalizePayrollSnapshot } from './payroll.mjs';
@@ -38,6 +44,7 @@ function validateDemoSnapshot(state) {
     if (state.staffLabor !== undefined) normalizeStaffLabor(state.staffLabor);
     validateShiftsSnapshot(state);
     validateProcurementSnapshot(state);
+    if(!validProfitSnapshot(state)||!validAlertThresholds(state.alertThresholds))throw new Error(invalid);
     if(!validMenuSoldOutSnapshot(state))throw new Error(invalid);
     validateCastAttendanceSnapshot(state);
     normalizeAttendanceSnapshot(state);
@@ -45,8 +52,8 @@ function validateDemoSnapshot(state) {
     const tickets = [...state.tickets,...state.closedDays.flatMap(({ticketSnapshots})=>ticketSnapshots ?? []),
       ...(state.cancelledSettlements ?? []).map(({receipt})=>receipt)];
     if(!validOperationalAlertReviews(state.operationalAlertReviews)||tickets.some(ticket=>(ticket.lines??[]).some(line=>!validKitchenLine(line))))throw new Error(invalid);
-    if (!isValidFloorBookingsSnapshot(state,tickets)||!validCommissionCampaignsSnapshot(state)||!validCampaignLineSources(state,tickets)
-      ||tickets.some(ticket=>(ticket?.lines??[]).some(line=>!validLineCampaignSnapshot(line)))) throw new Error(invalid);
+    if (!validPartialRefundLedger(state,recalculatedPartialReceipt)||!isValidFloorBookingsSnapshot(state,tickets)||!validCommissionCampaignsSnapshot(state)||!validCampaignLineSources(state,tickets)
+      ||tickets.some(ticket=>(ticket?.lines??[]).some(line=>!validLineCampaignSnapshot(line)||!validMenuOptionSnapshot(line)||!validBundleSnapshot(line)))) throw new Error(invalid);
     if (tickets.some((ticket)=>(ticket?.lines ?? []).some((line)=>!isValidOrderLineDiscountSnapshot(line)))) {
       throw new Error(invalid);
     }

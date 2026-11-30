@@ -10,7 +10,7 @@ export function renderSettledContents(ticket,draft,state,{escape,methodSelect}) 
   return `${label('訂正する明細',`<select name="settledContentLine"><option value="">伝票値引きのみを訂正</option>
       ${lines.map(({id,name})=>`<option value="${escape(id)}"${line?.id === id ? ' selected' : ''}>${escape(name)}</option>`).join('')}</select>`)}
     ${line ? `<div class="form-grid">${label('数量',`<input name="correctedQuantity" type="number" min="1" max="100" value="${line.quantity}" required>`)}
-      ${label('単価（円）',`<input name="correctedPrice" type="number" min="0" max="100000000" value="${line.price}" required>`)}</div>
+      ${label('単価（円）',`<input name="correctedPrice" type="number" min="0" max="100000000" value="${line.price}" required${line.optionSnapshot||line.bundleSnapshot?' readonly':''}>`)}</div>
       ${line.category !== 'セット' ? `<fieldset class="choices"><legend>歩合の対象</legend><div class="choice-grid">${cast.map(({id,name})=>
         `<label class="choice"><input name="correctedCast" type="checkbox" value="${escape(id)}"${line.castIds.includes(id) ? ' checked' : ''}>
           <span>${escape(name)}</span></label>`).join('')}</div>${dutyLimited

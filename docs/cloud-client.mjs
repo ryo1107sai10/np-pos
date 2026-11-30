@@ -816,7 +816,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       if (auth) await sdk.signOut(auth);
     },
     listStores,
-    storeOverview() { return request('/stores/overview'); },
+    storeOverview(month) { return request('/stores/overview'+(month?`?month=${encodeURIComponent(month)}`:'')); },
     async operationsGuide(topic) {
       const scope = activeScope;
       const result = await request(`${storePath(scope)}/guide`,topic ? {method:'POST',body:{topic}} : undefined);

@@ -1,3 +1,5 @@
+import {redactBundleSnapshot} from './menu-bundles.mjs';
+import {redactMenuOptionSnapshot} from './menu-options.mjs';
 import { getCastDutyProjection } from './cast-duty.mjs';
 import { getCloseAttendanceReview } from './close-review.mjs';
 import { summary } from './engine.mjs';
@@ -83,6 +85,8 @@ function projectLine(line) {
     ...pick(line, ['id', 'menuId', 'name', 'category', 'quantity', 'price', 'total', 'castIds', 'castNames', 'createdAt',
       'cancelledAt', 'providedAt', 'taxRate', 'originalTaxRate', 'serviceEligible', 'serviceExcluded', 'requiresCast',
       'autoExtension', 'extensionGroupId', 'lineDiscount', 'hideReceiptLine', 'printName']),
+    ...(line.optionSnapshot && {optionSnapshot:redactMenuOptionSnapshot(line.optionSnapshot)}),
+    ...(line.bundleSnapshot && {bundleSnapshot:redactBundleSnapshot(line.bundleSnapshot)}),
     stockUses: [], commission: emptyCommission,
   };
 }
@@ -116,6 +120,8 @@ export function createOfflineWorkspace({ uid, store, revision, state, savedAt })
     ...pick(item, ['id', 'name', 'category', 'subgroup', 'price', 'duration', 'popular', 'enabled', 'requiresCast',
       'barcode', 'taxRate', 'serviceEligible', 'printName', 'hideReceiptLine', 'acceptsCast']),
     ...(Array.isArray(item.recipe) && {recipe:item.recipe.map((row)=>pick(row,['stockId','quantity']))}),
+    ...(item.optionGroups && {optionGroups:structuredClone(item.optionGroups)}),
+    ...(item.bundleComponents&&{bundleComponents:structuredClone(item.bundleComponents)}),
     acceptsCast: item.acceptsCast || item.requiresCast || Object.values(item.commission ?? {}).some(Boolean)
       || state.cast.some((person) => person.enabled !== false && Object.values(person.commissionOverride ?? {}).some(Boolean)),
   });

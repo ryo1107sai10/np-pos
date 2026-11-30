@@ -2309,3 +2309,55 @@ test('cloud initial companion seating and cast rotation persist in one revision 
   assert.equal(audit.after.length,2);
   await assert.rejects(readState(db,outsider,tenant),{code:'store-access'});
 });
+
+test('month comparison returns only authorized aggregate metrics and does not claim missing profit', async(t)=>{
+  const db=database(),now=Date.parse('2026-11-16T21:00:00+09:00');
+  t.mock.method(Date,'now',()=>now);
+  const main=await store(db,owner), second=await store(db,owner), other=await store(db,outsider);
+  const input={type:'saveProfitInputs',month:'2026-11',fixedCosts:1000,laborCosts:1000,paymentFees:0,additionalExpenses:0,inventoryReviewed:true,expensesReviewed:true,reason:'テスト'};
+  const demo=createDemo('live',now),withProfit=apply(demo,input,now);
+  await migrateState(db,owner,main,{operationId:'profit-compare-1',snapshot:withProfit});
+  await migrateState(db,owner,second,{operationId:'profit-compare-2',snapshot:demo});
+  await migrateState(db,outsider,other,{operationId:'profit-compare-3',snapshot:withProfit});
+  const result=await getStoreOverview(db,owner,{month:'2026-11'});
+  assert.deepEqual(result.stores.map(row=>row.id).sort(),[main,second].sort());
+  assert.ok(result.stores.find(s=>s.id===main).comparison.profit!==null);
+  assert.equal(result.comparison.profit,null);
+  assert.equal(result.comparison.gross,2*summary(demo).sales);
+  assert.equal((await readState(db,owner,main)).revision,1);
+  assert.equal((await getStoreOverview(db,owner,{month:'2026-10'})).comparison.gross,0);
+  await assert.rejects(getStoreOverview(db,owner,{month:'2026-99'}),/集計月/);
+  assert.equal((await getStoreOverview(db,outsider,{month:'2026-11'})).stores.length,1);
+  assert.equal(JSON.stringify(result).includes('actorId'),false);
+});
+
+test('cloud partial refund records one immutable dated withdrawal, preserves permissions and survives command retry',async()=>{
+  const db=database(),tenant=await store(db);
+  await inviteMember(db,owner,tenant,helper.email,'manager');await listStores(db,helper);
+  await inviteMember(db,owner,tenant,outsider.email,'staff');await listStores(db,outsider);
+  let saved=await command(db,owner,tenant,0,'partial-refund-open',{type:'open',openingCash:10_000});
+  saved=await command(db,owner,tenant,saved.revision,'partial-refund-seat',{type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+  const ticketId=saved.state.tickets[0].id;
+  saved=await command(db,owner,tenant,saved.revision,'partial-refund-order',{type:'order',ticketId,items:[{menuId:'castDrink',quantity:1,castIds:['cast2']}]});
+  const total=quote(saved.state,ticketId).total;
+  saved=await command(db,owner,tenant,saved.revision,'partial-refund-settle',{type:'settle',ticketId,payments:[{method:'cash',amount:total}]});
+  const ticket=saved.state.tickets[0],lineId=ticket.lines.find(row=>row.menuId==='castDrink').id;
+  const {previewPartialRefund}=await import('../docs/engine.mjs');
+  const {amount,totals}=previewPartialRefund(saved.state,ticket,lineId);
+  const refund={type:'refundSettledLine',ticketId,lineId,method:'cash',reason:'注文分を実返金済み',expectedRevision:ticket.settlementRevision??0,
+    expectedPaymentsCorrectedAt:ticket.paymentsCorrectedAt??0,expectedAmount:amount,expectedTotal:totals.total};
+  const revision=saved.revision;
+  await assert.rejects(command(db,helper,tenant,revision,'partial-refund-manager',refund),{code:'forbidden'});
+  const refunded=await command(db,owner,tenant,revision,'partial-refund-cash',refund);
+  const replay=await command(db,owner,tenant,revision,'partial-refund-cash',refund);
+  assert.deepEqual(replay,refunded);
+  assert.equal(refunded.state.partialRefunds.length,1);
+  assert.equal(refunded.state.cashMovements.length,1);
+  assert.equal(summary(refunded.state).sales,total-amount);
+  assert.equal(summary(refunded.state).expectedCash,10_000+total-amount);
+  assert.equal(summary(refunded.state).payments.cash,total);
+  assert.equal((await readState(db,outsider,tenant,null)).state.partialRefunds,undefined);
+  await assert.rejects(command(db,owner,tenant,refunded.revision,'partial-refund-duplicate',refund),{code:'rejected-command'});
+  const events=(await listAudit(db,owner,tenant)).events.filter(row=>row.action==='refundSettledLine');
+  assert.equal(events.length,1);assert.equal(events[0].actor.id,owner.uid);assert.equal(events[0].after.refund.payments.cash,amount);
+});

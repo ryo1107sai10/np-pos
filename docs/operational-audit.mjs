@@ -1,3 +1,4 @@
+import {guestActions} from './guest-orders.mjs';
 import {isMenuSoldOut} from './menu-availability.mjs';
 import {isProcurementCommand,getProcurement,receivedQuantity} from './procurement.mjs';
 import { getAutoExtensionSettings, getTableAutoExtensionEnabled, isVisitAutoExtensionPaused } from './auto-extension.mjs';
@@ -498,7 +499,16 @@ export function buildOperationAudit(before, after, action, at, actor) {
   const cancellation = action.type === 'cancelSettlement' ? after.cancelledSettlements?.[0] : null;
   const archivedReopening = action.type === 'reopenTicket' ? after.tickets.find(({reopenedFrom,id}) =>
     reopenedFrom?.ticketId === action.ticketId && !before.tickets.some((ticket) => ticket.id === id)) : null;
-  if(action.type==='reviewOperationalAlert'){const row=after.operationalAlertReviews.at(-1);details={target:target('operational-alert',row.alertId,row.title),before:null,after:row,reason:row.reason};}
+  if(action.type==='saveAlertThresholds')details={target:target('settings','alert-thresholds','営業確認基準'),before:before.alertThresholds??null,after:after.alertThresholds,reason:textReason(action.reason)};
+  else if(action.type==='saveProfitInputs'){const row=after.profitInputs.find(r=>r.month===action.month);details={target:target('settings',row.month,'月次費用'),before:(before.profitInputs??[]).find(r=>r.month===row.month)??null,after:row,reason:row.reason};}
+  else if(guestActions.includes(action.type)){
+    const key=action.type==='reviewGuestOrderRequest'?'requests':'sessions', id=action.requestId??action.sessionId;
+    const prior=before.guestOrders?.[key]?.find(row=>row.id===id);
+    const row=after.guestOrders?.[key]?.find(row=>row.id===id);
+    const added=action.decision==='approve'?after.tickets.find(t=>t.id===row.ticketId)?.lines.filter(line=>!before.tickets.find(t=>t.id===row.ticketId)?.lines.some(old=>old.id===line.id)):null;
+    details={businessDate:row.date,target:target('ticket',row.ticketId,'QR注文'),before:prior??null,after:{...row,...(added&&{addedLines:added,stockMovements:auditMovements(before,after)})},reason:action.type==='issueGuestOrderSession'?'ゲスト注文リンク発行':action.type==='revokeGuestOrderSession'?'ゲスト注文リンク無効化':action.decision==='approve'?'ゲスト注文を承認':'ゲスト注文をお断り'};
+  }
+  else if(action.type==='reviewOperationalAlert'){const row=after.operationalAlertReviews.at(-1);details={target:target('operational-alert',row.alertId,row.title),before:null,after:row,reason:row.reason};}
   else if (isCommissionCampaignCommand(action.type)) {
     const previous=action.ruleId?before.commissionCampaigns.find(row=>row.id===action.ruleId):null;
     const row=action.ruleId?after.commissionCampaigns.find(row=>row.id===action.ruleId):after.commissionCampaigns.at(-1);
@@ -573,6 +583,15 @@ export function buildOperationAudit(before, after, action, at, actor) {
       before:{companionCustomerIds:previous.companionCustomerIds ?? []},after:{companionCustomerIds:next.companionCustomerIds ?? []}};
   } else if (action.type === 'correctSettledTicketPayments') {
     details = auditPaymentCorrection(before, after, action);
+  } else if (action.type === 'refundSettledLine') {
+    const old=findSettledCustomerTicket(before,action.ticketId);
+    const current=findSettledCustomerTicket(after,action.ticketId);
+    const refund=after.partialRefunds[0];
+    details={businessDate:refund.refundDate,target:target('ticket',action.ticketId,`伝票 No. ${refund.ticketNumber}`),
+      before:{...ticketValues(old.ticket),line:auditLine(old.ticket.lines.find(row=>row.id===action.lineId))},
+      after:{...ticketValues(current.ticket),line:auditLine(current.ticket.lines.find(row=>row.id===action.lineId)),
+        refund:{id:refund.id,originalDate:refund.date,date:refund.refundDate,payments:refund.refundPayments,...(refund.cashMovementId&&{cashMovementId:refund.cashMovementId})},
+        stockMovements:auditMovements(before,after)},reason:textReason(action.reason)};
   } else if (action.type === 'correctSettledContents') {
     const old = findSettledCustomerTicket(before,action.ticketId);
     const current = findSettledCustomerTicket(after,action.ticketId);

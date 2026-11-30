@@ -1,4 +1,5 @@
 import { apply, createDemo, quote, summary } from './engine.mjs';
+import {getStoreSettings} from './store-settings.mjs';
 import { getCalculationSettings } from './calculation-settings.mjs';
 import { getPayrollDraft, previewPayroll } from './payroll.mjs';
 
@@ -9,6 +10,12 @@ const demoCustomer = {name:'山本 花子', kana:'やまもと はなこ',
 export function createPhaseTwoDemo(mode = 'live', now = Date.now()) {
   let state = createDemo(mode, now);
   const step = (command, at = now) => { state = apply(state, command, at, demoAdmin); };
+  const settings=getStoreSettings(state);
+  settings.menu.push({id:'menu-5ba524fa-9e39-455f-b86a-a99246c43125',name:'選べるハイボール（お試し）',category:'ドリンク',price:900,recipe:[{stockId:'whisky',quantity:0.05},{stockId:'soda',quantity:0.25}],
+    optionGroups:[{id:'size',name:'サイズ',required:true,choices:[{id:'regular',name:'通常',priceDelta:0,recipeDelta:[]},{id:'large',name:'大',priceDelta:200,recipeDelta:[{stockId:'whisky',quantity:0.02}]}]},
+      {id:'mixer',name:'割材',required:false,choices:[{id:'tea',name:'烏龍茶割り',priceDelta:0,recipeDelta:[{stockId:'soda',quantity:-0.25},{stockId:'tea',quantity:0.25}]}]}]});
+  settings.menu.push({id:'menu-21a9261d-20d5-42f0-94ff-9a9bc834c499',name:'瓶ビールとナッツセット（お試し）',category:'フード',price:1600,bundleComponents:[{menuId:'beer',quantity:1},{menuId:'nuts',quantity:1}]});
+  step({type:'saveStoreSettings',settings},now-181*60_000);
   step({ type:'saveCustomer', customer:demoCustomer }, now - 180 * 60_000);
   if (mode === 'closed') return state;
 

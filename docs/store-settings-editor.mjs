@@ -1,3 +1,6 @@
+import {renderBundleEditor,readBundleEditor} from './menu-bundles-ui.mjs';
+import {renderMenuOptionsEditor,readMenuOptionsEditor,handleMenuOptionAction} from './menu-options-ui.mjs';
+import {optionReferencesStock} from './menu-options.mjs';
 import {renderProductImageEditor} from './menu-image-ui.mjs';
 import {isProductImage} from './product-image.mjs';
 import { defaultItemTaxRateBps } from './calculation-settings.mjs';
@@ -235,7 +238,7 @@ function menuInspector(item, editor, api) {
     ${ordinary || surcharge ? `<details class="store-editor-advanced"><summary>${api.icon('users', 16)}<span>商品の標準歩合</span>${api.icon('chevron-down', 14)}</summary>
     <div class="store-editor-advanced-body">${commissionInputs(item.commission)}
     ${ordinary ? toggle('注文時にキャストの選択を必須にする', 'required-cast', item.requiresCast) : ''}</div></details>` : ''}
-    ${ordinary ? stockInputs(item, editor.settings.stock, api) : ''}`;
+    ${ordinary ? stockInputs(item, editor.settings.stock, api)+renderMenuOptionsEditor(item,editor.settings.stock,api,editor.optionOpen===item.id)+renderBundleEditor(item,editor.settings.menu,api) : ''}`;
 }
 
 function itemInspector(selected, editor, api) {
@@ -254,7 +257,7 @@ export function renderStoreSettingsEditor(editor, api) {
   const discard = selected && editor.additions?.has(selected.id) ? `<button type="button" class="btn btn-quiet store-editor-discard"
     data-action="store-editor-discard-new" data-id="${escape(selected.id)}">${api.icon('x', 15)}追加を取り消す</button>` : '';
   const linked = discard && editor.tab === 'stock'
-    && editor.settings.menu.some((item) => item.recipe?.some(({ stockId }) => stockId === selected.id));
+    && editor.settings.menu.some((item) => item.recipe?.some(({ stockId }) => stockId === selected.id)||optionReferencesStock(item,selected.id));
   return `<div class="store-editor">
     <div class="store-editor-tabs" role="group" aria-label="設定の種類">${tabs.map(({ id, label, glyph }) =>
       `<button type="button" data-action="store-editor-tab" data-id="${id}" aria-pressed="${id === editor.tab}">${api.icon(glyph, 15)}<span>${label}</span></button>`).join('')}</div>
@@ -308,6 +311,11 @@ function commitMenuFields(dialog, entry, read, editor) {
     else delete entry.commission;
   }
   if (!category) return;
+  const bundle=readBundleEditor(dialog);
+  if(bundle.length)entry.bundleComponents=bundle;else delete entry.bundleComponents;
+  const groups=readMenuOptionsEditor(dialog);
+  if (groups.length) entry.optionGroups=groups;
+  else delete entry.optionGroups;
   const popular = read('popular');
   if (popular.checked) entry.popular = true;
   else delete entry.popular;
@@ -485,6 +493,12 @@ export function handleStoreSettingsEditorAction(dialog, editor, target, api = {}
   }
   if (action !== 'store-editor-discard-new' && !commitStoreSettingsEditor(dialog, editor)) return false;
   const listTop = dialog.querySelector('.store-editor-list')?.scrollTop ?? 0;
+  if (action.startsWith('store-editor-option-')) {
+    const item=selectedItem(editor);
+    if (editor.tab!=='menu'||!item||!handleMenuOptionAction(item,target)) return false;
+    editor.optionOpen=item.id;
+    return true;
+  }
   switch (action) {
     case 'store-editor-tab':
       if (editor.tab === id) return false;
@@ -506,8 +520,13 @@ export function handleStoreSettingsEditorAction(dialog, editor, target, api = {}
       if (!editor.additions?.delete(id)) return false;
       const key = settingsKey(editor.tab);
       editor.settings[key] = editor.settings[key].filter((item) => item.id !== id);
+      if (key==='menu') for (const item of editor.settings.menu) if(item.bundleComponents) {
+        item.bundleComponents=item.bundleComponents.filter(row=>row.menuId!==id);
+        if(!item.bundleComponents.length)delete item.bundleComponents;
+      }
       if (key === 'stock') {
         for (const item of editor.settings.menu) {
+          if(optionReferencesStock(item,id)) for (const group of item.optionGroups) for (const choice of group.choices) choice.recipeDelta=choice.recipeDelta.filter(row=>row.stockId!==id);
           if (!item.recipe?.some(({ stockId }) => stockId === id)) continue;
           const recipe = item.recipe.filter(({ stockId }) => stockId !== id);
           if (recipe.length) item.recipe = recipe;

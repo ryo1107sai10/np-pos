@@ -1,3 +1,6 @@
+import {guestSessionIdPattern,guestTokenPattern,hashGuestToken,getGuestSession,guestPublicView,submitGuestOrder,invalidateGuestSessions} from '../docs/guest-orders.mjs';
+import {consumeRequestLimit} from './request-limits.mjs';
+import { getProfitAnalysis, isProfitMonth } from '../docs/profit-analysis.mjs';
 import { buildSettlementFacts } from '../docs/settlement-facts.mjs';
 import { apply, createDemo } from '../docs/engine.mjs';
 import { getNextAutoExtensionAt } from '../docs/auto-extension.mjs';
@@ -67,7 +70,8 @@ export async function listStores(db, actor) {
   return { stores: rows.map(storeResponse) };
 }
 
-export async function getStoreOverview(db, actor) {
+export async function getStoreOverview(db, actor, {month}={}) {
+  requireCondition(month==null||isProfitMonth(month),400,'invalid-month','集計月を確認してください。');
   const limit = 20;
   const rows = await readRows(db,`SELECT s.id,s.name FROM np_members m JOIN np_stores s ON s.id = m.store_id
     WHERE m.uid = ? AND m.role = 'admin' ORDER BY s.created_at,s.id LIMIT ?`,actor.uid,limit + 1);
@@ -83,10 +87,14 @@ export async function getStoreOverview(db, actor) {
     const {date,status} = current.state.day;
     const day = getReportDay(current.state,date);
     const dailySales = day?.current.sales ?? 0;
+    let comparison;
+    if(month&&current.revision>0){const p=getProfitAnalysis(current.state,month);comparison={month,days:p.days,gross:p.gross,netSales:p.netSales,profit:p.profit,breakEven:p.breakEven,missing:p.missing};}
     stores.push({id,name,date,status,dailySales,monthlySales:getMonthlyReportSales(current.state,date.slice(0,7),day?.current),
-      hasState:current.revision > 0});
+      hasState:current.revision > 0,...(comparison&&{comparison})});
   }
-  return {stores,...(rows.length > limit && {truncated:true})};
+  const comparison=month?{month,gross:stores.reduce((sum,row)=>sum+(row.comparison?.gross??0),0),
+    profit:rows.length<=limit&&stores.length>0&&stores.every(row=>row.comparison?.profit!=null)?stores.reduce((sum,row)=>sum+row.comparison.profit,0):null}:null;
+  return {stores,...(comparison&&{comparison}),...(rows.length > limit && {truncated:true})};
 }
 
 export async function createStore(db, actor, name, {maxOwned=defaultOwnerStoreLimit}={}) {
@@ -593,6 +601,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   let event;
   if (operation === 'migrate') {
     next = validateSnapshot(value);
+    if(next.guestOrders) {for(const session of next.guestOrders.sessions)if(!session.revokedAt){session.revokedAt=now;session.revokedReason='visit-changed';}invalidateGuestSessions(next,now);}
     event = { action: 'migrate', businessDate: next.day.date,
       target: { kind: 'store', id: storeId, label: '店舗データ' }, before: null,
       after: { tables: next.tables.length, tickets: next.tickets.length, closedDays: next.closedDays.length },
@@ -637,6 +646,14 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     operationId, operation === 'migrate' ? 'migrate' : value.type, fingerprint, revision, now, storeId, current.revision, actor.uid, current.role,
     current.profileId ?? null,bindingUid,bindingUid,bindingRole,declaredProfiles,declaredProfiles),
   ];
+  if (operation === 'command' && value.type === 'issueGuestOrderSession') {
+    const session=getGuestSession(next,value.sessionId);
+    statements.push(prepared(db,`INSERT INTO np_guest_order_tokens (store_id,session_id,token_hash,expires_at)
+      SELECT ?,?,?,? WHERE ${currentOperation}`,storeId,session.id,value.tokenHash,session.expiresAt,...conditionArgs));
+  }
+  // Revocations and ticket closure are enforced even by the capability lookup.
+  const revoked=(next.guestOrders?.sessions??[]).filter(session=>session.revokedAt && !current.state.guestOrders?.sessions?.find(old=>old.id===session.id)?.revokedAt);
+  if(revoked.length) statements.push(prepared(db,`DELETE FROM np_guest_order_tokens WHERE store_id=? AND session_id IN (SELECT value FROM json_each(?)) AND ${currentOperation}`,storeId,JSON.stringify(revoked.map(row=>row.id)),...conditionArgs));
   if (event) {
     const payload = JSON.stringify({ ...event, id: operationId, at: now, actor: operator });
     statements.push(prepared(db, `INSERT INTO np_audit_events (store_id, operation_id, revision, payload)
@@ -678,4 +695,62 @@ export function applyCommand(db, actor, storeId, { operationId, command, expecte
 
 export function migrateState(db, actor, storeId, { operationId, snapshot: value }) {
   return saveOperation(db, actor, storeId, { operationId, operation: 'migrate', value });
+}
+
+// A guest capability is independent of Firebase membership. Never expose stored state
+// through this entry point; only a projection of this one live visit is returned.
+export async function guestOrderAccess(db,storeId,sessionId,token,{input,now=Date.now()}={}){
+  const denied=()=>new ApiError(403,'guest-link-invalid','注文リンクが無効です。スタッフにお声がけください。');
+  if(!guestSessionIdPattern.test(sessionId??'')||!guestTokenPattern.test(token??''))throw denied();
+  const hash=await hashGuestToken(token);
+  const access=await resultRow(db,'SELECT session_id FROM np_guest_order_tokens WHERE store_id=? AND session_id=? AND token_hash=? AND expires_at>?',storeId,sessionId,hash,now);
+  if(!access)throw denied();
+  const actor={uid:'guest-session:'+sessionId};
+  await consumeRequestLimit(db,actor,input===undefined?'GET':'POST',{now,readLimit:60,writeLimit:15});
+  const read=async()=>{
+    const rows=await readRows(db,`WITH access AS (
+      SELECT s.id,s.revision FROM np_stores s JOIN np_guest_order_tokens t ON t.store_id=s.id
+      WHERE s.id=? AND t.session_id=? AND t.token_hash=? AND t.expires_at>?
+    ) SELECT a.revision,NULL AS section,c.position,c.payload FROM access a
+      LEFT JOIN np_state_chunks c ON c.store_id=a.id
+      UNION ALL SELECT a.revision,c.section,c.position,c.payload FROM access a
+      JOIN np_state_sections c ON c.store_id=a.id ORDER BY section,position`,storeId,sessionId,hash,now);
+    if(!rows.length||!rows[0].revision)throw denied();
+    const revision=rows[0].revision,stored=storedState(rows,revision);
+    if(!stored)throw denied();
+    let view;
+    try {view=guestPublicView(stored.state,sessionId,now);}catch {throw denied();}
+    return {...stored,revision,view};
+  };
+  for(let attempt=0;attempt<4;attempt++){
+    const current=await read();
+    if(input===undefined)return current.view;
+    let submission;
+    try{submission=submitGuestOrder(current.state,sessionId,input,now);}
+    catch(error){throw new ApiError(422,'guest-order-rejected',error.message);}
+    if(submission.replayed)return current.view;
+    const next=submission.state;
+    const request=next.guestOrders.requests.find(row=>row.id===submission.requestId);
+    const operationId='guest-'+sessionId+'-'+request.id;
+    const fingerprint=await getFingerprint('guest-order',input);
+    const revision=current.revision+1;
+    const conditionArgs=[storeId,operationId,actor.uid,revision,current.revision];
+    const storage=encodeStoreSections(next);
+    const event={id:operationId,at:now,actor:{id:actor.uid,label:'ゲスト注文',role:'guest'},action:'submitGuestOrder',businessDate:request.date,
+      target:{kind:'ticket',id:request.ticketId,label:'QR注文依頼'},before:null,after:request,reason:'ゲストから注文依頼'};
+    const results=await db.batch([
+      prepared(db,`INSERT INTO np_operations(store_id,operation_id,actor_uid,operation,fingerprint,revision,recorded_at)
+        SELECT s.id,?,?,?,?,?,? FROM np_stores s JOIN np_guest_order_tokens t ON t.store_id=s.id
+        WHERE s.id=? AND s.revision=? AND t.session_id=? AND t.token_hash=? AND t.expires_at>?
+        ON CONFLICT DO NOTHING`,operationId,actor.uid,'submitGuestOrder',fingerprint,revision,now,storeId,current.revision,sessionId,hash,now),
+      prepared(db,`INSERT INTO np_audit_events(store_id,operation_id,revision,payload) SELECT ?,?,?,? WHERE ${currentOperation}`,
+        storeId,operationId,revision,JSON.stringify(event),...conditionArgs),
+      ...writeSnapshot(db,storeId,next,storage,current.storage,revision,conditionArgs),
+    ]);
+    if(results[0]?.meta?.changes)return guestPublicView(next,sessionId,now);
+  }
+  throw new ApiError(409,'revision-conflict','更新が重なりました。同じ注文を再送してください。');
+}
+export async function pruneGuestOrderTokens(db,now=Date.now()){
+  await prepared(db,`DELETE FROM np_guest_order_tokens WHERE rowid IN (SELECT rowid FROM np_guest_order_tokens WHERE expires_at<=? ORDER BY expires_at LIMIT 500)`,now).all();
 }

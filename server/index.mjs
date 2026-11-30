@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import { applyCommand, changeMember, createStore, getStoreOverview, inviteMember, listAudit, listMembers, listStores, migrateState, readState, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
+import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, changeMember, createStore, getStoreOverview, inviteMember, listAudit, listMembers, listStores, migrateState, readState, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
 import { changeGroupMember, createStoreGroup, inviteGroupMember, listStoreGroups, renameStoreGroup, revokeGroupInvite, setGroupStore } from './store-groups.mjs';
 import { maxStoreSnapshotBytes } from './state-storage.mjs';
 import { listSecurityEvents } from './security-events.mjs';
@@ -176,6 +176,14 @@ async function route(request, env, url) {
     const db = env.DB.withSession?.('first-primary') ?? env.DB;
     return processLineWebhook(db,env,request);
   }
+  const guestMatch=/^\/api\/guest-orders\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+  if(guestMatch&&['GET','POST'].includes(method)){
+    const db=env.DB.withSession?.('first-primary')??env.DB;
+    const storeId=validPathId(guestMatch[1]),sessionId=validPathId(guestMatch[2]);
+    const token=/^Bearer ([a-f0-9]{64})$/.exec(request.headers.get('Authorization')??'')?.[1];
+    requireCondition(storeId&&sessionId&&token,403,'guest-link-invalid','注文リンクが無効です。スタッフにお声がけください。');
+    return guestOrderAccess(db,storeId,sessionId,token,method==='POST'?{input:await jsonBody(request,8192)}:{});
+  }
   const overview = method === 'GET' && url.pathname === '/api/stores/overview';
   const groupMatch = /^\/api\/groups(?:\/([^/]+)(?:\/(stores|members|invites|security-audit)(?:\/([^/]+))?)?)?$/.exec(url.pathname);
   const match = /^\/api\/stores(?:\/([^/]+)\/(state|commands|migrate|members|invites|audit|security-audit|guide|line-notifications|settlement-facts)(?:\/([^/]+))?)?$/.exec(url.pathname);
@@ -185,7 +193,7 @@ async function route(request, env, url) {
   await consumeRequestLimit(db,actor,method,requestLimitOptions(env));
   const securityVault={binding:env.NP_POS_BACKUP_VAULT,secret:env.NP_POS_SECURITY_AUDIT_KEY??env.NP_POS_AUDIT_KEY??env.NP_POS_BACKUP_KEY};
   if (groupMatch) return routeGroups(request, db, actor, groupMatch,securityVault);
-  if (overview) return getStoreOverview(db,actor);
+  if (overview) return getStoreOverview(db,actor,{month:url.searchParams.get('month')});
   const [, rawStore, section, rawId] = match;
   if (!section) {
     if (method === 'GET') return listStores(db, actor);
@@ -252,16 +260,17 @@ export default {
     const db = env.DB.withSession?.('first-primary') ?? env.DB;
     const backupEnv = env.NP_POS_BACKUP_VAULT && !env.NP_POS_BACKUPS
       ? {...env,NP_POS_BACKUPS:openBackupVault(env.NP_POS_BACKUP_VAULT)} : env;
-    const [line,backup,extensions,audit,securityAudit,limits] = await Promise.allSettled([
+    const [line,backup,extensions,audit,securityAudit,limits,guestTokens] = await Promise.allSettled([
       dispatchLineJobs(db,env),runDailyBackup(backupEnv),runScheduledAutoExtensions(db),
       mirrorAuditVault(db,env.NP_POS_BACKUP_VAULT,env.NP_POS_AUDIT_KEY ?? env.NP_POS_BACKUP_KEY),
       mirrorSecurityEvents(db,env.NP_POS_BACKUP_VAULT,env.NP_POS_SECURITY_AUDIT_KEY??env.NP_POS_AUDIT_KEY??env.NP_POS_BACKUP_KEY),
-      pruneRequestLimits(db),
+      pruneRequestLimits(db),pruneGuestOrderTokens(db),
     ]);
     if (backup.status === 'rejected') console.error(JSON.stringify({event:'daily_backup_failed',name:backup.reason?.name ?? 'Error'}));
     if (extensions.status === 'rejected') console.error(JSON.stringify({event:'scheduled_auto_extensions_failed',name:extensions.reason?.name ?? 'Error'}));
     if (audit.status === 'rejected') console.error(JSON.stringify({event:'audit_vault_seal_failed',name:audit.reason?.name ?? 'Error'}));
     if (securityAudit.status==='rejected') console.error(JSON.stringify({event:'security_event_seal_failed',name:securityAudit.reason?.name??'Error'}));
+    if(guestTokens.status==='rejected')console.error(JSON.stringify({event:'guest_order_token_cleanup_failed',name:guestTokens.reason?.name??'Error'}));
     if (limits.status==='rejected') console.error(JSON.stringify({event:'request_limits_cleanup_failed',name:limits.reason?.name??'Error'}));
     if (line.status === 'rejected') throw line.reason;
     if (backup.status === 'rejected') throw backup.reason;

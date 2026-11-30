@@ -1,6 +1,7 @@
 import { getCashMovements, getDailyRecoveryRows, totalCashMovements } from './cash-ledger.mjs';
 import { getRefundTotals, quote, summary } from './engine.mjs';
 import { getDailyPayByDate } from './payroll.mjs';
+import { actualPartialRefunds, originalPartialReceipts } from './partial-refund.mjs';
 
 const tenderMethods = ['cash', 'card', 'qr'];
 const recoveryMethods = ['cash', 'card', 'bank'];
@@ -70,11 +71,12 @@ function reportDay(state, date, closed, dayPayByDate) {
   } : state;
   const ticketDataComplete = !closed || hasCompleteTickets(closed, settledTickets, dayState);
   const dailyPayTotals = methodTotals(dailyPayMethods,dayPayByDate?.[date]);
-  const actualRefunds = (state.cancelledSettlements ?? []).filter((entry) => entry.mode === 'actualRefund' && entry.refundDate === date);
+  const actualRefunds = [...(state.cancelledSettlements ?? []).filter((entry) => entry.mode === 'actualRefund' && entry.refundDate === date),...actualPartialRefunds(state,date)];
+  const partialOriginalReceipts = originalPartialReceipts(state,date);
   const refundedReceipts = (state.cancelledSettlements ?? []).filter((entry) => entry.mode === 'actualRefund' && entry.date === date);
   const refunds = getRefundTotals(state,date);
   if (!closed) return {date, current:{...summary(dayState),dailyPayTotals,refunds}, tickets, settledTickets,
-    actualRefunds,refundedReceipts,state:dayState,closed,legacy:false,ticketDataComplete};
+    actualRefunds,refundedReceipts,partialOriginalReceipts,state:dayState,closed,legacy:false,ticketDataComplete};
 
   const fieldsFromTickets = ['sales', 'guests', 'tickets', 'payments', 'tenderPayments', 'depositsReceived',
     'depositsApplied', 'receivableSales'];
@@ -102,7 +104,7 @@ function reportDay(state, date, closed, dayPayByDate) {
     refunds,
     cashMovements,
   };
-  return {date,current,tickets,settledTickets,actualRefunds,refundedReceipts,state:dayState,closed,legacy:!ticketDataComplete,ticketDataComplete};
+  return {date,current,tickets,settledTickets,actualRefunds,refundedReceipts,partialOriginalReceipts,state:dayState,closed,legacy:!ticketDataComplete,ticketDataComplete};
 }
 
 export function getReportDay(state, date = state.day.date) {

@@ -1,3 +1,12 @@
+import {createGuestCredentials,guestStoreKey,guestSessionIsActive,getGuestSession} from './guest-orders.mjs';
+import {renderGuestOrderDialog,pendingGuestRequests} from './guest-order-ui.mjs';
+import {renderBundleOrder} from './menu-bundles-ui.mjs';
+import {isBundleUnavailable} from './menu-bundles.mjs';
+import { renderAlertThresholds,readAlertThresholds } from './operational-alerts-ui.mjs';
+import { renderSalesForecast } from './sales-forecast.mjs';
+import {renderOrderOptions,readOrderOptions,cartOptionName} from './menu-options-ui.mjs';
+import { buildProfitCsv, getProfitAnalysis, isProfitMonth } from './profit-analysis.mjs';
+import { renderProfitAnalysis, renderProfitInputs, readProfitInputs } from './profit-analysis-ui.mjs';
 import {buildSettlementFacts} from './settlement-facts.mjs';
 import {isMenuSoldOut} from './menu-availability.mjs';
 import {renderSoldOutMenu,renderSoldOutChange} from './menu-availability-ui.mjs';
@@ -17,7 +26,8 @@ import { bookingTimeLabel,renderFloorBookingClose,renderFloorBookingEditor,rende
 import { renderCommissionCampaigns,renderCommissionCampaignEditor,renderCommissionCampaignCancel } from './commission-campaign-ui.mjs';
 import { apply, businessDate, createDemo, discountReasonCodes, exportStoreConfiguration, getItemCommission, getLayoutAreas, getLayoutTables, getManagerDiscountLimit, getOverdueExtensionCount, getTableLabel, getTicketForTable, getTicketTableLabels, maxOverdueExtensionCount, parseStoreConfiguration, quote, summary, tableStatus, yen } from './engine.mjs';
 import { icon } from './icons.mjs';
-import { getCancellationRefundPayments, orderTaxOverrideRates, previewSettledContents } from './engine.mjs';
+import { getCancellationRefundPayments, orderTaxOverrideRates, previewSettledContents, previewPartialRefund } from './engine.mjs';
+import { partialRefundsFor } from './partial-refund.mjs';
 import { readSettledContents, renderSettledContents } from './settled-edit-ui.mjs';
 import { renderCashReportPrint, renderDailyReportPrint, renderReport } from './reports.mjs';
 import { buildCommissionCsv, getCommissionReport } from './commission-report.mjs';
@@ -113,6 +123,7 @@ const pages = {
   reports: { title: '日報', icon: 'chart', group:'分析・レポート', help: '営業日ごとの売上、入出金、レジ締めを確認できます。' },
   tickets: { title: '伝票履歴', icon: 'ticket', group:'分析・レポート', help: '決済方法や期間で会計済み伝票・取消履歴を確認できます。' },
   analytics: { title: '経営分析', icon: 'trend', group:'分析・レポート', help: '期間ごとの売上、来店、決済、歩合を確認できます。' },
+  profit:{title:'月次損益',icon:'trend',group:'分析・レポート',roles:['admin'],help:'経費・人件費・原価を含む月次損益と損益分岐点を確認できます。'},
   'operational-alerts':{title:'営業確認・異常候補',icon:'alert',group:'分析・レポート',roles:['admin'],help:'会計・値引き・現金差額の確認候補と対応履歴を確認できます。'},
   kitchen:{title:'厨房・提供管理',icon:'box',group:'営業',roles:['admin','manager','staff'],help:'注文の受付・準備・提供状況を管理します。'},
   'product-sales': { title: '商品別売上', icon: 'box', group:'分析・レポート', help: '商品ごとの販売数量と売上を確認できます。' },
@@ -135,8 +146,8 @@ const orderCategoryNames = () => ['よく使う',...getOrderCategories(state)];
 const dateTime = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const prettyDate = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', month: 'long', day: 'numeric', weekday: 'short' });
 const number = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 6 });
-const ownerActions = new Set(['settlement-facts-export','store-settings', 'stock-settings', 'edit-layout', 'layout-transfer', 'layout-export',
-  'discount-review', 'discount-reject', 'cancel-settlement', 'reopen-ticket', 'audit-log', 'audit-more', 'ops-settings', 'print-settings', 'billing-settings', 'billing-settings-tab', 'calculation-settings', 'customer-merge', 'customer-link', 'customer-import', 'settled-ticket-customer', 'settled-ticket-payment', 'set-schedule',
+const ownerActions = new Set(['alert-thresholds','profit-inputs','profit-csv','settlement-facts-export','store-settings', 'stock-settings', 'edit-layout', 'layout-transfer', 'layout-export',
+  'discount-review', 'discount-reject', 'cancel-settlement', 'partial-refund', 'partial-refund-line', 'reopen-ticket', 'audit-log', 'audit-more', 'ops-settings', 'print-settings', 'billing-settings', 'billing-settings-tab', 'calculation-settings', 'customer-merge', 'customer-link', 'customer-import', 'settled-ticket-customer', 'settled-ticket-payment', 'set-schedule',
   'accounting-settings', 'accounting-add-column', 'accounting-remove-column','correct-register-count','role-policy',
   'cash-accounts','cash-account-add','cash-account-remove-new','settled-ticket-companions','demo-backup','demo-backup-download']);
 const managerActions = new Set(['ticket-split','ticket-merge','open', 'close', 'stock-adjust', 'stocktake', 'stock-cancel-purchase', 'discount', 'cancel-line', 'cancel-deposit', 'customer-detail', 'customer-new', 'customer-edit', 'customer-visit',
@@ -166,6 +177,7 @@ let reportDate = '';
 let reportInterval = {mode:'day'};
 let cashReportInterval = {mode:'day'};
 let analyticsRange = {};
+let profitMonth = '';
 let payrollMonth = '';
 let payrollCastId = '';
 let staffPayrollMonth = '';
@@ -490,6 +502,7 @@ function permittedAction(action) {
   if ((action === 'floor-queue' || action.startsWith('floor-booking-') || action === 'floor-wait-new')
     && (cloudState.coldOffline || cloudState.store && cloudState.status === 'offline')) return false;
   if (action === 'floor-ticket-history' && !canOpenPage('tickets')) return false;
+  if(action.startsWith('guest-')&&(demoPractice||cloudState.coldOffline||cloudState.store&&cloudState.status==='offline'))return false;
   if (action === 'device-lock-now') return activeDeviceLock().snapshot.enabled;
   if (action === 'device-lock-settings') return activeDeviceLock().snapshot.available
     && !cloudState.coldOffline
@@ -702,9 +715,10 @@ function renderTable(table, warning = false) {
   const reservation = permittedAction('floor-queue') ? bookingForTable(state,table.id) : null;
   const due = reservation && reservation.date===state.day.date ? reservation : null;
   const statusLabel = !ticket && due ? '予約あり' : statuses[status];
+  const guestCount=ticket&&permittedAction('guest-orders')?pendingGuestRequests(state,ticket.id).length:0;
   return `<button type="button" class="seat seat-${status}${isSelected ? ' is-selected' : ''}" data-action="table" data-id="${escape(table.id)}" aria-pressed="${isSelected}" aria-label="${name} ${statusLabel}${ticket?.tableIds.length > 1 ? ' 複数卓' : ''} 定員${table.capacity}名 ${escape(table.area)}${autoLabel}"${!ticket && !canSeat ? ' disabled' : ''}>
     <div class="seat-top"><span><span class="seat-name" title="${name}">${name}</span><span class="seat-area" title="${escape(table.area)}">${escape(table.area)}${ticket?.tableIds.length > 1 ? ` <span class="seat-linked">· ${ticket.tableIds.length}卓共有</span>` : ''}</span></span>${pill(status,statusLabel)}</div>
-    <div class="seat-timer">${icon(ticket ? (status === 'paid' ? 'check' : 'clock') : canSeat ? 'plus' : 'table',14)}${ticket ? status === 'paid' ? '退店待ち' : `<time data-ends="${ticket.endsAt}">${timer(ticket.endsAt)}</time>` : canSeat ? '来店登録' : '空席'}${autoMode ? renderAutoExtensionBadge(autoMode,{icon}) : ''}</div>
+    <div class="seat-timer">${icon(ticket ? (status === 'paid' ? 'check' : 'clock') : canSeat ? 'plus' : 'table',14)}${ticket ? status === 'paid' ? '退店待ち' : `<time data-ends="${ticket.endsAt}">${timer(ticket.endsAt)}</time>` : canSeat ? '来店登録' : '空席'}${autoMode ? renderAutoExtensionBadge(autoMode,{icon}) : ''}${guestCount?`<span class="guest-pending-badge">QR注文 ${guestCount}件</span>`:''}</div>
     <div class="seat-bottom"><span class="seat-guests">${icon('users',13)}${ticket ? `${ticket.guests}名` : `定員${table.capacity}名`}</span>
     ${due ? `<span class="seat-linked" title="次の予約時刻">予約 ${bookingTimeLabel(due.startAt)}</span>` : ''}
     ${ticket ? `<span class="seat-price money">${yen(quote(state,ticket.id).total)}</span>` : `<span class="available-price">${icon('arrow-right',14)}</span>`}</div>
@@ -808,9 +822,10 @@ function printButton(ticket, date, kind, label, options = {}) {
 
 function settledCorrectionActions(ticket) {
   const customer = button('顧客を訂正','settled-ticket-customer',{id:ticket.id,glyph:'users',tone:'quiet'});
-  const payment = paymentCorrectionModel(ticket).total > 0
+  const alreadyRefunded=partialRefundsFor(state,ticket.id).length>0;
+  const payment = !alreadyRefunded && paymentCorrectionModel(ticket).total > 0
     ? button('支払方法を訂正','settled-ticket-payment',{id:ticket.id,glyph:'wallet',tone:'quiet'}) : '';
-  const contents = currentRole() === 'admin' && !ticketHasReceivable(state,ticket)
+  const contents = !alreadyRefunded && currentRole() === 'admin' && !ticketHasReceivable(state,ticket)
     ? button('注文・値引きを訂正','settled-ticket-contents',{id:ticket.id,glyph:'ticket',tone:'quiet'}) : '';
   const companions = currentRole() === 'admin' && ticket.customerId && (ticket.guests > 1 || ticket.companionCustomerIds?.length)
     ? button('同席者を訂正','settled-ticket-companions',{id:ticket.id,glyph:'users',tone:'quiet'}) : '';
@@ -827,7 +842,11 @@ function receiptActions(ticket, date) {
   if (state.receivables?.some((entry) => entry.ticketId === ticket.id && entry.cancelledAt == null && entry.collections.length)) {
     return prints;
   }
-  return prints + `<div class="ops-actions">${button('会計を取り消す','cancel-settlement',{id:ticket.id,glyph:'x',tone:'danger'})}</div>`;
+  const refunds=partialRefundsFor(state,ticket.id);
+  const history=refunds.map(row=>`<p class="field-help">${escape(row.refundDate)} 部分返金 ${escape(tenderMethods[row.method])} ${yen(row.refundPayments[row.method])} ・ ${escape(row.reason)}</p>`).join('');
+  const partial=state.day.status==='open' ? button('部分返金','partial-refund',{id:ticket.id,glyph:'wallet',tone:'quiet'}) : '';
+  return prints + `<div class="ops-actions">${partial}${refunds.length ? '' : button('会計を取り消す','cancel-settlement',{id:ticket.id,glyph:'x',tone:'danger'})}</div>${history}
+    ${refunds.length ? '<p class="field-help">部分返金済み：全額取消や帳簿上の金額・支払方法の訂正はできません。</p>' : ''}`;
 }
 
 function tableAutoExtensionModel(tableId) {
@@ -910,7 +929,7 @@ function renderDetail(notices, now) {
     <div class="detail-aux"><h3>注文明細 <small>${lines.length}</small></h3>${settled ? '' : button('卓移動・連結','move',{glyph:'move',id:ticket.id})}</div>
     <ul class="ticket-lines">${lines.length ? lines.map((line) => `<li class="ticket-line"><span class="line-desc">${escape(line.name)} <em>×${line.quantity}</em>${line.castIds.length ? `<small>${lineStaffNames(line)}</small>` : ''}${line.autoExtension ? '<small>自動延長</small>' : ''}${orderLineAdjustments(line)}</span><span class="money">${yen(line.total - getOrderLineDiscountAmount(line))}</span>${renderTicketLineControls(ticket,line)}</li>`).join('') : '<li class="lines-empty">注文明細はありません。</li>'}</ul>
     ${totalRows(q,{settlement:settled})}${pending}
-    <div class="mini-tools">${!settled ? `${button('前受金','deposit',{glyph:'wallet',tone:'quiet',id:ticket.id})}${button('値引き','discount',{glyph:'minus',tone:'quiet',id:ticket.id})}${button('個人売上を調整','personal-sales-adjustment',{glyph:'users',tone:'quiet',id:ticket.id})}${quickItem ? button(escape(quickItem.name),'order',{glyph:'plus',tone:'quiet',id:ticket.id,data:'data-product="highball"'}) : ''}${button('卓履歴','seat-history',{glyph:'history',tone:'quiet',id:ticket.id})}${printButton(ticket,state.day.date,'check','確認伝票を印刷',{tone:'quiet'})}` : ''}${ticketAuditButton(ticket,state.day.date)}</div>
+    <div class="mini-tools">${!settled ? `${button('前受金','deposit',{glyph:'wallet',tone:'quiet',id:ticket.id})}${button('値引き','discount',{glyph:'minus',tone:'quiet',id:ticket.id})}${button('個人売上を調整','personal-sales-adjustment',{glyph:'users',tone:'quiet',id:ticket.id})}${quickItem ? button(escape(quickItem.name),'order',{glyph:'plus',tone:'quiet',id:ticket.id,data:'data-product="highball"'}) : ''}${button('QR注文'+(pendingGuestRequests(state,ticket.id).length?` (${pendingGuestRequests(state,ticket.id).length}件待ち)`:''),'guest-orders',{glyph:'plus',tone:pendingGuestRequests(state,ticket.id).length?'primary':'quiet',id:ticket.id})}${button('卓履歴','seat-history',{glyph:'history',tone:'quiet',id:ticket.id})}${printButton(ticket,state.day.date,'check','確認伝票を印刷',{tone:'quiet'})}` : ''}${ticketAuditButton(ticket,state.day.date)}</div>
     <div class="detail-actions">${!settled ? `${button('注文','order',{glyph:'plus',tone:'secondary',id:ticket.id})}${button('延長','extend',{glyph:'clock',id:ticket.id,disabled:!extensionPlans().length})}${button('会計へ進む','settle',{glyph:'arrow-right',tone:'primary',id:ticket.id,cls:'btn-block',disabled:Boolean(requested)})}` : `${button('会計内訳','receipt',{glyph:'ticket',id:ticket.id,cls:'btn-block'})}${button('退店・卓を解放','depart',{glyph:'checkout',tone:'primary',id:ticket.id,cls:'btn-block'})}`}</div>
     ${!settled && (permittedAction('ticket-split') || permittedAction('ticket-merge')) ? `<div class="ops-actions">${button('伝票分割','ticket-split',{id:ticket.id,tone:'quiet'})}${button('伝票統合','ticket-merge',{id:ticket.id,tone:'quiet'})}</div>` : ''}
     ${!settled && permittedAction('void') ? `<div class="ops-actions">${button('未会計伝票を取消','void',{glyph:'x',tone:'quiet',id:ticket.id})}</div>` : ''}</div></aside>`;
@@ -993,6 +1012,7 @@ function render({ preserveFocus = false } = {}) {
     }
     else if (page === 'customers') view = customerUI.renderCustomers(customerWorkspaceState(),
       {...customerUIApi(),query:customersQuery,filter:customerFilters});
+    else if(page==='profit')view=renderProfitAnalysis(state,profitMonth||state.day.date.slice(0,7),{escape,yen,button});
     else if(page==='operational-alerts')view=renderOperationalAlerts(state,{escape,button});
     else if (page === 'kitchen') view=renderKitchenBoard(state,{escape,button,canEdit:permittedAction('kitchen-stage'),now});
     else if (page === 'tickets') view = renderTicketHistory(state,{escape,icon,yen,role:currentRole(),workspaceId:cloudState.store?.id});
@@ -1019,6 +1039,7 @@ function render({ preserveFocus = false } = {}) {
       canEditCash:(item) => permittedAction('edit-cash-movement') && Boolean(editableCashMovement(state,item.id))
         && (currentRole() === 'admin' || (state.day.date === item.date && state.day.status === 'open')),
       reportDate,commissionCast,commissionPeriod,canViewCommissionCost:currentRoleAllows('inventory'),reportInterval:currentReportInterval(),cashReportInterval,reportExportError,stockSearch,stockBarcodeExact,stockLowOnly,stockHistoryId});
+    if(page==='analytics'&&currentRole()==='admin')view+=renderSalesForecast(state,{escape,yen});
     if (currentRole() === 'admin' && (page === 'analytics' || page === 'reports')) {
       const filters = page === 'analytics' ? analyticsRange : getReportPeriod(state,currentReportInterval());
       if (page === 'analytics' || filters.valid) view += renderLaborHighlights(state,filters,{escape,icon,yen,report:laborReport});
@@ -1169,6 +1190,9 @@ function cloudUpdated(next) {
   }
   if (contextChanged || before.state !== next.state) syncFloorSelection();
   if ((contextChanged || accountChanged) && dialog.open && modal?.type === 'cloud') paintDialog();
+  if(dialog.open&&modal?.type==='guest-orders'&&!committing&&before.state!==next.state){
+    modal.revision=next.revision;paintDialog();
+  }
   if (dialog.open && modal?.type === 'cloud-sync-review' && (before.pending !== next.pending || before.conflict !== next.conflict)) paintDialog();
   if (accountChanged && dialog.open && modal?.type === 'cloud-groups' && !modal.demo) dialog.close();
   if (contextChanged || before.state !== next.state || before.status !== next.status
@@ -1321,12 +1345,14 @@ async function cloudAction(action, target) {
     await storeGroupAction(action,target);
     return;
   }
-  if (action === 'cloud-overview') {
+  if (action === 'cloud-overview'||action==='cloud-overview-compare') {
     if (!cloudState.userVerified || !cloudState.stores.some(({role})=>role==='admin')) return;
-    openDialog('cloud-overview',{loading:true});
+    const month=action==='cloud-overview-compare'?dialog.querySelector('[name=overviewMonth]')?.value:undefined;
+    if(action==='cloud-overview-compare'&&!isProfitMonth(month)){showError('比較する営業月を指定してください。');return;}
+    openDialog('cloud-overview',{loading:true,month});
     const active = modal;
     const uid = cloudState.user?.uid;
-    try { active.overview = await cloud.storeOverview(); }
+    try { active.overview = await cloud.storeOverview(month); }
     catch (error) { active.error = error.message; }
     if (modal === active && cloudState.user?.uid === uid && dialog.open) {
       active.loading = false;
@@ -2014,6 +2040,11 @@ function paintDialog(layoutFileInput) {
   const q = ticket ? quote(state,id) : null;
   const customerName = currentRoleAllows('customers') ? ticket?.customer : '';
   const headline = ticket ? `<div class="modal-context">${icon('table',16)}<strong>${escape(titles(ticket))}</strong><span>${ticket.guests}名${customerName ? ` · ${escape(customerName)}` : ''}</span></div>` : '';
+  if(modal.type==='guest-orders'){
+    if(ticket?.status!=='open'){present('QR注文','<p class="notice">この伝票は利用中ではありません。</p>',null);return;}
+    present('QR注文',headline+renderGuestOrderDialog(state,ticket.id,modal.guestLink,modal.guestLinkSession,{escape,button,yen,cloud:Boolean(cloudState.store)}),null,{style:'ops-modal'});
+    return;
+  }
   if(modal.type==='menu-sold-out'){present('本日の売切設定',renderSoldOutMenu(state,{escape,button,yen}),null,{style:'ops-modal'});return;}
   if(modal.type==='menu-sold-out-change'){const view=renderSoldOutChange(state,modal.menuId,{escape});present('売切・販売再開',view.body,view.primary,{style:'ops-modal'});return;}
   if(modal.type.startsWith('procurement')) {
@@ -2022,6 +2053,11 @@ function paintDialog(layoutFileInput) {
     return;
   }
   switch (modal.type) {
+    case 'alert-thresholds':
+      present('営業確認の基準設定',renderAlertThresholds(state,{escape}),'保存する');break;
+    case 'profit-inputs':
+      present('月次費用の設定',renderProfitInputs(state,modal.month,{escape,yen}),'保存する');
+      break;
     case 'settlement-facts-export': {
       const start=modal.start??`${state.day.date.slice(0,7)}-01`,end=modal.end??state.day.date;
       present('NIGHT pallet 実績連携ファイル',`<p class="form-copy">会計確定済み売上とキャストごとの歩合の根拠を、伝票・明細ID、営業日、保存版とともにJSONで出力します。給与の支給額は計算しません。連携先への自動送信は行いません。</p>
@@ -2737,6 +2773,34 @@ function paintDialog(layoutFileInput) {
       present(`会計内訳 No. ${archived.number}`, header + receiptBody(archived, totals) + receiptActions(archived,modal.date) + ticketAuditButton(archived,modal.date), null);
       return;
     }
+    case 'partial-refund': {
+      const entry=findSettledCustomerTicket(state,id);
+      if(!entry || currentRole()!=='admin'){present('部分返金','<p class="form-copy">会計済みの伝票を選んでください。</p>',null);return;}
+      const ticket=entry.ticket;
+      const lines=ticket.lines.filter(row=>row.cancelledAt===null&&!['セット','延長'].includes(row.category)&&row.menuId!=='nominationExtra'&&!row.extensionGroupId);
+      const options=lines.map(line=>{
+        try {
+          const {amount}=previewPartialRefund(state,ticket,line.id);
+          return `<div class="result-bar"><span>${escape(line.name)} × ${line.quantity} ・ ${yen(amount)}</span>${button('選択','partial-refund-line',{id:line.id,data:`data-ticket="${escape(ticket.id)}"`})}</div>`;
+        } catch(error){return `<p class="field-help">${escape(line.name)}：${escape(error.message)}</p>`;}
+      }).join('');
+      present('部分返金する明細',settledTicketContext(entry)+`<p class="form-copy">通常注文の明細単位で実返金を記録します。元の会計日で売上と歩合を訂正し、返金日は本日です。初回セット、延長、前受金・決済加算のある伝票は対象外です。</p>${options||'<p class="field-help">返金できる通常注文がありません。</p>'}`,null,{style:'ops-modal'});return;
+    }
+    case 'partial-refund-line': {
+      const entry=findSettledCustomerTicket(state,id);
+      if(!entry||currentRole()!=='admin'){present('部分返金','<p class="form-copy">会計済みの伝票を選んでください。</p>',null);return;}
+      try {
+        const {line,amount,totals,options}=previewPartialRefund(state,entry.ticket,modal.lineId);
+        modal.partialRefundExpected??={expectedAmount:amount,expectedTotal:totals.total,expectedRevision:entry.ticket.settlementRevision??0,
+          expectedPaymentsCorrectedAt:entry.ticket.paymentsCorrectedAt??0};
+        present('部分返金を確定',settledTicketContext(entry)+`<div class="result-bar"><span>${escape(line.name)} × ${line.quantity} 返金額</span><strong>${yen(amount)}</strong></div>
+          <div class="result-bar"><span>訂正後の会計額</span><strong>${yen(totals.total)}</strong></div>
+          ${label('返金した決済方法',`<select name="partialRefundMethod" required><option value="">選択してください</option>${options.map(method=>`<option value="${method}">${escape(tenderMethods[method])}</option>`).join('')}</select>`)}
+          <p class="form-copy">実際に返金を済ませた場合だけ記録してください。カード・QRの返金処理はこの操作では実行しません。準備開始前の商品のみ在庫を戻します。本日（${escape(state.day.date)}）に記録し、過去のレジ残高は変えません。</p>
+          ${operationReason({title:'部分返金の理由'})}`,'部分返金を記録',{style:'ops-modal'});
+      } catch(error){present('部分返金',`<p class="form-copy">${escape(error.message)}</p>`,null);}
+      return;
+    }
     case 'cancel-settlement': {
       const entry = findSettledCustomerTicket(state,id);
       if (!entry) { present('会計を取り消す','<p class="form-copy">最新の会計伝票を開き直してください。</p>',null); return; }
@@ -2822,7 +2886,7 @@ function paintDialog(layoutFileInput) {
       present('注文を訂正',`${headline}<p class="form-copy">${escape(line.name)}${(line.stockUses.length || menu?.recipe?.length) && line.providedAt
         ? '。提供済みの在庫は、請求数量を減らしても戻りません。' : ''}</p><div class="form-grid">
         ${label('数量',`<input type="number" name="quantity" min="1" max="100" required inputmode="numeric" value="${line.quantity}">`)}
-        ${label('単価（円）',`<input type="number" name="linePrice" min="0" max="100000000" required inputmode="numeric" value="${line.price}">`)}
+        ${label('単価（円）',`<input type="number" name="linePrice" min="0" max="100000000" required inputmode="numeric" value="${line.price}"${line.optionSnapshot||line.bundleSnapshot?' readonly':''}>`)}
         </div>${options}${serviceControl}${priceControls}${serviceControl || priceControls ? '<div id="order-service-preview" role="status"></div>' : ''}
         ${operationReason({title:'注文の訂正理由'})}`,'注文の訂正を保存',{style:'ops-modal'});
       updateOrderServicePreview();
@@ -3289,7 +3353,7 @@ function renderProducts() {
     return query ? `${item.name} ${item.category}`.toLowerCase().includes(query) : modal.category === 'よく使う' ? item.popular : item.category === modal.category;
   });
   if (!options.length) return '<p class="form-copy">該当するメニューはありません。</p>';
-  return `<div class="product-grid">${options.map(item=>{const sold=isMenuSoldOut(state,item.id);return `<button type="button" class="product" data-action="product" data-id="${escape(item.id)}" aria-pressed="${item.id===modal.product}" ${sold?'disabled':''}>${productImageMarkup(item,escape)}<span>${escape(item.name)}</span><strong>${yen(item.price)}</strong>${sold?'<span class="menu-soldout-label">本日売切</span>':''}</button>`;}).join('')}</div>`;
+  return `<div class="product-grid">${options.map(item=>{const sold=isMenuSoldOut(state,item.id)||isBundleUnavailable(state,item);return `<button type="button" class="product" data-action="product" data-id="${escape(item.id)}" aria-pressed="${item.id===modal.product}" ${sold?'disabled':''}>${productImageMarkup(item,escape)}<span>${escape(item.name)}</span><strong>${item.optionGroups?.length?'基本 ':''}${yen(item.price)}</strong>${item.optionGroups?.length?'<small>オプション</small>':item.bundleComponents?.length?'<small>固定セット</small>':''}${sold?'<span class="menu-soldout-label">本日売切</span>':''}</button>`;}).join('')}</div>`;
 }
 
 function commissionLabel({ fixed, rate, points }) {
@@ -3392,7 +3456,7 @@ function renderDutyPicker(people, content) {
 function renderProductDetails() {
   const item = state.menu.find((product)=>product.id === modal.product && product.enabled !== false);
   if (!item) return '<p class="form-copy order-tip">追加するメニューを選択してください。</p>';
-  if(isMenuSoldOut(state,item.id))return '<p class="form-copy order-tip">この商品は本日売切です。</p>';
+  if(isMenuSoldOut(state,item.id)||isBundleUnavailable(state,item))return '<p class="form-copy order-tip">この商品または構成商品は販売停止・売切です。</p>';
   const draft = modal.editingOrderIndex !== undefined ? modal.orderItems[modal.editingOrderIndex] : null;
   const people = getAssignableCast(state);
   const stockInfo = item.recipe?.map((need)=> {
@@ -3403,8 +3467,10 @@ function renderProductDetails() {
   const serviceControl = item.serviceEligible !== false && canExcludeOrderService(state,currentRole())
     ? `${orderServiceChoice(excluded)}<div id="order-service-reason"${excluded ? '' : ' hidden'}>
       ${label('サービス料の除外理由',`<textarea name="orderServiceReason" maxlength="120"${excluded ? ' required' : ''}>${escape(draft?.serviceExclusionReason ?? '')}</textarea>`)}</div>` : '';
-  return `<section class="order-selection"><div class="order-selected"><div><h3>${escape(item.name)}</h3><p>${yen(item.price)} / 点</p></div><label class="field order-qty"><span>数量</span><input name="quantity" type="number" min="1" max="100" step="1" inputmode="numeric" value="${draft?.quantity ?? 1}" required></label></div>
-    ${stockInfo ? `<p class="field-help">${icon('box',14)} 在庫引き落とし / 点　${stockInfo}</p>` : ''}
+  return `<section class="order-selection"><div class="order-selected"><div><h3>${escape(item.name)}</h3><p data-order-option-price>${yen(item.price)}${item.optionGroups?.length?'（選択前）':''} / 点</p></div><label class="field order-qty"><span>数量</span><input name="quantity" type="number" min="1" max="100" step="1" inputmode="numeric" value="${draft?.quantity ?? 1}" required></label></div>
+    ${renderOrderOptions(item,draft,escape,yen)}${renderBundleOrder(item,state,escape)}
+    ${stockInfo && !item.optionGroups?.length&&!item.bundleComponents?.length ? `<p class="field-help">${icon('box',14)} 在庫引き落とし / 点　${stockInfo}</p>` : ''}
+    ${item.optionGroups?.length||item.bundleComponents?.length?'<p class="field-help" data-order-option-stock></p>':''}
     ${renderDutyPicker(people,renderOrderCastChoices(item,draft?.castIds ?? [],people))}${serviceControl}${orderPriceControls(item.taxRate ?? defaultItemTaxRateBps,draft ?? {})}
     <div class="ops-actions">${button(draft ? '明細の変更を反映' : '注文リストに追加','order-line-stage',{tone:'secondary',glyph:'plus'})}
       ${draft ? button('変更をやめる','order-line-reset',{tone:'quiet'}) : ''}</div></section>`;
@@ -3443,8 +3509,8 @@ function renderOrderCart() {
     <ul>${modal.orderItems.map((draft,index) => {
       const {menuId,quantity,castIds} = draft;
       const item = state.menu.find(({id})=>id === menuId);
-      const name = item?.name ?? '現在選べない商品';
-      const line = {...draft,total:(item?.price ?? 0) * quantity};
+      const name = cartOptionName(item,draft,state);
+      const line = {...draft,total:(draft.expectedUnitPrice ?? item?.price ?? 0) * quantity};
       return `<li><span><strong>${escape(name)} ×${quantity}</strong>${castIds.length ? `<small>${castIds.map(staffName).map(escape).join('・')}</small>` : ''}${orderLineAdjustments(line)}</span>
         <span class="money">${item ? yen(line.total - getOrderLineDiscountAmount(line)) : '—'}</span><div class="ops-actions">
         ${button('編集','order-line-edit',{id:index,tone:'quiet',data:`aria-label="${escape(name)}の明細を編集"`})}
@@ -3455,7 +3521,7 @@ function renderOrderCart() {
 function currentOrderLine(form, preview = false) {
   const item = state.menu.find(({id,enabled})=>id === modal.product && enabled !== false);
   if (!item) throw new Error('追加するメニューを選択してください。');
-  if(isMenuSoldOut(state,item.id))throw new Error('この商品は本日売切です。');
+  if(isMenuSoldOut(state,item.id)||isBundleUnavailable(state,item))throw new Error('この商品または構成商品は販売停止・売切です。');
   const data = new FormData(form);
   const quantity = Number(data.get('quantity'));
   const castIds = data.getAll('castIds');
@@ -3469,9 +3535,11 @@ function currentOrderLine(form, preview = false) {
   const taxRate = data.get('orderTaxRate');
   const taxOverrideReason = preview ? 'プレビュー' : String(data.get('orderTaxReason') ?? '').trim();
   if (taxRate && (!taxOverrideReason || taxOverrideReason.length > 120)) throw new Error('税率を変更する理由を120文字以内で入力してください。');
+  const {effective,optionSelections,expectedUnitPrice,expectedBundleSignature}=readOrderOptions(form,item,state);
   const lineDiscount = readOrderLineDiscount(data,preview);
-  if (lineDiscount?.kind === 'amount' && lineDiscount.value > item.price * quantity) throw new Error('値引き額はこの明細の小計以下にしてください。');
-  return {menuId:item.id,quantity,castIds,
+  if (lineDiscount?.kind === 'amount' && lineDiscount.value > effective.price * quantity) throw new Error('値引き額はこの明細の小計以下にしてください。');
+  return {menuId:item.id,quantity,castIds,expectedUnitPrice,
+    ...(optionSelections.length&&{optionSelections}),...(expectedBundleSignature!==undefined&&{expectedBundleSignature}),
     ...(serviceExcluded && {serviceExcluded,serviceExclusionReason:preview ? 'プレビュー' : reason}),
     ...(taxRate && {taxRateOverride:Number(taxRate),taxOverrideReason}), ...(lineDiscount && {lineDiscount})};
 }
@@ -3505,7 +3573,17 @@ function updateOrderServicePreview() {
   const output = dialog.querySelector('#order-service-preview');
   if (!output) return;
   const form = output.closest('form');
-  if (modal.type === 'order' && !form.elements.orderServiceExcluded && !form.elements.orderTaxRate && !form.elements.orderDiscountMode
+  const selectedItem=modal.type==='order'&&state.menu.find(({id})=>id===modal.product);
+  if (selectedItem?.optionGroups?.length||selectedItem?.bundleComponents?.length) {
+    const price=form.querySelector('[data-order-option-price]');
+    const stock=form.querySelector('[data-order-option-stock]');
+    try {
+      const {effective}=readOrderOptions(form,selectedItem,state);
+      if(price)price.textContent=`${yen(effective.price)} / 点`;
+      if(stock){const description=(effective.recipe??[]).map(need=>{const item=state.stock.find(row=>row.id===need.stockId);return item?`${item.name} ${number.format(need.quantity)}${item.unit}`:'';}).filter(Boolean).join('・');stock.textContent=description?`在庫引き落とし / 点　${description}`:'';}
+    } catch {if(price)price.textContent='オプションを選択してください';if(stock)stock.textContent='';}
+  }
+  if (modal.type === 'order' && !selectedItem?.optionGroups?.length && !selectedItem?.bundleComponents?.length && !modal.orderItems.some(row=>row.optionSelections?.length||row.expectedBundleSignature) && !form.elements.orderServiceExcluded && !form.elements.orderTaxRate && !form.elements.orderDiscountMode
     && !modal.orderItems.some(({serviceExcluded,taxRateOverride,lineDiscount}) => serviceExcluded === true || taxRateOverride !== undefined || lineDiscount)) {
     output.textContent = '';
     return;
@@ -3897,9 +3975,49 @@ function updatePractice(action) {
   } else if (nextStep === 5) openDialog('close');
 }
 
+async function issueGuestLink(ticketId){
+  const active=modal,storeId=cloudState.store?.id,uid=cloudState.user?.uid;
+  try{
+    if(!storeId&&(!saveAvailable||!navigator.locks?.request))throw new Error('安全に注文を保存できるブラウザーでデモをお試しください。');
+    const credentials=await createGuestCredentials();
+    if(modal!==active||committing||isDeviceLocked()||cloudState.store?.id!==storeId)return;
+    const result=await commit({type:'issueGuestOrderSession',ticketId,sessionId:credentials.sessionId,tokenHash:credentials.tokenHash},'QR注文リンクを発行しました。');
+    if(!result||isDeviceLocked()||cloudState.store?.id!==storeId||cloudState.user?.uid!==uid)return;
+    const session=getGuestSession(result,credentials.sessionId);
+    if(!guestSessionIsActive(result,session))throw new Error('注文リンクを発行できませんでした。');
+    if(!storeId){
+      const tokens=JSON.parse(localStorage.getItem(guestStoreKey)??'{}');
+      for(const [id,row] of Object.entries(tokens))if(row.expiresAt<=Date.now()||!guestSessionIsActive(result,getGuestSession(result,id)))delete tokens[id];
+      tokens[session.id]={hash:credentials.tokenHash,expiresAt:session.expiresAt};
+      localStorage.setItem(guestStoreKey,JSON.stringify(tokens));
+    }
+    const link=new URL('guest-order.html',location.href);
+    link.hash=new URLSearchParams({session:credentials.sessionId,token:credentials.token,...(storeId?{store:storeId}:{demo:'1'})}).toString();
+    openDialog('guest-orders',{ticketId,guestLink:link.href,guestLinkSession:session.id});
+  }catch(error){if(dialog.open)showError(error.message);else toast(error.message,{error:true});}
+}
+async function reviewGuestAction(command,message){
+  const previous=modal,storeId=cloudState.store?.id;
+  const result=await commit(command,message);
+  if(result&&!isDeviceLocked()&&cloudState.store?.id===storeId)openDialog('guest-orders',{ticketId:command.ticketId,guestLink:previous.guestLink,guestLinkSession:previous.guestLinkSession});
+}
 function clickAction(target) {
   const {action,id} = target.dataset;
   if (!permittedAction(action)) return;
+  if(action==='guest-orders'){openDialog(action,{ticketId:id});return;}
+  if(action.startsWith('guest-')&&modal?.type==='guest-orders'){
+    if(action==='guest-issue'){void issueGuestLink(id);return;}
+    if(action==='guest-copy'){if(modal.guestLink)void navigator.clipboard.writeText(modal.guestLink).then(()=>toast('注文リンクをコピーしました。')).catch(()=>showError('リンクのコピーができません。表示されたリンクを選択してください。'));return;}
+    if(action==='guest-refresh'){
+      if(!cloudState.store){state=loadState();pendingStorage=false;syncFloorSelection();render();}
+      modal.revision=cloudState.revision;paintDialog();return;
+    }
+    if(action==='guest-revoke'){void reviewGuestAction({type:'revokeGuestOrderSession',ticketId:modal.ticketId,sessionId:id},'注文リンクを無効にしました。');return;}
+    if(action==='guest-approve'||action==='guest-reject'){
+      void reviewGuestAction({type:'reviewGuestOrderRequest',ticketId:modal.ticketId,requestId:id,decision:action==='guest-approve'?'approve':'reject'},action==='guest-approve'?'注文を承認しました。':'注文依頼をお断りしました。');return;
+    }
+  }
+
   if(action==='commission-campaigns'||action==='commission-campaign-add'){openDialog(action);return;}
   if(action==='commission-campaign-cancel'&&(state.commissionCampaigns??[]).some(row=>row.id===id&&row.cancelledAt===undefined)) {
     openDialog(action,{ruleId:id});return;
@@ -3981,6 +4099,9 @@ function clickAction(target) {
   }
   if (action.startsWith('practice-')) { updatePractice(action); return; }
   if (action.startsWith('cloud-')) { void cloudAction(action, target); return; }
+  if(action==='alert-thresholds'){openDialog(action);return;}
+  if(action==='profit-inputs'){openDialog(action,{month:profitMonth||state.day.date.slice(0,7)});return;}
+  if(action==='profit-csv'){const month=profitMonth||state.day.date.slice(0,7);downloadFile(`np-pos-profit-${month}.csv`,buildProfitCsv(getProfitAnalysis(state,month)),'text/csv;charset=utf-8');return;}
   if (action === 'security-audit' || action === 'security-audit-group') {
     const groupId=action==='security-audit-group'?id:undefined;
     if (!cloudState.userVerified || (!groupId && (!cloudState.store || currentRole()!=='admin'))) return;
@@ -4123,6 +4244,15 @@ function clickAction(target) {
   }
   if (action === 'settled-ticket-customer') {
     openSettledCustomerEditor(id,{returnToReceipt:['receipt','history-receipt'].includes(modal?.type)});
+    return;
+  }
+  if(action==='partial-refund') {
+    if(currentRole()==='admin'&&findSettledCustomerTicket(state,id)) openDialog(action,{ticketId:id});
+    return;
+  }
+  if(action==='partial-refund-line') {
+    if(currentRole()==='admin'&&findSettledCustomerTicket(state,target.dataset.ticket))
+      openDialog(action,{ticketId:target.dataset.ticket,lineId:id,returnToReceipt:true});
     return;
   }
   if (action === 'settled-ticket-payment') {
@@ -4867,6 +4997,11 @@ function submitDialog(form) {
     case 'commission-campaign-cancel':
       if(permittedAction(modal.type))void commitCommissionCampaign({type:'cancelCommissionCampaign',ruleId:modal.ruleId,reason:value('campaignReason')},'期間別歩合を取り消しました。');
       break;
+    case 'alert-thresholds':
+      if(permittedAction(modal.type))void commit(readAlertThresholds(data),'営業確認基準を保存しました。');break;
+    case 'profit-inputs':
+      if(permittedAction(modal.type))void commit(readProfitInputs(modal.month,data),'月次費用を保存しました。');
+      break;
     case 'settlement-facts-export':
       void exportSettlementFacts({start:String(value('factsStart')),end:String(value('factsEnd'))});
       break;
@@ -5378,6 +5513,12 @@ function submitDialog(form) {
     case 'depart':
       commit({type:'depart',ticketId:id},'退店を記録し、使用卓を解放しました。',()=>{selected=null;mobileDetails=false;});
       break;
+    case 'partial-refund-line': {
+      const method=value('partialRefundMethod');
+      if(!['cash','card','qr'].includes(method)) throw new Error('返金した決済方法を選択してください。');
+      void commitReceiptCorrection({type:'refundSettledLine',ticketId:id,lineId:modal.lineId,method,reason:value('reason'),...modal.partialRefundExpected},'部分返金を記録しました。');
+      break;
+    }
     case 'cancel-settlement': {
       const originalDate = modal.cancelSettlementDate;
       const mode = value('cancellationMode');
@@ -5537,6 +5678,7 @@ app.addEventListener('change',(event)=> {
     app.querySelector(`[name=${name}]`)?.focus({preventScroll:true});
     return;
   }
+  if(page==='profit'&&event.target.matches('[data-profit-month]')){if(isProfitMonth(event.target.value))profitMonth=event.target.value;render();return;}
   const customerFilter = event.target.dataset.customerFilter;
   if (page === 'customers' && customerFilter) {
     customerFilters[customerFilter] = event.target.value;
@@ -5638,6 +5780,7 @@ dialog.addEventListener('change', (event) => {
     }
     renderSeatCustomerSelection();
   }
+  if (name==='orderOptionChoice') updateOrderServicePreview();
   if (['orderServiceExcluded','orderTaxRate','orderDiscountMode'].includes(name)) {
     const reasonId = {orderServiceExcluded:'order-service-reason',orderTaxRate:'order-tax-reason',orderDiscountMode:'order-discount-reason'}[name];
     const reason = dialog.querySelector(`#${reasonId}`);
@@ -5928,6 +6071,7 @@ window.addEventListener('storage',(event)=>{
   if (event.key===cloudWorkspaceKey || event.key===deviceLockStorageKey || event.key===null) cloud.checkOfflineAccess();
   if (event.key!==storageKey && event.key!==legacyStorageKey) return;
   if (cloudState.store || demoPractice) return;
+  if(dialog.open&&modal?.type==='guest-orders'&&!committing){state=loadState();pendingStorage=false;syncFloorSelection();render();paintDialog();return;}
   if (dialog.open) { pendingStorage = true; return; }
   state=loadState(); syncFloorSelection(); render({preserveFocus:true});
 });

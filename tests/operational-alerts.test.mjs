@@ -22,3 +22,12 @@ test('review ids change when the underlying cash difference changes; no false ze
  state.closedDays[0].actualCash+=1000;
  const current=getOperationalAlerts(state).alerts.find(x=>x.kind==='cash');assert.ok(current);assert.notEqual(current.id,old.id);assert.equal(current.review,null);assert.equal(getOperationalAlerts(state).alerts.filter(x=>x.kind==='sales').length,0);
 });
+test('store-specific thresholds change candidates, retain review history and restrict edits',()=>{
+ let state=fixture();const old=getOperationalAlerts(state).alerts.find(x=>x.kind==='cash');state=apply(state,{type:'reviewOperationalAlert',alertId:old.id,reason:'実査'},at+6000,admin);
+ const thresholds={discountAmount:10000,discountPercent:30,cashDifference:5000,salesBaseline:10000,salesPercent:50,cancellationCount:4};
+ const command={type:'saveAlertThresholds',thresholds,reason:'店舗基準の変更'};
+ assert.throws(()=>verifyCommand('manager',command,state));assert.throws(()=>verifyCommand('admin',{...command,thresholds:{...thresholds,cashDifference:0}},state));
+ state=apply(state,command,at+7000,admin);
+ const model=getOperationalAlerts(state);assert.equal(model.alerts.length,0);assert.equal(model.reviews.length,1);
+ assert.equal(state.auditLog[0].action,'saveAlertThresholds');assert.equal(projectState(state,'staff','staff').alertThresholds,undefined);assert.deepEqual(validateSnapshot(state).alertThresholds,thresholds);
+});

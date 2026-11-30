@@ -1,0 +1,67 @@
+import {test,expect} from '@playwright/test';
+
+for (const viewport of [{width:1280,height:900},{width:390,height:844}]) test(`demo option and bundle order checkout (${viewport.width}px)`,async({page})=>{
+  await page.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:8120/')?route.continue():route.abort());
+  await page.setViewportSize(viewport);await page.goto('/#floor');
+  const action=page.getByRole('button',{name:/A-01 利用中/});await action.click();
+  await page.getByRole('button',{name:'注文',exact:true}).click();
+  await page.getByRole('button',{name:'ドリンク',exact:true}).click();
+  await page.locator('button.product[data-id="menu-5ba524fa-9e39-455f-b86a-a99246c43125"]').click();
+  await page.locator('[data-order-option="size"]').selectOption('large');
+  await page.locator('[data-order-option="mixer"]').selectOption('tea');
+  await expect(page.locator('[data-order-option-price]')).toContainText('¥1,100');
+  await page.getByRole('button',{name:'注文リストに追加',exact:true}).click();
+  await expect(page.locator('#order-cart')).toContainText('大・烏龍茶割り');
+  await page.getByRole('button',{name:'フード',exact:true}).click();
+  await page.locator('button.product[data-id="menu-21a9261d-20d5-42f0-94ff-9a9bc834c499"]').click();
+  await expect(page.getByRole('dialog')).toContainText('固定セットの内訳');
+  await page.getByRole('button',{name:'注文リストに追加',exact:true}).click();
+  await page.getByRole('button',{name:'注文を確定',exact:true}).click();
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  // Re-open the selected table; it may be rendered behind the mobile sheet.
+  const pay=page.getByRole('button',{name:'会計へ進む',exact:true});
+  await expect(pay).toBeVisible();await pay.click();
+  await page.getByRole('button',{name:'会計を確定',exact:true}).click();
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')));
+  const ticket=saved.tickets.find(ticket=>ticket.tableIds.includes('a1'));
+  expect(ticket.status).toBe('paid');
+  expect(ticket.lines.find(line=>line.optionSnapshot).price).toBe(1100);
+  expect(ticket.lines.find(line=>line.bundleSnapshot).bundleSnapshot.components.map(row=>row.menuId)).toEqual(['beer','nuts']);
+  expect(saved.movements.filter(row=>row.ticketId===ticket.id&&row.kind==='order').some(row=>row.reason.includes('烏龍茶割り'))).toBe(true);
+  const sizes=await page.evaluate(()=>({width:innerWidth,document:document.documentElement.scrollWidth}));expect(sizes.document).toBeLessThanOrEqual(sizes.width+1);
+});
+
+test('manager demo settings edit saves a new required product option and applies its selected price',async({page})=>{
+  await page.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:8120/')?route.continue():route.abort());
+  await page.goto('/#floor');
+  await page.getByRole('button',{name:'店舗設定',exact:true}).click();
+  await page.locator('.store-editor-row[data-id=highball]').click();
+  await page.locator('[data-menu-options-editor]>summary').click();
+  await page.getByRole('button',{name:'オプションの種類を追加',exact:true}).click();
+  await page.locator('[data-option-group-name]').fill('濃さ');
+  await page.locator('[data-option-required]').check();
+  await page.locator('[data-option-choice-name]').fill('通常');
+  await page.getByRole('button',{name:'選択肢を追加',exact:true}).click();
+  const choice=page.locator('[data-option-choice]').last();
+  await choice.locator('[data-option-choice-name]').fill('濃いめ');
+  await choice.locator('[data-option-price]').fill('250');
+  await choice.locator('details>summary').click();
+  await choice.locator('[data-option-stock="whisky"]').fill('0.02');
+  await page.getByRole('button',{name:'店舗設定を保存',exact:true}).click();
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  await page.reload();
+  await page.getByRole('button',{name:/A-01 利用中/}).click();
+  await page.getByRole('button',{name:'注文',exact:true}).click();
+  await page.getByRole('button',{name:'ドリンク',exact:true}).click();
+  await page.locator('button.product[data-id=highball]').click();
+  await expect(page.getByText('濃さ（必須）',{exact:true})).toBeVisible();
+  await page.locator('[data-order-option]').selectOption({label:'濃いめ（+¥250）'});
+  await expect(page.locator('[data-order-option-price]')).toContainText('¥1,150');
+  await page.getByRole('button',{name:'注文を確定',exact:true}).click();
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  const state=await page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')));
+  const line=state.tickets.find(ticket=>ticket.tableIds.includes('a1')).lines.at(-1);
+  expect(line.optionSnapshot.selections[0].choiceName).toBe('濃いめ');
+  expect(line.stockRecipe.find(row=>row.stockId==='whisky').unitsPerOrder).toBe(70000);
+});

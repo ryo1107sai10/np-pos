@@ -463,7 +463,8 @@ function renderDaily(state, api, period, current, controls) {
         ? '実返金日 ' + escape(entry.refundDate) + ' ／ ' : '帳簿上の訂正 ／ '}${escape(entry.reason)}</td></tr>`;
   });
   const refundDetailRows = (period.actualRefunds ?? []).map((entry) => {
-    const number = print ? escape(entry.ticketNumber) : `<button class="lr-link" type="button" data-action="cancelled-receipt"
+    const number = entry.mode === 'partialRefund' ? `No. ${escape(entry.ticketNumber)} · 部分返金`
+      : print ? escape(entry.ticketNumber) : `<button class="lr-link" type="button" data-action="cancelled-receipt"
       data-id="${escape(entry.id)}">No. ${escape(entry.ticketNumber)}${icon('chevron-right',14)}</button>`;
     return `<tr><td>${number}</td><td>${escape(entry.date)}</td>
       ${cashMethods.map(([method])=>`<td class="lr-numeric">${yen(entry.refundPayments[method])}</td>`).join('')}

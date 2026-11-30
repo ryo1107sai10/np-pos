@@ -148,7 +148,8 @@ function daySales(day) {
   if (!wholeAmount(day.current?.sales) || sales.reduce((total,{total:amount}) => total + amount,0) !== day.current.sales) {
     throw new Error(`${day.date}の確定伝票と日報の売上が一致しないため、freee向けCSVを作成できません。`);
   }
-  return sales.filter(({total}) => total > 0);
+  return (day.settledTickets ?? []).filter(ticket=>settledStatuses.has(ticket.status))
+    .map(ticket=>ticketSale(day.partialOriginalReceipts?.get(ticket.id) ?? ticket,day.date)).filter(({total})=>total>0);
 }
 
 export function buildFreeeCsv(period,{mode,storeName='店舗',storeId=storeName}) {
