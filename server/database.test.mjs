@@ -2438,3 +2438,38 @@ test('coupon cloud reservation is atomic, scope restricted and idempotent across
   await assert.rejects(command(db,owner,tenant,settled.revision,'coupon-repeat-use',{...applyA,ticketId:other}),/利用可能/);
   assert.ok((await listAudit(db,owner,tenant)).events.some(row=>row.action==='applyCoupon'));
 });
+
+test('cloud mixed quantity refund preserves exact tender and retained advance, evidence, permissions and retry atomicity',async()=>{
+  const db=database(),tenant=await store(db);
+  await inviteMember(db,owner,tenant,helper.email,'manager');await listStores(db,helper);
+  let saved=await command(db,owner,tenant,0,'mixed-refund-open',{type:'open',openingCash:10_000});
+  saved=await command(db,owner,tenant,saved.revision,'mixed-refund-seat',{type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+  const ticketId=saved.state.tickets[0].id;
+  saved=await command(db,owner,tenant,saved.revision,'mixed-refund-order',{type:'order',ticketId,items:[{menuId:'castDrink',quantity:3,castIds:['cast2']}]});
+  saved=await command(db,owner,tenant,saved.revision,'mixed-refund-deposit',{type:'deposit',ticketId,method:'cash',amount:2000});
+  const bill=quote(saved.state,ticketId),card=Math.floor((bill.remaining-1000)/2),payments=[{method:'cash',amount:1000},{method:'card',amount:card},{method:'qr',amount:bill.remaining-1000-card}];
+  saved=await command(db,owner,tenant,saved.revision,'mixed-refund-settle',{type:'settle',ticketId,payments});
+  const ticket=saved.state.tickets[0],lineId=ticket.lines.find(row=>row.menuId==='castDrink').id,deposit=structuredClone(ticket.deposits);
+  const {previewPartialRefund}=await import('../docs/engine.mjs');
+  const p=previewPartialRefund(saved.state,ticket,lineId,Date.now(),3);
+  assert.equal(p.mixed,true);assert.equal(p.options.length,0);
+  const refundPayments={cash:1000,card:3000,qr:p.amount-4000};
+  const refund={type:'refundSettledLine',ticketId,lineId,method:'mixed',refundPayments,refundQuantity:3,expectedQuantity:3,
+    reason:'実返金の決済内訳を照合',expectedRevision:ticket.settlementRevision??0,expectedPaymentsCorrectedAt:ticket.paymentsCorrectedAt??0,expectedAmount:p.amount,expectedTotal:p.totals.total};
+  const revision=saved.revision;
+  await assert.rejects(command(db,helper,tenant,revision,'mixed-refund-manager',refund),{code:'forbidden'});
+  await assert.rejects(command(db,owner,tenant,revision,'mixed-refund-invalid',{...refund,refundPayments:{...refundPayments,cash:1001}}),{code:'invalid-command'});
+  const refunded=await command(db,owner,tenant,revision,'mixed-refund-record',refund);
+  assert.deepEqual(await command(db,owner,tenant,revision,'mixed-refund-record',refund),refunded);
+  await assert.rejects(command(db,owner,tenant,refunded.revision,'mixed-refund-duplicate',refund),{code:'rejected-command'});
+  const canonical=await readState(db,owner,tenant);
+  assert.equal(canonical.state.partialRefunds.length,1);assert.deepEqual(canonical.state.partialRefunds[0].refundPayments,refundPayments);
+  assert.deepEqual(canonical.state.partialRefunds[0].paymentChange.before,ticket.payments);
+  assert.deepEqual(canonical.state.tickets[0].deposits,deposit);
+  assert.equal(canonical.state.cashMovements[0].amount,1000);
+  assert.equal(summary(canonical.state).expectedCash,12000);
+  assert.equal(summary(canonical.state).sales,bill.total-p.amount);
+  const events=(await listAudit(db,owner,tenant)).events.filter(row=>row.action==='refundSettledLine');
+  assert.equal(events.length,1);assert.deepEqual(events[0].after.refund.payments,refundPayments);
+  assert.equal(events[0].after.refund.paymentReductions.length,3);
+});

@@ -15,6 +15,8 @@ test('public demo build disconnects cloud, isolates browser storage and preserve
   for(const key of ['np-pos.demo.v1','lumi-pos.demo.v1','np-pos.cloud-workspace.v1','np-pos.floor-view.v1','np-pos.payroll-notice.v1:'])assert.equal(app.includes(key),false);
   assert.match(app,/np-pos-preview\.demo\.v1/);assert.match(guest,/np-pos-preview\.demo\.v1/);
   assert.match(await read('offline-operations.mjs'),/np-pos-preview\.pending-operations\.v1/);
+  assert.match(await read('order-drafts.mjs'),/np-pos-preview\.order-drafts\.demo\.v1/);
+  assert.match(await read('order-drafts.mjs'),/np-pos-preview\.order-drafts\.cloud\.v1/);
   assert.match(await read('offline-snapshot.mjs'),/np-pos-preview\.offline-workspace\.v1/);
   assert.match(await read('guest-orders.mjs'),/np-pos-preview\.guest-demo\.v1/);
   assert.match(await read('engine.mjs'),/np-pos\.settings/);

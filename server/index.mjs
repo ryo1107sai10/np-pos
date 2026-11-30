@@ -14,6 +14,7 @@ import { mirrorSecurityEvents,readSecuritySealHealth } from './security-seals.mj
 import { mirrorAuditVault } from './audit-integrity.mjs';
 import { dispatchLineJobs, getLineSettings, primeLineReminders, queueLineTest, saveLineSettings } from './line-notifications.mjs';
 import { beginLinePairing, confirmLinePairing, getLinePairing, processLineWebhook } from './line-pairing.mjs';
+import {readRevisionEvents,revisionEventQuery} from './revision-events.mjs';
 
 const firebaseKeys = createRemoteJWKSet(new URL(
   'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com',
@@ -197,7 +198,7 @@ async function route(request, env, url) {
   }
   const overview = method === 'GET' && url.pathname === '/api/stores/overview';
   const groupMatch = /^\/api\/groups(?:\/([^/]+)(?:\/(stores|members|invites|security-audit)(?:\/([^/]+))?)?)?$/.exec(url.pathname);
-  const match = /^\/api\/stores(?:\/([^/]+)\/(state|commands|migrate|members|invites|audit|archive|security-audit|guide|line-notifications|settlement-facts)(?:\/([^/]+))?)?$/.exec(url.pathname);
+  const match = /^\/api\/stores(?:\/([^/]+)\/(state|events|commands|migrate|members|invites|audit|archive|security-audit|guide|line-notifications|settlement-facts)(?:\/([^/]+))?)?$/.exec(url.pathname);
   if (!overview && !match && !groupMatch) throw new ApiError(404, 'not-found', 'ページが見つかりません。');
   const actor = await firebaseActor(request, env);
   const db = env.DB.withSession?.('first-primary') ?? env.DB;
@@ -240,6 +241,7 @@ async function route(request, env, url) {
   }
   if (section === 'settlement-facts' && method === 'GET' && !id) return readSettlementFacts(db,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')});
   if (section === 'archive' && method === 'GET') return listArchiveHistory(db,actor,storeId,archiveQuery(url.searchParams,id));
+  if(section==='events'&&method==='GET'&&!id)return readRevisionEvents(env.DB,actor,storeId,revisionEventQuery(url.searchParams),{signal:request.signal});
   if (section === 'state' && method === 'GET' && !id) return readState(db, actor, storeId, sinceRevision(url.searchParams));
   if (section === 'security-audit' && method === 'GET' && !id) return listSecurityEvents(db,actor,'store',storeId,securityPage(url.searchParams),securityVault);
   if (section === 'audit' && method === 'GET' && !id) return listAudit(db, actor, storeId, auditPage(url.searchParams),{

@@ -25,9 +25,9 @@ import { getMonthlyReportSales } from '../docs/report-period.mjs';
 import { customerWeekdays, isAssignedCustomer, isCustomerAnniversaries, isCustomerPhoto, isSeatCompanionSelection } from '../docs/customers.mjs';
 import { getRecoveryRows, isValidCashMovement } from '../docs/cash-ledger.mjs';
 import { getCashCountTotal, getCashPaymentAmount, isRegisterCashAmount } from '../docs/register-cash.mjs';
-import { isValidPrintDocument, normalizePrintSettings } from '../docs/print-domain.mjs';
+import { isValidPrintDocument, normalizePrintSettings, validIndividualReceiptHistory } from '../docs/print-domain.mjs';
 import { normalizeAccountingCsv } from '../docs/accounting-csv.mjs';
-import { validPartialRefundLedger } from '../docs/partial-refund.mjs';
+import { validPartialRefundLedger, validRefundTenderSelection } from '../docs/partial-refund.mjs';
 import { recalculatedPartialReceipt } from '../docs/engine.mjs';
 import { normalizeRegisterSettings } from '../docs/register-config.mjs';
 import { validateShiftsSnapshot } from '../docs/shifts.mjs';
@@ -357,7 +357,7 @@ export function verifyCommand(role, command, state, profileId) {
   if (command.type === 'refundSettledLine') {
     requireCondition(typeof command.ticketId==='string' && command.ticketId.length>0 && command.ticketId.length<=128
       && typeof command.lineId==='string' && command.lineId.length>0 && command.lineId.length<=128
-      && paymentMethods.has(command.method) && validYen(command.expectedRevision)
+      && validRefundTenderSelection(command) && validYen(command.expectedRevision)
       && validYen(command.expectedPaymentsCorrectedAt) && validYen(command.expectedAmount) && command.expectedAmount>0
       && validYen(command.expectedTotal) && command.expectedTotal>0
       && (command.refundQuantity===undefined?command.expectedQuantity===undefined:
@@ -923,17 +923,17 @@ function validArchivedCash(day) {
       && ['cash', 'card', 'qr'].every((name) => validTotal(day[key][name]))));
 }
 
-function printDocumentMetadata({ id, ticketId, ticketNumber, date, kind, version, number, at }) {
-  return { id, ticketId, ticketNumber, date, kind, version, number, at };
+function printDocumentMetadata({ id, ticketId, ticketNumber, date, kind, version, number, at, individual }) {
+  return { id, ticketId, ticketNumber, date, kind, version, number, at, ...(individual&&{individual}) };
 }
 
 function validPrintDocuments(state, operatingDates) {
   const rows = state.printDocuments;
   if (rows === undefined) return true;
-  if (!uniqueRecords(rows) || !rows.every((entry) => operatingDates.has(entry.date) && isValidPrintDocument(entry))) return false;
+  if (!uniqueRecords(rows) || !rows.every((entry) => operatingDates.has(entry.date) && isValidPrintDocument(entry))||!validIndividualReceiptHistory(state)) return false;
   const counts = new Map();
-  for (const {ticketId, date, kind, version, number} of rows) {
-    const key = JSON.stringify([ticketId, date, kind, version]);
+  for (const {ticketId, date, kind, version, number, individual} of rows) {
+    const key = JSON.stringify([ticketId, date, kind, version, individual?.personIndex]);
     if ((counts.get(key) ?? 0) + 1 !== number) return false;
     counts.set(key, number);
   }

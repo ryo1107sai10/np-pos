@@ -35,7 +35,7 @@ function testOfflineCache() {
   };
 }
 
-function service(t, { verified = true, role = 'admin', command, readState, project = (value) => value,
+function service(t, { verified = true, role = 'admin', command, readState, events, revisionWaitMs=0, pollMs=60_000, project = (value) => value,
   queue = testQueue(), identity = account, offlineCache, offlineAccessAllowed, offlineKeyFor, now } = {}) {
   let online = true;
   let revision = 0;
@@ -64,7 +64,7 @@ function service(t, { verified = true, role = 'admin', command, readState, proje
     },
   };
   const client = createCloudClient(cloudConfig, {
-    pollMs: 60_000,
+    pollMs,revisionWaitMs,
     firebaseLoader: async () => sdk,
     isOnline: () => online,
     operationQueue:queue,
@@ -79,6 +79,7 @@ function service(t, { verified = true, role = 'admin', command, readState, proje
       if (path === '/api/stores') {
         return Response.json({ stores: [{ id: 'shop', name: '店', role, hasState: revision > 0 }] });
       }
+      if(path.endsWith('/events'))return events?.({query,signal:options.signal,revision,role})??failure('not-found',404);
       if (path.endsWith('/state')) {
         const override = readState?.({role,revision,state,query});
         if (override) return override;
@@ -128,6 +129,120 @@ test('verified membership and cloud state remain separate from an offline pendin
   assert.equal(client.snapshot.revision, 1);
   assert.equal(client.snapshot.pending, 0);
   assert.equal(calls.at(-1).payload.operationId, outcome.operationId);
+});
+
+function waitUntil(check,timeout=2500){
+  const started=Date.now();
+  return new Promise((resolve,reject)=>{
+    const tick=()=>{if(check())resolve();else if(Date.now()-started>timeout)reject(new Error('Timed out waiting for revision notification'));else setTimeout(tick,10);};
+    tick();
+  });
+}
+
+function deferredEvents(){
+  const waiting=[];
+  return {waiting,events:({query,signal})=>new Promise((resolve,reject)=>{
+    const entry={query,signal,respond(value){signal.removeEventListener('abort',cancel);resolve(Response.json(value));},
+      fail(code,status){signal.removeEventListener('abort',cancel);resolve(failure(code,status));}};
+    const cancel=()=>reject(new DOMException('cancelled','AbortError'));
+    signal.addEventListener('abort',cancel,{once:true});waiting.push(entry);
+  })};
+}
+
+test('revision stream applies an ordered notification using the role-projected snapshot and resumes from its real revision',async t=>{
+  const stream=deferredEvents();
+  const {client,setRevision,calls}=service(t,{events:stream.events,revisionWaitMs:1000,role:'staff',
+    project:value=>({revision:value.revision,visible:value.visible})});
+  setRevision(1,{revision:1,visible:'old',secret:'do-not-deliver'});
+  await client.start();await client.enterStore('shop');
+  await waitUntil(()=>stream.waiting.length===1);
+  assert.equal(stream.waiting[0].query.get('after'),'1');assert.equal(stream.waiting[0].query.get('role'),'staff');
+  setRevision(4,{revision:4,visible:'new',secret:'private'});
+  // The notification only reaches revision 3; fetching state may safely
+  // coalesce an additional committed order, and cursor resumes at revision 4.
+  stream.waiting[0].respond({kind:'revisions',cursor:3,revisions:[2,3]});
+  await waitUntil(()=>client.snapshot.revision===4&&stream.waiting.length>=2);
+  assert.deepEqual(client.snapshot.state,{revision:4,visible:'new'});
+  assert.equal(stream.waiting[1].query.get('after'),'4');
+  assert.equal(calls.filter(call=>call.path.endsWith('/state')).at(-1).query.get('since'),'1');
+  stream.waiting[1].respond({kind:'idle',cursor:4});
+  await waitUntil(()=>stream.waiting.length>=3);
+  assert.equal(calls.filter(call=>call.path.endsWith('/state')).length,2);
+});
+
+test('reset notification clears an obsolete role projection before resubscribing at a restored lower cursor',async t=>{
+  const stream=deferredEvents();
+  const {client,setRevision,setRole,snapshots}=service(t,{events:stream.events,revisionWaitMs:1000,
+    project:(value,role)=>role==='admin'?value:{revision:value.revision}});
+  setRevision(7,{revision:7,private:'admin-only'});
+  await client.start();await client.enterStore('shop');await waitUntil(()=>stream.waiting.length===1);
+  assert.equal(client.snapshot.state.private,'admin-only');
+  setRole('staff');setRevision(2,{revision:2,private:'new-admin-only'});
+  stream.waiting[0].respond({kind:'reset'});
+  await waitUntil(()=>client.snapshot.revision===2&&stream.waiting.length>=2);
+  assert.equal(client.snapshot.store.role,'staff');assert.deepEqual(client.snapshot.state,{revision:2});
+  assert.ok(snapshots.some(snapshot=>snapshot.status==='connecting'&&snapshot.state===null&&snapshot.revision===null));
+  assert.equal(stream.waiting[1].query.get('after'),'2');
+});
+
+test('invalid or unsupported revision notifications fall back to a full authorized state read',async t=>{
+  for(const mode of ['invalid','old-server']){
+    const stream=deferredEvents();
+    const {client,setRevision,calls}=service(t,{events:stream.events,revisionWaitMs:1000});
+    await client.start();await client.enterStore('shop');await waitUntil(()=>stream.waiting.length===1);
+    setRevision(3);
+    if(mode==='invalid')stream.waiting[0].respond({kind:'revisions',cursor:3,revisions:[1,3]});
+    else stream.waiting[0].fail('not-found',404);
+    await waitUntil(()=>client.snapshot.revision===3);
+    assert.equal(client.snapshot.status,'synced');
+    assert.equal(calls.filter(call=>call.path.endsWith('/state')).at(-1).query.has('since'),false);
+    client.dispose();
+  }
+});
+
+test('membership denial removes the active workspace; lock cancels the in-flight revision request',async t=>{
+  const stream=deferredEvents();
+  const {client,calls}=service(t,{events:stream.events,revisionWaitMs:1000});
+  await client.start();await client.enterStore('shop');await waitUntil(()=>stream.waiting.length===1);
+  await client.setWorkspaceLocked(true);
+  assert.equal(stream.waiting[0].signal.aborted,true);
+  const count=calls.length;
+  await new Promise(resolve=>setTimeout(resolve,150));
+  assert.equal(calls.length,count);
+  await client.setWorkspaceLocked(false);
+  await waitUntil(()=>stream.waiting.length>=2);
+  stream.waiting[1].fail('store-access',403);
+  await waitUntil(()=>client.snapshot.store===null);
+  assert.equal(client.snapshot.state,null);assert.equal(client.snapshot.revision,null);
+  assert.equal(calls.filter(call=>call.path.endsWith('/state')).length,1);
+});
+
+test('enqueue observer receives the exact pending operation despite a later revision conflict',async t=>{
+  const {client,calls}=service(t,{command:()=>failure('revision-conflict',409)});
+  await client.start();await client.enterStore('shop');
+  let observed;
+  await assert.rejects(client.submit({type:'order',ticketId:'tab'},0,{onEnqueued(operationId){observed=operationId;throw new Error('listener is not a command failure');}}),{code:'revision-conflict'});
+  assert.equal(client.snapshot.pending,1);assert.equal(client.snapshot.waiting[0].operationId,observed);
+  assert.equal(calls.find(call=>call.path.endsWith('/commands')).payload.operationId,observed);
+});
+
+test('a restored cursor can be refreshed without replaying or dropping the conflicted pending command',async t=>{
+  const stream=deferredEvents();
+  const {client,setRevision,calls}=service(t,{events:stream.events,revisionWaitMs:1000,command:()=>failure('revision-conflict',409)});
+  setRevision(7);await client.start();await client.enterStore('shop');await waitUntil(()=>stream.waiting.length===1);
+  setRevision(2);
+  let operationId;
+  await assert.rejects(client.submit({type:'order',ticketId:'tab'},7,{onEnqueued:id=>operationId=id}),{code:'revision-conflict'});
+  assert.equal(stream.waiting[0].signal.aborted,true);
+  await waitUntil(()=>stream.waiting.length>=2);
+  stream.waiting[1].respond({kind:'reset'});
+  await waitUntil(()=>client.snapshot.revision===2&&stream.waiting.length>=3);
+  assert.equal(client.snapshot.status,'conflict');assert.equal(client.snapshot.pending,1);
+  assert.equal(client.snapshot.waiting[0].operationId,operationId);
+  assert.equal(calls.filter(call=>call.path.endsWith('/commands')).length,1);
+  // A denied membership must still clear the workspace while conflict is present.
+  stream.waiting[2].fail('store-access',403);
+  await waitUntil(()=>client.snapshot.store===null);
 });
 
 test('duty mode requests an updated staff projection at a time boundary and requires live assignment confirmation', async (t) => {

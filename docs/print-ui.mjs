@@ -1,9 +1,10 @@
-import { getPrintAutoKind, getPrintDocumentRules, getPrintTenderReceived, printAutoOptions, printGroupingOptions,
+import { getPrintAutoKind, getPrintDocumentRules, getPrintTenderReceived, individualPaymentReceiptBasis, canIssueIndividualPaymentReceipt, individualReceiptKind, printSettingsDocumentKinds, printAutoOptions, printGroupingOptions,
   printInvoiceDateOptions, printItemsOptions } from './print-domain.mjs';
 import { depositGrossAmount } from './card-fee.mjs';
 import { getOrderLineDiscountAmount } from './order-line-discount.mjs';
 
-export const printDocumentTitles = Object.freeze({ check: '会計確認伝票', receipt: 'レシート', invoice: '領収書' });
+export const printDocumentTitles = Object.freeze({ check: '会計確認伝票', receipt: 'レシート', invoice: '領収書', [individualReceiptKind]:'個別支払受領書' });
+export {printSettingsDocumentKinds};
 
 const methods = { cash: '現金', card: 'カード', qr: 'QR決済' };
 const timestamp = new Intl.DateTimeFormat('ja-JP', {
@@ -29,9 +30,10 @@ function widthSelect(width) {
 }
 
 export function renderPrintOptions({kind, width, recipient = '', purpose = '', showWidth = true}, {escape}) {
-  return `<div class="np-print-options${kind === 'invoice' ? ' np-print-options-invoice' : ''}">
+  const withRecipient=kind==='invoice'||kind===individualReceiptKind;
+  return `<div class="np-print-options${withRecipient ? ' np-print-options-invoice' : ''}">
     ${showWidth ? field('印刷幅', widthSelect(width)) : ''}
-    ${kind === 'invoice' ? field('宛名', `<input name="printRecipient" value="${escape(recipient)}" maxlength="80" autocomplete="off" placeholder="株式会社〇〇" required>`)
+    ${withRecipient ? field('宛名', `<input name="printRecipient" value="${escape(recipient)}" maxlength="80" autocomplete="off" placeholder="株式会社〇〇" required>`)
       + field('但し書き', `<input name="printPurpose" value="${escape(purpose)}" maxlength="120" autocomplete="off" placeholder="ご飲食代として" required>`) : ''}
     </div>`;
 }
@@ -63,7 +65,7 @@ export function renderPrintSettings(settings, {escape}) {
     ${field('領収書の日付の基準',select('printInvoiceDate',printInvoiceDateOptions,settings.invoiceDate ?? 'issued'))}
     ${field('領収書の既定の但し書き',input('printInvoicePurpose','invoicePurpose',120,'placeholder="ご飲食代"'))}</div>
     <section><h3>帳票別の印字設定</h3>
-      ${Object.entries(printDocumentTitles).map(([kind,title])=>section(kind,title)).join('')}</section>
+      ${printSettingsDocumentKinds.map(kind=>section(kind,printDocumentTitles[kind])).join('')}</section>
     <section class="np-print-test-tools"><button type="button" class="btn btn-secondary" data-action="print-test">この幅で試し刷り</button>
       <p class="field-help">用紙を選び、文字の欠けと目盛りの長さを確認できます。</p></section>
     <p class="field-help">印刷ダイアログの用紙も、プリンターのロール幅に合わせてください。</p></div>`;
@@ -235,9 +237,34 @@ function renderPrintDocument({ticket, totals, date, tables = [], kind, settings,
   </article>`;
 }
 
+function renderIndividualPaymentReceipt({ticket,totals,date,settings,storeName,personIndex,issueNumber=1,issuedAt,recipient='',purpose=''},api){
+  if(!canIssueIndividualPaymentReceipt(ticket,personIndex))return '';
+  const {escape}=api, person=individualPaymentReceiptBasis(ticket,personIndex), snapshot=ticket.individualCheckout;
+  const rows=snapshot.rows.filter(row=>row.personIndex===personIndex).map(row=>[row.brandName||methods[row.method],row.grossAmount]);
+  const name=settings.storeName||storeName||'NP POS',width=Number(settings.width)===80?80:58;
+  const honorific=/(?:様|御中)$/.test(recipient.trim())?'':' 様';
+  return `<article class="np-print-paper" data-paper-width="${width}" data-print-kind="${individualReceiptKind}">
+    <header class="np-print-paper-header">${issueNumber>1?'<p class="np-print-reissue">再発行</p>':''}<h3>個別支払受領書</h3>
+      <p class="np-print-store-name">${escape(name)}</p>${settings.address?`<p class="np-print-address">${escape(settings.address)}</p>`:''}
+      ${settings.phone?`<p>TEL ${escape(settings.phone)}</p>`:''}</header>
+    <div class="np-print-meta"><span>伝票 No. ${escape(ticket.number)} ／ お客様 ${personIndex+1}</span>
+      <span>記録番号 ${escape(`${ticket.number}-${snapshot.settlementRevision}-${personIndex+1}-${issueNumber}`)}</span>
+      <span>営業日 ${escape(date)}</span><span>会計日時 ${escape(dateLabel(ticket.settledAt,timestamp))}</span>
+      <span>発行日時 ${escape(dateLabel(issuedAt,timestamp))}</span></div>
+    <div class="np-print-invoice-data"><p class="np-print-recipient">${recipient?`${escape(recipient)}${honorific}`:'宛名'}</p>
+      ${amountLine('個別受領額',person.amount,api)}<p class="np-print-purpose"><strong>但し書き</strong> ${escape(purpose||'—')}</p></div>
+    <section class="np-print-section"><h4>このお客様の支払内訳</h4>${moneyRows([['負担額（加算前）',person.baseAmount],['決済加算（税込）',person.fee],...rows],api)}</section>
+    <section class="np-print-section"><h4>伝票全体の参考金額</h4>${moneyRows([['会計合計（税込）',snapshot.settledTotal],['伝票単位の前受金',snapshot.depositCredit]],api)}
+      <p class="np-print-note">税率別内訳は伝票全体の金額で、個別受領額に加算されません。</p></section>
+    ${taxBreakdown(totals,api)}
+    <p class="np-print-note">元伝票の分割支払額の受領を示す書類です。新たな売上・適格請求書ではありません。商品明細・正式な税率別内訳は元伝票をご確認ください。</p>
+  </article>`;
+}
+
 export function renderPrintPreview(context, api) {
   const {ticket,totals,kind,settings} = context;
   if (!ticket || !totals || !Object.hasOwn(printDocumentTitles,kind)) return '';
+  if(kind===individualReceiptKind)return renderIndividualPaymentReceipt(context,api);
   const rules = getPrintDocumentRules(settings,kind);
   return renderPrintDocument(context,rules,false,api)
     + (rules.storeCopy ? renderPrintDocument(context,rules,true,api) : '');

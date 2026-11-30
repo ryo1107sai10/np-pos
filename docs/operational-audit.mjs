@@ -623,7 +623,7 @@ export function buildOperationAudit(before, after, action, at, actor) {
     details={businessDate:refund.refundDate,target:target('ticket',action.ticketId,`伝票 No. ${refund.ticketNumber}`),
       before:{...ticketValues(old.ticket),line:auditLine(old.ticket.lines.find(row=>row.id===action.lineId))},
       after:{...ticketValues(current.ticket),line:auditLine(current.ticket.lines.find(row=>row.id===action.lineId)),
-        refund:{id:refund.id,originalDate:refund.date,date:refund.refundDate,payments:refund.refundPayments,...(refund.quantityChange&&{refundQuantity:refund.quantityChange.refundQuantity,remainingQuantity:refund.quantityChange.remainingQuantity,previousQuantity:refund.quantityChange.before.quantity}),...(refund.cashMovementId&&{cashMovementId:refund.cashMovementId})},
+        refund:{id:refund.id,originalDate:refund.date,date:refund.refundDate,payments:refund.refundPayments,...(refund.paymentChange&&{paymentReductions:refund.paymentChange.reductions}),...(refund.quantityChange&&{refundQuantity:refund.quantityChange.refundQuantity,remainingQuantity:refund.quantityChange.remainingQuantity,previousQuantity:refund.quantityChange.before.quantity}),...(refund.cashMovementId&&{cashMovementId:refund.cashMovementId})},
         stockMovements:auditMovements(before,after)},reason:textReason(action.reason)};
   } else if (action.type === 'correctSettledContents') {
     const old = findSettledCustomerTicket(before,action.ticketId);
@@ -833,12 +833,12 @@ export function buildOperationAudit(before, after, action, at, actor) {
       };
     }
   } else if (action.type === 'issuePrintDocument') {
-    const {date, ticketId, ticketNumber, kind, number} = after.printDocuments.at(-1);
+    const {date, ticketId, ticketNumber, kind, number, individual} = after.printDocuments.at(-1);
     details = {
       businessDate: date,
       target: target('ticket', ticketId, `伝票 No. ${ticketNumber}`),
       before: null,
-      after: {kind:printDocumentKinds[kind], issueNumber:number},
+      after: {kind:printDocumentKinds[kind], issueNumber:number, ...(individual&&{individual})},
       reason: number > 1 ? '再発行' : '発行',
     };
   } else if (['editCashMovement','voidCashMovement'].includes(action.type)) {
