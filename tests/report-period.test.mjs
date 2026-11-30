@@ -128,7 +128,7 @@ test('open advances remain period cash while cancellation stops sales and hides 
   assert.equal(day.current.payments.cash, 1_000);
   assert.equal(day.current.depositsApplied, 0);
   state = run(state, {type:'settle', ticketId, payments:[{method:'cash', amount:12_200}]});
-  state = run(state, {type:'cancelSettlement', ticketId, reason:'取消検証'});
+  state = run(state, {type:'cancelSettlement', mode:'accountingCorrection', ticketId, reason:'取消検証'});
   const cancelled = getReportDay(state);
   assert.equal(cancelled.current.sales, 0);
   assert.equal(cancelled.current.payments.cash, 0);

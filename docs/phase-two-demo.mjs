@@ -1,5 +1,6 @@
 import { apply, createDemo, quote, summary } from './engine.mjs';
 import { getCalculationSettings } from './calculation-settings.mjs';
+import { getPayrollDraft, previewPayroll } from './payroll.mjs';
 
 const demoAdmin = { id: 'demo-admin', label: 'デモの店舗管理者', role: 'admin' };
 const demoCustomer = {name:'山本 花子', kana:'やまもと はなこ',
@@ -156,7 +157,8 @@ export function createPayrollDemo(now = Date.now()) {
     const payrollMonth = workDate.slice(0,7);
     step({type:'savePayrollRate',castId:id,effectiveDate:workDate,hourlyRate});
     step({type:'savePayrollDraft',month:payrollMonth,castId:id,work:[{date:workDate,minutes}]});
-    step({type:'finalizePayroll',month:payrollMonth,castId:id});
+    step({type:'finalizePayroll',month:payrollMonth,castId:id,
+      expectedNet:previewPayroll(state,getPayrollDraft(state,payrollMonth,id)).net});
   }
   step({type:'saveShift',castId,date,startMinute:1200,endMinute:1500,status:'confirmed'});
   step({type:'saveShift',castId:'cast2',date,startMinute:1260,endMinute:1560,status:'requested'});

@@ -158,7 +158,7 @@ test('payroll formulas freeze personal variable values and intermediate calculat
     {label:'手当',kind:'allowance',basis:'threshold',left:'item:0',threshold:1000,above:2000,below:500},
   ]}});
   state=run(state,{type:'savePayrollDraft',month,castId});
-  state=run(state,{type:'finalizePayroll',month,castId});
+  state=run(state,{type:'finalizePayroll',month,castId,expectedNet:previewPayroll(state,getPayrollDraft(state,month,castId)).net});
   assert.equal(getPayrollDraft(state,month,castId).snapshot.net,2000);
   state=run(state,{type:'savePayrollVariables',castId,variables:[{id:variable.id,name:variable.name,defaultValue:200,value:150}]});
   assert.equal(previewPayroll(state,{month:'2026-12',castId}).net,500);

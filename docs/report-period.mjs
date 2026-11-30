@@ -1,5 +1,5 @@
 import { getCashMovements, getDailyRecoveryRows, totalCashMovements } from './cash-ledger.mjs';
-import { quote, summary } from './engine.mjs';
+import { getRefundTotals, quote, summary } from './engine.mjs';
 import { getDailyPayByDate } from './payroll.mjs';
 
 const tenderMethods = ['cash', 'card', 'qr'];
@@ -70,7 +70,11 @@ function reportDay(state, date, closed, dayPayByDate) {
   } : state;
   const ticketDataComplete = !closed || hasCompleteTickets(closed, settledTickets, dayState);
   const dailyPayTotals = methodTotals(dailyPayMethods,dayPayByDate?.[date]);
-  if (!closed) return {date, current:{...summary(dayState),dailyPayTotals}, tickets, settledTickets, state:dayState, closed, legacy:false, ticketDataComplete};
+  const actualRefunds = (state.cancelledSettlements ?? []).filter((entry) => entry.mode === 'actualRefund' && entry.refundDate === date);
+  const refundedReceipts = (state.cancelledSettlements ?? []).filter((entry) => entry.mode === 'actualRefund' && entry.date === date);
+  const refunds = getRefundTotals(state,date);
+  if (!closed) return {date, current:{...summary(dayState),dailyPayTotals,refunds}, tickets, settledTickets,
+    actualRefunds,refundedReceipts,state:dayState,closed,legacy:false,ticketDataComplete};
 
   const fieldsFromTickets = ['sales', 'guests', 'tickets', 'payments', 'tenderPayments', 'depositsReceived',
     'depositsApplied', 'receivableSales'];
@@ -95,9 +99,10 @@ function reportDay(state, date, closed, dayPayByDate) {
     cashOut:amount(closed.cashOut ?? cash.cashOut),
     expenses:amount(closed.expenses ?? cash.expenses),
     dailyPayTotals,
+    refunds,
     cashMovements,
   };
-  return {date, current, tickets, settledTickets, state:dayState, closed, legacy:!ticketDataComplete, ticketDataComplete};
+  return {date,current,tickets,settledTickets,actualRefunds,refundedReceipts,state:dayState,closed,legacy:!ticketDataComplete,ticketDataComplete};
 }
 
 export function getReportDay(state, date = state.day.date) {
@@ -110,12 +115,12 @@ function aggregateDays(days) {
     ...Object.fromEntries(additiveFields.map((field) => [field, 0])),
     payments:methodTotals(tenderMethods), tenderPayments:methodTotals(tenderMethods),
     depositsReceived:methodTotals(tenderMethods), recoveries:methodTotals(recoveryMethods),
-    dailyPayTotals:methodTotals(dailyPayMethods),
+    dailyPayTotals:methodTotals(dailyPayMethods), refunds:methodTotals(tenderMethods),
     hasCombinedOnlyPayments:false,
   };
   for (const {current} of days) {
     for (const field of additiveFields) totals[field] += amount(current[field]);
-    for (const field of ['payments', 'tenderPayments', 'depositsReceived', 'recoveries', 'dailyPayTotals']) {
+    for (const field of ['payments', 'tenderPayments', 'depositsReceived', 'recoveries', 'dailyPayTotals','refunds']) {
       for (const method of Object.keys(totals[field])) totals[field][method] += amount(current[field]?.[method]);
     }
     if (!current.tenderPayments || !current.depositsReceived) totals.hasCombinedOnlyPayments = true;

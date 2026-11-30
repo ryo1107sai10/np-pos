@@ -58,7 +58,7 @@ test('cash tender records change against only the cash share after deposits and 
   const qr = step(paid,{type:'correctSettledTicketPayments',ticketId,reason:'カードをQRに変更',
     payments:[{method:'cash',amount:5_000},{method:'qr',amount:cardAmount}]});
   assert.deepEqual(qr.tickets[0].cashTender,ticket.cashTender);
-  const cancelled = step(qr,{type:'cancelSettlement',ticketId,reason:'会計をやり直す'});
+  const cancelled = step(qr,{type:'cancelSettlement', mode:'accountingCorrection',ticketId,reason:'会計をやり直す'});
   assert.equal(cancelled.tickets[0].cashTender,undefined);
   assert.deepEqual(cancelled.cancelledSettlements[0].receipt.cashTender,ticket.cashTender);
   assert.equal(step(cancelled,{type:'reopenTicket',ticketId,tableIds:['a1'],reason:'再会計'}).tickets[0].cashTender,undefined);

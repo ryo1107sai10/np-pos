@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { apply, createDemo } from '../docs/engine.mjs';
 import { createLaborDemo } from '../docs/phase-two-demo.mjs';
 import { getStaffOwnPayroll, getStaffPayrollDraft, previewStaffPayroll, previewStaffPayrollRange } from '../docs/staff-payroll.mjs';
+import { calculateStatementItems } from '../docs/payroll.mjs';
 import { renderOwnStaffPayroll, staffPayrollPrintRecord } from '../docs/staff-payroll-ui.mjs';
 import { defaultPayrollStatementLayout } from '../docs/payroll-statement-layout.mjs';
 import { renderPayrollPrint } from '../docs/payroll-ui.mjs';
@@ -155,4 +156,41 @@ test('a staff template uses worked days, freezes calculations and supports four-
   assert.match(html,/出勤手当/);
   assert.match(renderOwnStaffPayroll(own,api),/2026-12の給与が確定しました/);
   assert.doesNotMatch(renderOwnStaffPayroll(own,api,new Set([period])),/2026-12の給与が確定しました/);
+});
+
+test('staff payroll uses exact fractional hours while historical formula snapshots retain their original computed amount', () => {
+  let state = payrollFixture();
+  const personId = state.staffLabor.people[0].id;
+  const period = '2026-12';
+  const at = Date.parse('2026-12-02T23:00:00+09:00');
+  const step = (command) => {state = apply(state,command,at);};
+  const clockInAt = Date.parse('2026-12-01T20:00:00+09:00');
+  step({type:'saveStaffAttendance',personId,date:'2026-12-01',clockInAt,clockOutAt:clockInAt + 90 * 60_000,breakMinutes:0,reason:'勤務'});
+  step({type:'saveStaffRate',personId,effectiveDate:'2026-12-01',hourlyRate:3500});
+  step({type:'savePayrollTemplate',name:'時間手当',rules:[
+    {label:'勤務時間',kind:'intermediate',basis:'formula',left:'minutes',operator:'/',right:'number',rightValue:60},
+    {label:'時間手当',kind:'allowance',basis:'formula',left:'item:0',operator:'*',right:'number',rightValue:3500},
+  ]});
+  step({type:'assignStaffPayrollTemplate',personId,templateId:state.payroll.templates.at(-1).id});
+  step({type:'saveStaffPayrollDraft',personId,month:period});
+  const pay = previewStaffPayroll(state,{personId,month:period});
+  assert.equal(pay.calculationVersion,2);
+  assert.equal(pay.statementItems[0].exactValue,'3/2');
+  assert.equal(pay.allowanceTotal,5250);
+  assert.equal(pay.net,10500);
+  step({type:'finalizeStaffPayroll',personId,month:period,expectedNet:pay.net});
+  const record = getStaffPayrollDraft(state,personId,period);
+  assert.deepEqual(getStaffPayrollDraft(validateSnapshot(state),personId,period),record);
+  const bad = structuredClone(state);
+  getStaffPayrollDraft(bad,personId,period).snapshot.statementItems[0].exactValue = '2/1';
+  assert.throws(() => validateSnapshot(bad),{code:'invalid-snapshot'});
+
+  const legacy = structuredClone(state);
+  const old = getStaffPayrollDraft(legacy,personId,period).snapshot;
+  delete old.calculationVersion;
+  old.statementItems = calculateStatementItems(old.settings,old.hourlyPay,0,0,{...old.formulaContext,minutes:90,points:0},1);
+  old.allowanceTotal = old.statementItems[1].amount;
+  old.net = old.hourlyPay + old.allowanceTotal;
+  assert.equal(old.net,12250);
+  assert.deepEqual(getStaffPayrollDraft(validateSnapshot(legacy),personId,period).snapshot,old);
 });

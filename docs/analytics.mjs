@@ -1,6 +1,8 @@
 import { encodeCsv } from './csv-file.mjs';
 import { getTicketCommissionDetails, quote } from './engine.mjs';
 import { getReportPeriod, isReportDate } from './report-period.mjs';
+import { sumInventoryCosts } from './inventory-operations.mjs';
+import { operationBusinessDate } from './register-config.mjs';
 
 const methods = [['cash','現金'],['card','カード'],['qr','QR決済']];
 const asYen = (amount) => Number.isFinite(amount) ? amount : 0;
@@ -119,7 +121,14 @@ export function getAnalytics(state, range = {}) {
   const casts = new Map();
   let service = 0;
   let complete = true;
-  let cost = 0;
+  // Physical order outflows and returns are independent of billed status.
+  // Include cancelled and voided orders; a served drink is still consumed.
+  const orderMovements = (state.movements ?? []).filter((movement) => {
+    const date = movement.date ?? (Number.isFinite(movement.at) ? operationBusinessDate({...state,day:{status:'closed'}},movement.at) : '');
+    return period.valid && date >= period.start && date <= period.end
+      && (movement.kind === 'order' || movement.kind === 'return');
+  });
+  const cost = sumInventoryCosts(orderMovements.map(({kind,cost}) => kind === 'return' ? -cost : cost));
 
   const recordedDays = period.days.map((day) => {
     const { date, current, closed, settledTickets, ticketDataComplete } = day;
@@ -136,7 +145,6 @@ export function getAnalytics(state, range = {}) {
       service += asYen(totals.service);
       discounts += asYen(totals.discount);
       subtotal += asYen(totals.subtotal);
-      cost += lines.flatMap(({stockUses}) => stockUses ?? []).reduce((sum,use) => sum + use.quantity * use.unitCost,0);
       addVisit(visit,ticket,lines,ticket.settlement?.total ?? (ticketDataComplete ? totals.total : null));
       for (const {menuId,name,category,quantity,total} of lines) {
         const key = JSON.stringify([menuId,name,category]);
@@ -305,7 +313,8 @@ export function renderAnalytics(page, state, api) {
       ...(labor?.valid ? [['概算給率（全体）',rateLabel(wageShare),labor.partial ? '時給・勤怠・伝票の一部が未確認' : '人件費参考額 ÷ 確定売上']] : []),
       ['サービス料比率',complete ? percent(data.service,totals.sales) : '—'],
       ['組単価',totals.tickets ? yen(data.perGroup) : '—',`${totals.tickets}組`],
-      ['売上 − 注文原価',complete ? yen(totals.sales - data.orderCost) : '—',`注文原価 ${yen(data.orderCost)}`]])}
+      ...(api.canViewCost === false ? [] : [['売上 − 注文出庫原価（参考）',complete ? yen(totals.sales - data.orderCost) : '—',
+        `注文出庫原価 ${yen(data.orderCost)}。出庫・戻し日基準（未提供分も含む）`]])])}
     <div class="lr-split">${barChart('売上の推移',days,'sales',api)}${barChart('客単価の推移',days,'averageSpend',api)}</div>
     <div class="lr-split">${barChart('平均滞在の推移',days,(day) => day.visits.averageMinutes,api,minutesLabel)}${nominationComparison(visits,api)}</div>
     ${stayCoverage(visits)}

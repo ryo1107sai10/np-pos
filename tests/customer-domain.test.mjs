@@ -174,7 +174,7 @@ test('returning-customer suggestions prefer the assigned cast and a previous com
   const cancelledVisit = anotherVisit(7);
   nominate(cancelledVisit,['cast1'],8);
   state = run(state,{type:'settle',ticketId:cancelledVisit,payments:[{method:'cash',amount:quote(state,cancelledVisit).remaining}]},admin,at(9));
-  state = run(state,{type:'cancelSettlement',ticketId:cancelledVisit,reason:'二重会計を取り消す'},admin,at(10));
+  state = run(state,{type:'cancelSettlement', mode:'accountingCorrection',ticketId:cancelledVisit,reason:'二重会計を取り消す'},admin,at(10));
 
   const activeVisit = anotherVisit(11);
   nominate(activeVisit,['cast1'],12);
@@ -279,7 +279,7 @@ test('the ticket customer edit is limited to registered customers and current op
   const paid = run(state, { type: 'settle', ticketId,
     payments: [{ method: 'cash', amount: quote(state, ticketId).remaining }] });
   const departed = run(paid, { type: 'depart', ticketId });
-  const cancelled = run(paid, { type: 'cancelSettlement', ticketId, reason: '確認' });
+  const cancelled = run(paid, { type: 'cancelSettlement', mode:'accountingCorrection', ticketId, reason: '確認' });
   const voided = run(state, { type: 'void', ticketId });
   for (const locked of [paid, departed, cancelled, voided]) {
     assert.throws(() => run(locked, { ...action, customerId }), /会計前の伝票/);
@@ -302,7 +302,7 @@ test('ticket correction preserves past customer visits and cancelled receipt sna
   const ticketId = state.tickets[0].id;
   state = run(state, { type: 'settle', ticketId, creditDueDate: '2026-11-25',
     payments: [{ method: 'receivable', amount: quote(state, ticketId).remaining }] }, admin, tomorrow);
-  state = run(state, { type: 'cancelSettlement', ticketId, reason: '顧客の選択を訂正' }, admin, tomorrow);
+  state = run(state, { type: 'cancelSettlement', mode:'accountingCorrection', ticketId, reason: '顧客の選択を訂正' }, admin, tomorrow);
   state = run(state, { type: 'reopenTicket', ticketId, tableIds: ['a1'], reason: '顧客の選択を訂正' }, admin, tomorrow);
   const next = run(state, { type: 'setTicketCustomer', ticketId, customerId: target.id }, staff, tomorrow);
   assert.deepEqual(next.closedDays, state.closedDays);
@@ -386,7 +386,7 @@ test('settled customer correction checks admin, reason, customer, and status wit
   for (const invalid of [undefined, 1, 'missing']) {
     assert.throws(() => run(state, { ...correction, customerId: invalid }), /顧客/);
   }
-  const cancelled = run(state, { type: 'cancelSettlement', ticketId, reason: '取消済み' });
+  const cancelled = run(state, { type: 'cancelSettlement', mode:'accountingCorrection', ticketId, reason: '取消済み' });
   assert.throws(() => run(cancelled, correction), /会計済み/);
   assert.equal(run(state, correction).tickets[0].customerId, customerId);
 });
@@ -522,7 +522,7 @@ test('legacy linking and duplicate merging retain receipt totals and redirect ac
   const lockedTicket = state.tickets.at(-1).id;
   state = run(state, { type: 'settle', ticketId: lockedTicket, creditDueDate: '2026-11-25',
     payments: [{ method: 'receivable', amount: quote(state, lockedTicket).remaining }] });
-  state = run(state, { type: 'cancelSettlement', ticketId: lockedTicket, reason: '二重会計を整理' });
+  state = run(state, { type: 'cancelSettlement', mode:'accountingCorrection', ticketId: lockedTicket, reason: '二重会計を整理' });
   state = seat(state, { customerId: source.id });
   const linkedTicket = state.tickets.at(-1).id;
   state = run(state, { type: 'settle', ticketId: linkedTicket, creditDueDate: '2026-11-25',

@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { databaseAdapter } from './restore-drill.mjs';
+import { createStore } from './database.mjs';
+import { backupPrefix, importBackupKey, encryptBackupPart } from './backup-format.mjs';
+import { readBackupHealth, requireBackupMonitor } from './backup-health.mjs';
+const secret='1'.repeat(64), day='2026-11-30', now=Date.parse(`${day}T09:00:00+09:00`);
+test('authenticated monitoring returns missing, healthy, stale and inconsistent backup results',async t=>{
+  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'));
+  const db=databaseAdapter(sqlite),{store:{id}}=await createStore(db,{uid:'u',email:'u@example.test'},'Synthetic');
+  const key=await importBackupKey(secret);const objects=new Map();
+  const env={DB:db,NP_POS_BACKUP_RUN:'1',NP_POS_BACKUP_KEY:secret,NP_POS_BACKUPS:{get:async path=>objects.has(path)?{arrayBuffer:async()=>objects.get(path).buffer}:null}};
+  assert.equal((await readBackupHealth(env,{now})).status,'missing-completion');
+  const path=`${backupPrefix}/${day}/complete.npb`;objects.set(path,await encryptBackupPart(key,path,{day,storeCount:1}));
+  assert.equal((await readBackupHealth(env,{now})).status,'inconsistent-job-count');
+  sqlite.prepare("INSERT INTO np_backup_jobs(backup_day,store_id,phase,captured_at) VALUES (?,?,'complete',?)").run(day,id,now-3600000);
+  assert.equal((await readBackupHealth(env,{now})).status,'healthy');
+  sqlite.prepare('UPDATE np_backup_jobs SET captured_at=NULL').run();
+  assert.equal((await readBackupHealth(env,{now})).status,'inconsistent-job-count');
+  sqlite.prepare('UPDATE np_backup_jobs SET captured_at=?').run(now+1);
+  assert.equal((await readBackupHealth(env,{now})).status,'invalid-capture-time');
+  sqlite.prepare('UPDATE np_backup_jobs SET captured_at=?').run(now-25*3600000);
+  assert.equal((await readBackupHealth(env,{now})).status,'snapshot-stale');
+  objects.set(path,new Uint8Array([1]));assert.equal((await readBackupHealth(env,{now})).status,'vault-or-database-unavailable');
+});
+test('dedicated monitor requires configured token and exact credential',async()=>{
+  const request=token=>new Request('https://example.test/api/operations/backup-health',{headers:{Authorization:`Bearer ${token}`}});
+  await assert.rejects(requireBackupMonitor(request(secret),{}),{code:'backup-monitor-unconfigured'});
+  await assert.rejects(requireBackupMonitor(request('2'.repeat(64)),{NP_POS_BACKUP_HEALTH_TOKEN:secret}),{code:'backup-monitor-forbidden'});
+  await requireBackupMonitor(request(secret),{NP_POS_BACKUP_HEALTH_TOKEN:secret});
+});

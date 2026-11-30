@@ -779,6 +779,13 @@ export function buildOperationAudit(before, after, action, at, actor) {
     };
   }
   if (!details) return null;
+  if (cancellation) {
+    details.after.cancellationMode = cancellation.mode ?? 'accountingCorrection';
+    if (cancellation.mode === 'actualRefund') {
+      details.after.refund = {date:cancellation.refundDate,payments:cancellation.refundPayments,
+        ...(cancellation.cashMovementId && {cashMovementId:cancellation.cashMovementId})};
+    }
+  }
   return structuredClone({
     id: globalThis.crypto.randomUUID(), at, actor, action: action.type, businessDate: after.day.date, ...details,
   });

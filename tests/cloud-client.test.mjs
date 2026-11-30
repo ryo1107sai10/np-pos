@@ -721,3 +721,17 @@ test('an automatic deadline requests a full snapshot and a changed checkout is r
   assert.equal(client.snapshot.revision,2);
   assert.equal(calls.filter(({path})=>path.endsWith('/commands')).length,1);
 });
+
+test('admin storage warning survives unchanged polling and clears on role downgrade',async(t)=>{
+  const storage={bytes:13*1024*1024,maxBytes:16*1024*1024,warning:true};
+  const {client,setRole,setRevision}=service(t,{readState({role,revision,state,query}){
+    return Response.json(query.get('since')===String(revision)
+      ? {role,revision,unchanged:true} : {role,revision,state,...(role==='admin'&&{storage})});
+  }});
+  setRevision(3);
+  await client.start();await client.enterStore('shop');
+  assert.deepEqual(client.snapshot.storage,storage);
+  await client.retrySync();assert.deepEqual(client.snapshot.storage,storage);
+  setRole('staff');await client.retrySync();assert.equal(client.snapshot.storage,null);
+  await client.leaveStore();assert.equal(client.snapshot.storage,null);
+});

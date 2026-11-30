@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { backupColumns, backupPath, decryptBackupPart, importBackupKey, maxEncryptedBackupPartBytes } from './backup-format.mjs';
 import { d1RestoreStatements } from './restore-drill.mjs';
+import { decodeStoreSections } from './state-storage.mjs';
 
 const schemaPath = new URL('./schema.sql',import.meta.url);
 const groupTables = new Set(['np_groups','np_group_members','np_group_invites']);
@@ -26,6 +27,7 @@ function requireManifest(data,day,storeId) {
 }
 
 function scopeRow(table,row,storeId,groupId,inviteIds) {
+  if (table === 'np_security_events') return row[1] === 'store' ? row[2] === storeId : row[1] === 'group' && groupId !== null && row[2] === groupId;
   if (table === 'np_groups') return groupId === null && typeof row[0] === 'string';
   if (table === 'np_group_stores') return row[0] === storeId && groupId !== null && row[1] === groupId;
   if (table === 'np_group_members') return groupId !== null && row[0] === groupId;
@@ -74,7 +76,7 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
           || !scopeRow(first,second,storeId,groupId,inviteIds)) throw new Error('Invalid store snapshot record');
         if (first === 'np_groups') groupId = second[0];
         if (first === 'np_invites') inviteIds.add(second[0]);
-        if (groupTables.has(first)) {
+        if (groupTables.has(first) || (first === 'np_security_events' && second[1] === 'group')) {
           groupRows.push([first,second]);
           if (!groups.has(groupId)) insert(first,second);
         } else insert(first,second);
@@ -98,12 +100,13 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
   }
   const stored = sqlite.prepare('SELECT revision FROM np_stores WHERE id = ?').get(storeId);
   const chunks = sqlite.prepare('SELECT position,payload FROM np_state_chunks WHERE store_id = ? ORDER BY position').all(storeId);
+  const sections = sqlite.prepare('SELECT section,position,payload FROM np_state_sections WHERE store_id = ? ORDER BY section,position').all(storeId);
   if (stored?.revision !== manifest.revision || snapshotRows !== manifest.stageCount || expectedRevision !== manifest.revision + 1
     || chunks.some(({position},index)=>position !== index) || (manifest.revision > 0 && chunks.length === 0)) {
     throw new Error('Backup contents do not match the completed manifest');
   }
-  if (chunks.length) {
-    const state = JSON.parse(chunks.map(({payload})=>payload).join(''));
+  if (chunks.length || sections.length) {
+    const {state} = decodeStoreSections(chunks,sections,manifest.revision);
     if (!state?.day?.date || !['tables','tickets','closedDays','stock'].every((key)=>Array.isArray(state[key]))) {
       throw new Error('The restored business snapshot is invalid');
     }
@@ -148,7 +151,7 @@ async function main() {
       };
       const read = values.directory ? (path) => readPart(join(values.directory,path)) : async (path) => {
         const file = join(temporary,'part.npb');
-        await run('npx',['--offline','wrangler','r2','object','get',`${values.bucket}/${path}`,'--remote',`--file=${file}`],
+        await run(process.execPath,[fileURLToPath(new URL('./node_modules/wrangler/bin/wrangler.js',import.meta.url)),'r2','object','get',`${values.bucket}/${path}`,'--remote',`--file=${file}`],
           {cwd:fileURLToPath(new URL('../',import.meta.url)),timeout:60_000});
         return readPart(file);
       };

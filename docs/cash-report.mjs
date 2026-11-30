@@ -31,7 +31,7 @@ export function buildCashMovementCsv({ledger}, storeName) {
     '理由','相手先','担当者','連動','取消日時（日本時間）','取消理由'];
   const rows = ledger.map(({date,item,signedAmount,voided,postedAmount,typeLabel,categoryLabel,timestamp,voidedTime}) => [
     date,storeName,timestamp,typeLabel,categoryLabel,signedAmount,postedAmount,voided ? '取消済み' : '計上済み',
-    item.reason,item.destination,item.actor?.label,item.stockPurchaseId ? '仕入れ入庫' : '',voidedTime,item.voidReason,
+    item.reason,item.destination,item.actor?.label,item.settlementRefundId ? '会計返金' : item.stockPurchaseId ? '仕入れ入庫' : '',voidedTime,item.voidReason,
   ]);
   return encodeCsv([columns,...rows]);
 }

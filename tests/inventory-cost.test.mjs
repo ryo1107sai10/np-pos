@@ -3,6 +3,7 @@ import test from 'node:test';
 import { apply, createDemo, summary, yen } from '../docs/engine.mjs';
 import { renderReport } from '../docs/reports.mjs';
 import { getStoreSettings } from '../docs/store-settings.mjs';
+import { getInventoryCostSummary, stockMovementValuation, stockUsesCostYen } from '../docs/inventory-operations.mjs';
 
 const now = Date.parse('2026-11-16T14:41:00Z');
 const soda = (state) => state.stock.find((item) => item.id === 'soda');
@@ -84,6 +85,39 @@ const inventoryManager = { id: 'manager', label: '在庫担当', role: 'manager'
 function inventoryOperation(state, fields, actor = inventoryManager) {
   return apply(state, { type: 'recordStockOperation', stockId: 'soda', reason: '棚の現物を確認', ...fields }, now, actor);
 }
+
+test('six-place inventory valuation and purchase reversal preserve the exact recorded value change', () => {
+  const initial = createDemo('closed',now);
+  // 0.123456 + 0.000003 * 2.5 = 0.1234635 exactly; the previous
+  // floating-point expression rounded this half-microyen down.
+  Object.assign(soda(initial),{quantity:1,value:0.123456,unitCost:0.123456});
+  const purchase = inventoryOperation(initial,{kind:'purchase',quantity:0.000003,unitCost:2.5});
+  assert.equal(soda(purchase).quantity,1.000003);
+  assert.equal(soda(purchase).value,0.123464);
+  assert.equal(purchase.movements[0].cost,0.000008);
+  assert.equal(purchase.movements[0].valueChange,0.000008);
+  const reversed = inventoryOperation(purchase,{kind:'purchaseCancellation',purchaseId:purchase.movements[0].id});
+  assert.equal(soda(reversed).quantity,1);
+  assert.equal(soda(reversed).value,0.123456);
+  assert.equal(soda(reversed).unitCost,0.123456);
+  assert.equal(reversed.movements[0].valueChange,-0.000008);
+  assert.equal(purchase.movements[0].valueChange,0.000008);
+  assert.equal(soda(initial).value,0.123456);
+});
+
+test('inventory cost summaries sum six-place values and line costs round half-yen exactly', () => {
+  assert.equal(stockUsesCostYen([{quantity:0.29,unitCost:50}]),15);
+  assert.equal(stockUsesCostYen([{quantity:0.29,unitCost:25},{quantity:0.29,unitCost:25}]),15);
+  const movements = [
+    {kind:'order',cost:0.1,date:'2026-11-16'},
+    {kind:'usage',cost:0.2,date:'2026-11-16'},
+    {kind:'return',cost:0.1,date:'2026-11-16'},
+    {kind:'loss',cost:0.123456,date:'2026-11-16'},
+    {kind:'loss',cost:0.000001,date:'2026-11-16'},
+  ];
+  assert.deepEqual(getInventoryCostSummary(movements,'2026-11',String),{consumption:0.2,losses:0.123457});
+  assert.throws(() => stockMovementValuation({name:'原価試験',quantity:999999,value:100000000000000,unitCost:100000000},0.000001,1),/精度/);
+});
 
 test('receipts use actual purchase cost and loss and consumption preserve distinct movement types', () => {
   const initial = createDemo('closed', now);

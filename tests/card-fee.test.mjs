@@ -108,7 +108,7 @@ test('settings changes and reversal preserve the old fee while a reopened checko
   state = run(state,{type:'saveCardFeeSettings',settings:{enabled:false,rateBps:1_000}});
   assert.equal(quote(state,ticketId).cardFee,1_320);
   assert.equal(summary(state).sales,14_520);
-  state = run(state,{type:'cancelSettlement',ticketId,reason:'決済取消'});
+  state = run(state,{type:'cancelSettlement', mode:'accountingCorrection',ticketId,reason:'決済取消'});
   assert.equal(state.cancelledSettlements[0].receipt.settlement.cardFee,1_320);
   assert.equal(summary(state).sales,0);
   state = run(state,{type:'reopenTicket',ticketId,tableIds:['a1'],reason:'会計修正'});
@@ -239,9 +239,13 @@ test('prepayment brands post gross receipts without reducing the balance by the 
   assert.equal(summary(corrected).expectedCash,20_000);
   assert.equal(validateSnapshot(corrected).tickets[0].settlement.cardFee,86);
 
-  const reversed = run(corrected,{type:'cancelSettlement',ticketId,reason:'全額返金'});
+  const reversed = run(corrected,{type:'cancelSettlement',mode:'actualRefund',ticketId,reason:'全額返金'});
   assert.equal(summary(reversed).sales,0);
-  assert.deepEqual(summary(reversed).payments,{cash:0,card:0,qr:0});
+  assert.deepEqual(summary(reversed).payments,summary(corrected).payments);
+  assert.deepEqual(reversed.cancelledSettlements[0].refundPayments,summary(corrected).payments);
+  assert.equal(summary(reversed).expectedCash,20_000);
+  assert.equal(reversed.cancelledSettlements[0].cashMovementId,undefined);
+  assert.equal(buildFreeeCsv(getReportPeriod(reversed,{mode:'day'}),{mode:'tickets'}).salesTotal,0);
   assert.equal(getPrintTenderReceived(reversed.cancelledSettlements[0].receipt),settled.total);
   assert.equal(validateSnapshot(reversed).cancelledSettlements[0].receipt.settlement.depositFee,76);
 });

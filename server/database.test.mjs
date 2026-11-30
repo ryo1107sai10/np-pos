@@ -296,7 +296,9 @@ test('optional AI guide scopes access, sends only fixed manual content and enfor
 
 test('group, access-block and custom-role migrations apply twice without changing direct access', async () => {
   const db = database(schema.slice(0,schema.indexOf(groupMigration.trimEnd())));
-  const tenant = await store(db);
+  const tenant = crypto.randomUUID();
+  await db.prepare('INSERT INTO np_stores(id,name,owner_uid,created_at) VALUES (?,?,?,?)').bind(tenant,'NP POS テスト店',owner.uid,Date.now()).all();
+  await db.prepare("INSERT INTO np_members(store_id,uid,email,role) VALUES (?,?,?,'admin')").bind(tenant,owner.uid,owner.email).all();
   await db.prepare("INSERT INTO np_invites (id, store_id, email, role, created_at) VALUES (?, ?, ?, 'staff', ?) RETURNING id")
     .bind('legacy-invite',tenant,helper.email,Date.now()).first();
   db.migrate(groupMigration);
@@ -305,6 +307,9 @@ test('group, access-block and custom-role migrations apply twice without changin
   db.migrate(accessMigration);
   db.migrate(roleMigration);
   db.migrate(roleMigration);
+  const securityMigration = readFileSync(new URL('migrations/20261130-security-events.sql', import.meta.url), 'utf8');
+  db.migrate(securityMigration);
+  db.migrate(securityMigration);
   assert.deepEqual(await listStores(db,helper),{stores:[{id:tenant,name:'NP POS テスト店',role:'staff',hasState:false}]});
   assert.equal((await listStoreGroups(db,owner)).attachable[0].id,tenant);
 });
@@ -1157,7 +1162,7 @@ test('server reversals and reopen are atomic, auditable, and retain the original
     type: 'settle', ticketId, payments: [{ method: 'cash', amount: 10_000 }, { method: 'card', amount: 6368 }],
   });
   assert.equal(summary(settled.state).sales, total);
-  const cancel = { type: 'cancelSettlement', ticketId, reason: '支払い方法修正' };
+  const cancel = { type: 'cancelSettlement', mode:'accountingCorrection', ticketId, reason: '支払い方法修正' };
   const cancelled = await command(db, owner, tenant, 4, 'ops-reverse-cancelling', cancel);
   const replay = await command(db, owner, tenant, 4, 'ops-reverse-cancelling', cancel);
   assert.deepEqual(replay, cancelled);
@@ -2119,7 +2124,7 @@ test('migration strips forged customer links and settlement actors from every ti
   const { id: ticketId } = browser.tickets[0];
   const payment = { type: 'settle', ticketId, payments: [{ method: 'cash', amount: quote(browser, ticketId).remaining }] };
   applyBrowser(payment);
-  applyBrowser({ type: 'cancelSettlement', ticketId, reason: '入力内容の修正' });
+  applyBrowser({ type: 'cancelSettlement', mode:'accountingCorrection', ticketId, reason: '入力内容の修正' });
   applyBrowser({ type: 'reopenTicket', ticketId, tableIds: ['a1'], reason: '再会計' });
   applyBrowser(payment);
   applyBrowser({ type: 'depart', ticketId });

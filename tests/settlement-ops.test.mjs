@@ -28,14 +28,14 @@ function settle(state, ticketId, payments = [{ method: 'cash', amount: quote(sta
 }
 
 function cancellation(ticketId) {
-  return { type: 'cancelSettlement', ticketId, reason: '支払方法を訂正するため' };
+  return { type: 'cancelSettlement', mode:'accountingCorrection', ticketId, reason: '支払方法を訂正するため' };
 }
 
 function reopening(ticketId, tableIds = ['a1']) {
   return { type: 'reopenTicket', ticketId, reason: '伝票を訂正するため', tableIds };
 }
 
-test('V-7 removes the split checkout and deposit from sales and commissions and restores inventory, retaining the original receipt', () => {
+test('V-7 removes split checkout and deposit sales and commission, releasing only unserved inventory, retaining the original receipt', () => {
   const beforeOrder = seated();
   const [{ id: ticketId }] = beforeOrder.tickets;
   let state = ordered(beforeOrder, ticketId);
@@ -59,8 +59,12 @@ test('V-7 removes the split checkout and deposit from sales and commissions and 
   assert.deepEqual(totals.payments, { cash: 0, card: 0, qr: 0 });
   assert.deepEqual(totals.commission, []);
   assert.deepEqual(totals.pendingCommission, []);
-  assert.deepEqual(reversed.stock, beforeOrder.stock);
-  assert.deepEqual(reversed.movements.slice(3), state.movements);
+  assert.equal(reversed.stock.find(({id})=>id === 'whisky').quantity, beforeOrder.stock.find(({id})=>id === 'whisky').quantity);
+  assert.equal(reversed.stock.find(({id})=>id === 'soda').quantity, beforeOrder.stock.find(({id})=>id === 'soda').quantity - 0.25);
+  const highball = state.tickets[0].lines.find(({menuId})=>menuId === 'highball');
+  assert.ok(reversed.movements.slice(0,2).every(({sourceLineId})=>sourceLineId === highball.id));
+  assert.deepEqual(reversed.movements.slice(2), state.movements);
+  assert.deepEqual(archived.restockedLineIds,[highball.id]);
   assert.equal(getTicketForTable(reversed, 'a1'), null);
   assert.equal(archived.reason, '支払方法を訂正するため');
   assert.equal(archived.date, beforeOrder.day.date);

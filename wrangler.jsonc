@@ -1,17 +1,18 @@
 {
-  "$schema": "./node_modules/wrangler/config-schema.json",
+  "$schema": "./server/node_modules/wrangler/config-schema.json",
   "name": "np-pos-cloud",
   "main": "server/index.mjs",
   "compatibility_date": "2026-11-16",
+  "assets": { "directory": "./docs", "run_worker_first": ["/api/*"] },
   "triggers": { "crons": ["* * * * *"] },
   "observability": {
     "enabled": true,
-    "head_sampling_rate": 0.05,
+    "head_sampling_rate": 1.0,
     "traces": { "enabled": true, "head_sampling_rate": 0.05 }
   },
   "vars": {
     "FIREBASE_PROJECT_ID": "np-pos-cloud-20261116",
-    "ALLOWED_ORIGINS": "https://ryo1107sai10.github.io",
+    "ALLOWED_ORIGINS": "https://ryo1107sai10.github.io,https://np-pos-cloud.sai10ryo.workers.dev",
     "NP_POS_BACKUP_RUN": "1"
   },
   "d1_databases": [

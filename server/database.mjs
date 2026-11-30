@@ -6,12 +6,12 @@ import { staffPayrollMemberRoles } from '../docs/staff-payroll.mjs';
 import { isConcurrentOrder, orderConcurrencyWindow } from '../docs/order-concurrency.mjs';
 import { ApiError, canOperate, projectState, requireCondition, roles, validateSnapshot, verifyCommand } from './policy.mjs';
 import { emailAddress, prepared, readRows, resultRow } from './db-queries.mjs';
+import { securityBatch, securityRow } from './security-events.mjs';
 import { groupInviteAcceptance } from './store-groups.mjs';
 import { captureLineJobs } from './line-notifications.mjs';
 import { verifyAuditPage } from './audit-integrity.mjs';
 
-const chunkLength = 200_000;
-const maxSnapshotBytes = 7 * 1024 * 1024;
+import { decodeStoreSections, encodeStoreSections, storeStorageUsage } from './state-storage.mjs';
 const maxOrderWriteRetries = 4;
 const textEncoder = new TextEncoder();
 const automaticExtensionActor = Object.freeze({uid:'np-system:auto-extension',email:'自動延長（サーバー）'});
@@ -35,7 +35,7 @@ function adminRequired(row) {
 }
 
 export async function listStores(db, actor) {
-  await db.batch([
+  await securityBatch(db,actor,'accept-invitation',[
     prepared(db, `INSERT INTO np_members (store_id, uid, email, role)
       SELECT invite.store_id, ?, invite.email, invite.role FROM np_invites invite
       WHERE invite.email = ?
@@ -92,7 +92,7 @@ export async function createStore(db, actor, name) {
   requireCondition(label.length > 0 && label.length <= 60 && !/[\u0000-\u001f]/.test(label),
     400, 'invalid-store-name', '店舗名を入力してください。');
   const id = crypto.randomUUID();
-  await db.batch([
+  await securityBatch(db,actor,'create-store',[
     prepared(db, 'INSERT INTO np_stores (id, name, owner_uid, created_at) VALUES (?, ?, ?, ?)', id, label, actor.uid, Date.now()),
     prepared(db, `INSERT INTO np_members (store_id, uid, email, role) VALUES (?, ?, ?, 'admin')`, id, actor.uid, actor.email),
   ]);
@@ -153,7 +153,7 @@ export async function inviteMember(db, actor, storeId, emailInput, choice) {
   adminRequired(memberRequired(await findMembership(db, actor, storeId)));
   const email = emailAddress(emailInput);
   const {role,profileId,profileRevision} = await resolveStoreRole(db,actor,storeId,choice);
-  const [created] = await db.batch([
+  const [created] = await securityBatch(db,actor,'invite-store-member',[
     prepared(db, `INSERT INTO np_invites (id, store_id, email, role, created_at)
     SELECT ?, ?, ?, ?, ?
     WHERE EXISTS (SELECT 1 FROM np_store_access a WHERE a.store_id = ? AND a.uid = ? AND a.role = 'admin')
@@ -215,10 +215,10 @@ export async function changeMember(db, actor, storeId, uid, choice) {
   const args = [storeId,uid,target.role,target.source,target.profile_id,profileRevision,profileRevision,actor.uid];
   let row;
   if (role === undefined) {
-    row = await resultRow(db,`INSERT INTO np_store_access_blocks (store_id, uid, email) ${selector}
+    row = await securityRow(db,actor,'change-store-member',`INSERT INTO np_store_access_blocks (store_id, uid, email) ${selector}
       ON CONFLICT DO NOTHING RETURNING uid`,...args);
   } else {
-    const [updated] = await db.batch([
+    const [updated] = await securityBatch(db,actor,'change-store-member',[
       prepared(db,`UPDATE np_members SET role = ? WHERE (store_id, uid, email) IN (${selector}) RETURNING uid`,role,...args),
       assignMemberProfile(db,storeId,uid,profileId,'changes() > 0',[]),
     ]);
@@ -240,7 +240,7 @@ export async function restoreGroupStoreMember(db, actor, storeId, uid) {
     AND EXISTS (SELECT 1 FROM np_stores s WHERE s.id = b.store_id AND s.owner_uid = ?)
     AND EXISTS (SELECT 1 FROM np_group_stores gs JOIN np_group_members gm ON gm.group_id = gs.group_id
       WHERE gs.store_id = b.store_id AND gm.uid = b.uid)`;
-  const [, removed] = await db.batch([
+  const [, removed] = await securityBatch(db,actor,'restore-group-store-access',[
     prepared(db,`DELETE FROM np_invites WHERE store_id = ? AND id IN (
       SELECT b.invite_id FROM np_store_access_blocks b WHERE ${eligible}
     )`,storeId,storeId,uid,actor.uid),
@@ -252,7 +252,7 @@ export async function restoreGroupStoreMember(db, actor, storeId, uid) {
 
 export async function revokeInvite(db, actor, storeId, inviteId) {
   adminRequired(memberRequired(await findMembership(db, actor, storeId)));
-  const row = await resultRow(db, `DELETE FROM np_invites WHERE store_id = ? AND id = ?
+  const row = await securityRow(db,actor,'revoke-store-invitation', `DELETE FROM np_invites WHERE store_id = ? AND id = ?
     AND EXISTS (SELECT 1 FROM np_store_access a WHERE a.store_id = ? AND a.uid = ? AND a.role = 'admin')
     RETURNING id`, storeId, inviteId, storeId, actor.uid);
   if (!row) {
@@ -262,21 +262,34 @@ export async function revokeInvite(db, actor, storeId, inviteId) {
   return { ok: true };
 }
 
+function storedState(rows, revision) {
+  const legacyRows = rows.filter(({section,position})=>section === null && position != null);
+  const sectionRows = rows.filter(({section})=>section !== null && section !== undefined);
+  return decodeStoreSections(legacyRows,sectionRows,revision);
+}
+
 async function snapshot(db, actor, storeId, since = null) {
-  const rows = await readRows(db, `SELECT s.revision, m.role, p.profile_id, c.position, c.payload FROM np_stores s
+  // Both formats and the authorization decision share a single SQL read snapshot.
+  // Unchanged polls do not join the section payloads at all.
+  const rows = await readRows(db, `WITH access AS (
+    SELECT s.id,s.revision,m.role,p.profile_id FROM np_stores s
     JOIN np_store_access m ON m.store_id = s.id AND m.uid = ?
-    LEFT JOIN np_member_role_profiles p ON p.store_id = m.store_id AND p.uid = m.uid
-    LEFT JOIN np_state_chunks c ON c.store_id = s.id AND m.role IN ('admin','manager','staff','cast')
-      AND (m.role = 'cast' OR ? IS NULL OR s.revision <> ?)
-    WHERE s.id = ? ORDER BY c.position`, actor.uid, since, since, storeId);
+    LEFT JOIN np_member_role_profiles p ON p.store_id = m.store_id AND p.uid = m.uid WHERE s.id = ?
+  ) SELECT a.revision,a.role,a.profile_id,NULL AS section,c.position,c.payload FROM access a
+    LEFT JOIN np_state_chunks c ON c.store_id = a.id AND a.role IN ('admin','manager','staff','cast')
+      AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?)
+    UNION ALL
+    SELECT a.revision,a.role,a.profile_id,c.section,c.position,c.payload FROM access a
+    JOIN np_state_sections c ON c.store_id = a.id AND a.role IN ('admin','manager','staff','cast')
+      AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?)
+    ORDER BY section,position`, actor.uid,storeId,since,since,since,since);
   const membership = memberRequired(rows[0]);
   const { revision, role } = membership;
   const profile = profileResponse(membership);
   if (!canOperate(role)) return { restricted: true, role, revision, ...profile };
   if (since === revision && role !== 'cast') return { unchanged: true, role, revision, ...profile };
-  const chunks = rows.filter((row) => row.position !== null && row.position !== undefined).map(({ payload }) => payload);
-  const state = chunks.length ? JSON.parse(chunks.join('')) : createDemo('closed');
-  return { state, revision, role, chunks, ...profile };
+  const stored = storedState(rows,revision);
+  return { state:stored?.state ?? createDemo('closed'),revision,role,storage:stored?.storage ?? null,...profile };
 }
 
 function visibleSnapshot(result, actorUid) {
@@ -289,7 +302,8 @@ function visibleSnapshot(result, actorUid) {
   const projection = projectState(state, result.role, actorUid, result.profileId);
   if (result.role === 'cast') return {state:projection,scope:'cast',role:'cast',revision:result.revision,
     ...(!projection && {restricted:true})};
-  return { state:projection, revision: result.revision, role: result.role, ...(result.profileId && {profileId:result.profileId}) };
+  return { state:projection, revision: result.revision, role: result.role, ...(result.profileId && {profileId:result.profileId}),
+    ...(result.role === 'admin' && result.storage && {storage:storeStorageUsage(result.storage)}) };
 }
 
 function autoExtensionDue(state, now) {
@@ -305,11 +319,13 @@ function saveAutoExtensionSync(db, actor, storeId, current, now) {
 }
 
 async function scheduledExtensionSnapshot(db, storeId) {
-  const rows = await readRows(db, `SELECT s.revision, c.position, c.payload FROM np_stores s
-    JOIN np_state_chunks c ON c.store_id = s.id WHERE s.id = ? ORDER BY c.position`,storeId);
+  const rows = await readRows(db, `SELECT s.revision,NULL AS section,c.position,c.payload FROM np_stores s
+    JOIN np_state_chunks c ON c.store_id = s.id WHERE s.id = ?
+    UNION ALL SELECT s.revision,c.section,c.position,c.payload FROM np_stores s
+    JOIN np_state_sections c ON c.store_id = s.id WHERE s.id = ? ORDER BY section,position`,storeId,storeId);
   if (!rows.length) return null;
-  const chunks = rows.map(({payload}) => payload);
-  return {state:JSON.parse(chunks.join('')),chunks,revision:rows[0].revision,role:'admin'};
+  const revision = rows[0].revision;
+  return {...storedState(rows,revision),revision,role:'admin'};
 }
 
 export async function runScheduledAutoExtensions(db,{now = Date.now(),limit = 12} = {}) {
@@ -381,19 +397,6 @@ export async function listAudit(db, actor, storeId, { before = null, limit = 50,
   return {events,nextBefore,...(integrity && {integrity:events.length === page.length ? integrity : {...integrity,status:'mismatch'}})};
 }
 
-function snapshotChunks(state) {
-  const json = JSON.stringify(state);
-  requireCondition(textEncoder.encode(json).length <= maxSnapshotBytes, 413, 'store-size',
-    'この店舗のデータが、現在クラウドに保存できる容量を超えています。');
-  const chunks = [];
-  for (let start = 0; start < json.length;) {
-    let end = Math.min(start + chunkLength, json.length);
-    if (end < json.length && /[\uD800-\uDBFF]/.test(json[end - 1])) end--;
-    chunks.push(json.slice(start, end));
-    start = end;
-  }
-  return chunks;
-}
 
 async function getFingerprint(operation, value) {
   const hash = await crypto.subtle.digest('SHA-256', textEncoder.encode(JSON.stringify([operation, value])));
@@ -414,18 +417,29 @@ function matchingOperation(record, actor, fingerprint) {
 const currentOperation = `EXISTS (SELECT 1 FROM np_operations o JOIN np_stores s ON s.id = o.store_id
   WHERE o.store_id = ? AND o.operation_id = ? AND o.actor_uid = ? AND o.revision = ? AND s.revision = ?)`;
 
-function writeSnapshot(db, storeId, state, chunks, previousChunks, revision, conditionArgs) {
+function writeSnapshot(db, storeId, state, storage, previousStorage, revision, conditionArgs) {
   const statements = [];
-  for (const [position,payload] of chunks.entries()) {
-    if (payload === previousChunks[position]) continue;
-    statements.push(prepared(db, `INSERT INTO np_state_chunks (store_id, position, payload)
-      SELECT ?, ?, ? WHERE ${currentOperation} ON CONFLICT (store_id, position) DO UPDATE SET payload = excluded.payload`,
-    storeId,position,payload,...conditionArgs));
+  const previous = previousStorage?.format === 2 ? previousStorage.fields : new Map();
+  for (const [section,pieces] of storage.fields) {
+    const before = previous.get(section) ?? [];
+    for (const [position,payload] of pieces.entries()) {
+      if (payload === before[position]) continue;
+      statements.push(prepared(db,`INSERT INTO np_state_sections (store_id,section,position,payload)
+        SELECT ?,?,?,? WHERE ${currentOperation} ON CONFLICT (store_id,section,position) DO UPDATE SET payload = excluded.payload`,
+      storeId,section,position,payload,...conditionArgs));
+    }
+    if (pieces.length < before.length) statements.push(prepared(db,`DELETE FROM np_state_sections
+      WHERE store_id = ? AND section = ? AND position >= ? AND ${currentOperation}`,storeId,section,pieces.length,...conditionArgs));
   }
-  if (chunks.length < previousChunks.length) {
-    statements.push(prepared(db, `DELETE FROM np_state_chunks WHERE store_id = ? AND position >= ? AND ${currentOperation}`,
-      storeId,chunks.length,...conditionArgs));
+  for (const section of previous.keys()) {
+    if (!storage.fields.has(section)) statements.push(prepared(db,`DELETE FROM np_state_sections
+      WHERE store_id = ? AND section = ? AND ${currentOperation}`,storeId,section,...conditionArgs));
   }
+  if (storage.manifest !== previousStorage?.manifest) statements.push(prepared(db,`INSERT INTO np_state_chunks (store_id,position,payload)
+    SELECT ?,0,? WHERE ${currentOperation} ON CONFLICT (store_id,position) DO UPDATE SET payload = excluded.payload`,
+  storeId,storage.manifest,...conditionArgs));
+  if (previousStorage?.format === 1) statements.push(prepared(db,`DELETE FROM np_state_chunks
+    WHERE store_id = ? AND position > 0 AND ${currentOperation}`,storeId,...conditionArgs));
   statements.push(prepared(db,`INSERT INTO np_auto_extension_schedule (store_id,next_at)
     SELECT ?, ? WHERE ${currentOperation}
     ON CONFLICT (store_id) DO UPDATE SET next_at = excluded.next_at WHERE next_at IS NOT excluded.next_at`,
@@ -444,10 +458,10 @@ async function revokePayrollMembership(db,actor,storeId,memberUid,oldRole,role,p
     const values = [storeId,memberUid,oldRole,storeId,storeId,actor.uid];
     let row;
     if (role === undefined) {
-      row = await resultRow(db,`INSERT INTO np_store_access_blocks (store_id, uid, email)
+      row = await securityRow(db,actor,'revoke-payroll-membership',`INSERT INTO np_store_access_blocks (store_id, uid, email)
         SELECT store_id, uid, email FROM np_members ${filter} ON CONFLICT DO NOTHING RETURNING uid`,...values);
     } else {
-      const [updated] = await db.batch([
+      const [updated] = await securityBatch(db,actor,'revoke-payroll-membership',[
         prepared(db,`UPDATE np_members SET role = ? ${filter} RETURNING uid`,role,...values),
         assignMemberProfile(db,storeId,memberUid,profileId,'changes() > 0',[]),
       ]);
@@ -489,9 +503,9 @@ async function revokePayrollMembership(db,actor,storeId,memberUid,oldRole,role,p
     assignMemberProfile(db,storeId,memberUid,profileId,currentOperation,args),
   );
   // Advance the revision even when there was no link, so in-flight binds cannot target a membership that has been revoked and renewed.
-  const chunks = oldLink ? snapshotChunks(state) : current.chunks;
-  statements.push(...writeSnapshot(db,storeId,state,chunks,current.chunks,revision,args));
-  const results = await db.batch(statements);
+  const storage = encodeStoreSections(state);
+  statements.push(...writeSnapshot(db,storeId,state,storage,current.storage,revision,args));
+  const results = await securityBatch(db,actor,'revoke-payroll-membership',statements);
   if (!results[0]?.meta?.changes) {
     adminRequired(memberRequired(await findMembership(db,actor,storeId)));
     throw new ApiError(409,'membership-conflict','メンバーの権限が更新されました。最新の内容を確認してください。');
@@ -585,7 +599,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     event = next.auditLog?.[0];
   }
   delete next.auditLog;
-  const chunks = snapshotChunks(next);
+  const storage = encodeStoreSections(next);
   const revision = current.revision + 1;
   const conditionArgs = [storeId, operationId, actor.uid, revision, current.revision];
   const rolePolicyChange = operation === 'command' && value.type === 'saveRolePolicy';
@@ -619,8 +633,11 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   if (operation === 'command') statements.push(...captureLineJobs(db,storeId,current.state,next,{
     operationId,now,condition:currentOperation,conditionArgs,
   }));
-  statements.push(...writeSnapshot(db,storeId,next,chunks,current.chunks,revision,conditionArgs));
+  statements.push(...writeSnapshot(db,storeId,next,storage,current.storage,revision,conditionArgs));
   const results = await db.batch(statements);
+  if (results[0]?.meta?.changes && storeStorageUsage(storage).warning && !storeStorageUsage(current.storage)?.warning) {
+    console.warn(JSON.stringify({event:'store_storage_warning',storeId,...storeStorageUsage(storage)}));
+  }
   if (scheduled) return {changed:Boolean(results[0]?.meta?.changes)};
   if (!results[0]?.meta?.changes) {
     if (matchingOperation(await operationLog(db, storeId, operationId), actor, fingerprint) || syncExtensions) {

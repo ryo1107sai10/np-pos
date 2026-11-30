@@ -70,7 +70,7 @@ test('manager punches, corrected breaks and named attendance amounts are reflect
   assert.equal(pay.pointPay,100);
   assert.equal(pay.net,7700);
   run({type:'savePayrollDraft',month,castId:'cast1'},now,admin);
-  run({type:'finalizePayroll',month,castId:'cast1'},now,admin);
+  run({type:'finalizePayroll',month,castId:'cast1',expectedNet:pay.net},now,admin);
   assert.throws(()=>run({...row,attendanceId}),/確定/);
   run({type:'saveAttendanceItems',items:[]},now,admin);
   assert.equal(validateSnapshot(state).payroll.records[0].snapshot.net,7700);
@@ -159,7 +159,7 @@ test('pending attendance blocks payroll finalization until the manager records a
   const finalize = {type:'finalizePayroll',month,castId:'cast1'};
   assert.throws(() => apply(payroll,finalize,now + 32 * minute,admin),/未確認の勤怠/);
   applyCastSelfCommand(payroll,{...reject,attendanceId:next.id,reason:'誤打刻のため除外'},now + 33 * minute,manager);
-  payroll = apply(payroll,finalize,now + 33 * minute,admin);
+  payroll = apply(payroll,{...finalize,expectedNet:previewPayroll(payroll,getPayrollDraft(payroll,month,'cast1')).net},now + 33 * minute,admin);
   assert.throws(() => applyCastSelfCommand(payroll,clockIn,now + 34 * minute,first,()=>'new'),/給与を確定/);
   const final = getPayrollDraft(payroll,month,'cast1');
   assert.deepEqual(final.snapshot.work,[]);

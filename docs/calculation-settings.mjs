@@ -1,4 +1,5 @@
 import { isPersonalSalesDiscountMode } from './personal-sales.mjs';
+import { stockUsesCostYen } from './inventory-operations.mjs';
 
 const rateDivisor = 10_000;
 export const defaultItemTaxRateBps = 1_000;
@@ -103,7 +104,8 @@ export function castAllocationShare(total, count, index, rule) {
 
 export function castLineCost(line, index, rule) {
   if (!Array.isArray(line.stockUses)) return undefined;
-  const cost = Math.round(line.stockUses.reduce((sum,use) => sum + use.quantity * use.unitCost,0));
+  if (line.stockUses.some(({quantity,unitCost}) => !Number.isFinite(quantity) || !Number.isFinite(unitCost))) return undefined;
+  const cost = stockUsesCostYen(line.stockUses);
   if (!Number.isSafeInteger(cost) || cost < 0) return undefined;
   return castAllocationShare(cost,line.castIds.length,index,rule);
 }

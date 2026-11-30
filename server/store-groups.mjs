@@ -1,4 +1,5 @@
 import { emailAddress, prepared, resultRow } from './db-queries.mjs';
+import { securityBatch, securityRow } from './security-events.mjs';
 import { requireCondition } from './policy.mjs';
 
 const ownerGuard = 'EXISTS (SELECT 1 FROM np_groups g WHERE g.id = ? AND g.owner_uid = ?)';
@@ -35,7 +36,7 @@ export function groupInviteAcceptance(db, actor) {
 }
 
 export async function listStoreGroups(db, actor) {
-  const [, , groups, stores, members, invites, attachable] = await db.batch([
+  const [, , groups, stores, members, invites, attachable] = await securityBatch(db,actor,'accept-group-invitation',[
     ...groupInviteAcceptance(db, actor),
     prepared(db, `SELECT g.id, g.name, CASE WHEN g.owner_uid = ? THEN 'owner' ELSE m.role END AS role
       FROM np_groups g LEFT JOIN np_group_members m ON m.group_id = g.id AND m.uid = ?
@@ -63,14 +64,14 @@ export async function listStoreGroups(db, actor) {
 
 export async function createStoreGroup(db, actor, name) {
   const group = { id: crypto.randomUUID(), name: groupName(name), role: 'owner' };
-  await resultRow(db, 'INSERT INTO np_groups (id, name, owner_uid, created_at) VALUES (?, ?, ?, ?) RETURNING id',
+  await securityRow(db,actor,'create-group', 'INSERT INTO np_groups (id, name, owner_uid, created_at) VALUES (?, ?, ?, ?) RETURNING id',
     group.id, group.name, actor.uid, Date.now());
   return { group };
 }
 
 export async function renameStoreGroup(db, actor, groupId, name) {
   await requireGroupOwner(db, actor, groupId);
-  const row = await resultRow(db, 'UPDATE np_groups SET name = ? WHERE id = ? AND owner_uid = ? RETURNING id',
+  const row = await securityRow(db,actor,'rename-group', 'UPDATE np_groups SET name = ? WHERE id = ? AND owner_uid = ? RETURNING id',
     groupName(name), groupId, actor.uid);
   requireCondition(row, 403, 'group-forbidden', 'グループの管理権限が必要です。');
   return { ok: true };
@@ -79,10 +80,10 @@ export async function renameStoreGroup(db, actor, groupId, name) {
 export async function setGroupStore(db, actor, groupId, storeId, attach) {
   await requireGroupOwner(db, actor, groupId);
   const row = attach
-    ? await resultRow(db, `INSERT INTO np_group_stores (store_id, group_id)
+    ? await securityRow(db,actor,'change-group-store', `INSERT INTO np_group_stores (store_id, group_id)
       SELECT s.id, ? FROM np_stores s WHERE s.id = ? AND s.owner_uid = ? AND ${ownerGuard}
       ON CONFLICT DO NOTHING RETURNING store_id`, groupId, storeId, actor.uid, groupId, actor.uid)
-    : await resultRow(db, `DELETE FROM np_group_stores WHERE store_id = ? AND group_id = ?
+    : await securityRow(db,actor,'change-group-store', `DELETE FROM np_group_stores WHERE store_id = ? AND group_id = ?
       AND ${ownerGuard} RETURNING store_id`, storeId, groupId, groupId, actor.uid);
   requireCondition(row, 409, 'group-store-unavailable',
     attach ? 'グループ未登録で自分が作成した店舗を選択してください。' : 'この店舗はグループに所属していません。');
@@ -94,7 +95,7 @@ export async function inviteGroupMember(db, actor, groupId, emailInput, role) {
   requireRole(role);
   const email = emailAddress(emailInput);
   requireCondition(email !== actor.email, 409, 'group-already-member', '自分のアカウントは招待できません。');
-  const invite = await resultRow(db, `INSERT INTO np_group_invites (id, group_id, email, role, created_at)
+  const invite = await securityRow(db,actor,'invite-group-member', `INSERT INTO np_group_invites (id, group_id, email, role, created_at)
     SELECT ?, ?, ?, ?, ? WHERE ${ownerGuard}
     AND NOT EXISTS (SELECT 1 FROM np_group_members m WHERE m.group_id = ? AND m.email = ?)
     ON CONFLICT (group_id, email) DO UPDATE SET role = excluded.role RETURNING id, email, role`,
@@ -109,15 +110,15 @@ export async function changeGroupMember(db, actor, groupId, uid, role) {
   const args = [groupId, uid, groupId, actor.uid];
   if (role !== undefined) requireRole(role);
   const row = role === undefined
-    ? await resultRow(db, `DELETE FROM np_group_members ${filter}`, ...args)
-    : await resultRow(db, `UPDATE np_group_members SET role = ? ${filter}`, role, ...args);
+    ? await securityRow(db,actor,'change-group-member', `DELETE FROM np_group_members ${filter}`, ...args)
+    : await securityRow(db,actor,'change-group-member', `UPDATE np_group_members SET role = ? ${filter}`, role, ...args);
   requireCondition(row, 404, 'group-member-not-found', 'グループのメンバーが見つかりません。');
   return { ok: true };
 }
 
 export async function revokeGroupInvite(db, actor, groupId, inviteId) {
   await requireGroupOwner(db, actor, groupId);
-  const row = await resultRow(db, `DELETE FROM np_group_invites WHERE group_id = ? AND id = ?
+  const row = await securityRow(db,actor,'revoke-group-invitation', `DELETE FROM np_group_invites WHERE group_id = ? AND id = ?
     AND ${ownerGuard} RETURNING id`, groupId, inviteId, groupId, actor.uid);
   requireCondition(row, 404, 'group-invite-not-found', 'グループの招待が見つかりません。');
   return { ok: true };

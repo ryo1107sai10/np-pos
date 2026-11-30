@@ -120,6 +120,24 @@ function journalRows(sale,{date,number,storeName,daily}) {
   });
 }
 
+function refundJournal(record,date,number,storeName) {
+  const sale = ticketSale(record.receipt,record.date);
+  // The sale's deposit was originally booked as a liability application.
+  // A genuine refund returns money via its original physical tender, not to
+  // an advance account. Unpaid receivables are reversed without cash out.
+  sale.tenders = new Map(Object.entries(record.refundPayments));
+  const receivable = (record.receipt.payments ?? []).filter(({method})=>method === 'receivable')
+    .reduce((sum,{amount})=>sum + amount,0);
+  if (receivable) sale.tenders.set('receivable',receivable);
+  const rows = journalRows(sale,{date,number,storeName,daily:false}).map((row) => [
+    ...row.slice(0,4),
+    row[10],'',row[11],row[12],row[13],row[14],
+    row[4],row[6],row[7],row[8],row[9],
+    `NP POS｜${storeName}｜実返金 No. ${record.ticketNumber}｜元営業日 ${record.date}｜${record.id}`,
+  ]);
+  return {rows,total:sale.total};
+}
+
 function daySales(day) {
   if (day.ticketDataComplete === false) {
     if (day.current?.sales === 0) return [];
@@ -143,10 +161,10 @@ export function buildFreeeCsv(period,{mode,storeName='店舗',storeId=storeName}
   const rows = [freeeJournalColumns];
   const numbers = new Set();
   for (const day of period.days) {
-    const sales = daySales(day);
-    if (!sales.length) continue;
+    const sales = [...daySales(day),...(day.refundedReceipts ?? []).map(({receipt})=>ticketSale(receipt,day.date))]
+      .filter(({total})=>total > 0);
     const daily = mode === 'daily';
-    const groups = daily ? [combineSales(sales)] : sales;
+    const groups = daily && sales.length ? [combineSales(sales)] : sales;
     for (const sale of groups) {
       if (!daily && (!Number.isSafeInteger(sale.number) || sale.number < 1)) {
         throw new Error(`${day.date}の確定伝票の番号を確認してください。`);
@@ -158,6 +176,17 @@ export function buildFreeeCsv(period,{mode,storeName='店舗',storeId=storeName}
       salesTotal += sumAmounts(groupsToCredits(sale.taxes));
       journalCount++;
       rows.push(...journal);
+    }
+    for (const record of day.actualRefunds ?? []) {
+      const slot = storeNamespace(JSON.stringify([storeId,record.id]));
+      const number = day.date.replaceAll('-','') + '4' + String(slot).padStart(6,'0');
+      if (numbers.has(number)) throw new Error(`${day.date}に同じ返金出力番号があるため、CSVを作成できません。`);
+      numbers.add(number);
+      const refund = refundJournal(record,day.date,number,storeName);
+      if (!refund.total) continue;
+      salesTotal -= refund.total;
+      journalCount++;
+      rows.push(...refund.rows);
     }
   }
   return { csv:encodeCsv(rows), salesTotal, journalCount };

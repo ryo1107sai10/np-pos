@@ -22,6 +22,7 @@ function groupOwnerActions(group, attachable, demo, {escape,button}) {
       ${button('招待を取り消す','cloud-group-invite-remove',{id,tone:'quiet'})}
     </div></li>`).join('');
   return `<section class="np-cloud-card"><h3>グループの設定</h3>
+    ${demo ? '' : button('権限変更履歴','security-audit-group',{id:group.id,tone:'quiet'})}
     <div class="np-cloud-form-row">
       <label class="field"><span>グループ名</span><input name="group-name" maxlength="60" value="${escape(group.name)}"></label>
       ${button('名前を保存','cloud-group-rename')}

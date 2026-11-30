@@ -129,7 +129,7 @@ test('cancellation and reopening create a fresh numbering sequence, including an
   const ticketId = state.tickets[0].id;
   state = print(state,'check');
   state = print(payCash(state),'receipt');
-  state = step(state,{type:'cancelSettlement',ticketId,reason:'会計訂正'});
+  state = step(state,{type:'cancelSettlement', mode:'accountingCorrection',ticketId,reason:'会計訂正'});
   assert.throws(() => print(state,'receipt'), /会計確定済み/);
   state = step(state,{type:'reopenTicket',ticketId,reason:'会計を修正',tableIds:['a1']});
   state = print(state,'check');

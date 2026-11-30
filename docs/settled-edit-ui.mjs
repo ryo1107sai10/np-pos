@@ -20,10 +20,10 @@ export function renderSettledContents(ticket,draft,state,{escape,methodSelect}) 
       ${((line.stockUses?.length && line.providedAt == null) || line.category === '延長') ? '<label class="inline-check"><input type="checkbox" name="returnCorrectedStock">未提供分の在庫を戻す</label>' : ''}
       ${line.lineDiscount ? `<p class="field-help">明細値引きの条件を引き継ぎます。訂正前の値引き額は ${getOrderLineDiscountAmount(line).toLocaleString('ja-JP')}円です。</p>` : ''}` : ''}
     ${label('訂正後の伝票値引き（円）',`<input name="correctedDiscount" type="number" min="0" max="100000000" value="${draft.discount ?? ticket.discount}" required>`)}
-    ${label('差額を処理した決済方法',methodSelect('adjustmentMethod',draft.adjustmentMethod ?? ticket.payments[0]?.method))}
+    ${label('誤記訂正する決済方法',methodSelect('adjustmentMethod',draft.adjustmentMethod ?? ticket.payments[0]?.method))}
     <div class="result-bar" data-settled-preview aria-live="polite"></div>
     ${label('訂正理由',`<textarea name="reason" maxlength="120" rows="2" required>${escape(draft.reason ?? '')}</textarea>`)}
-    <p class="field-help">追加のお支払い・返金を受け付けた決済方法で処理してから記録してください。会計時の決済加算は引き継ぎます。</p>`;
+    <p class="field-help">この操作は帳簿上の誤記訂正として元の営業日の金額を修正します。実際の資金移動を伴う全額返金は会計取消から記録してください。実際の部分返金・追加受取はこの訂正画面の対象外です。会計時の決済加算は引き継ぎます。</p>`;
 }
 
 export function readSettledContents(form,draft) {

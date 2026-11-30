@@ -9,7 +9,8 @@ export const cashMovementCategories = Object.freeze({
 });
 
 export function cashMovementCategoryLabel(entry) {
-  return isVaultDailyPay(entry) ? '日払い（金庫）' : cashMovementCategories[entry.kind]?.[entry.category] ?? 'その他';
+  return entry.settlementRefundId ? '会計返金（レジ）'
+    : isVaultDailyPay(entry) ? '日払い（金庫）' : cashMovementCategories[entry.kind]?.[entry.category] ?? 'その他';
 }
 
 const cashOperators = new Set(['admin', 'manager']);
@@ -43,6 +44,9 @@ export function isValidCashMovement(entry) {
     && validCashAccountMetadata(entry)
     && (entry.stockPurchaseId === undefined || (validText(entry.stockPurchaseId, 128, true)
       && entry.kind === 'expense' && entry.category === 'purchase'))
+    && (entry.settlementRefundId === undefined || (validText(entry.settlementRefundId,128,true)
+      && entry.kind === 'withdrawal' && entry.category === 'other' && entry.cashAccountId === undefined
+      && entry.stockPurchaseId === undefined && entry.voidedAt === undefined))
     && (entry.voidedAt === undefined || (Number.isSafeInteger(entry.voidedAt) && entry.voidedAt >= entry.at && validText(entry.voidReason,120,true)))
     && validText(entry.actor?.id, 256, true) && validText(entry.actor?.label, 320, true) && cashOperators.has(entry.actor?.role);
 }
@@ -87,7 +91,8 @@ export function totalCashMovements(entries) {
 export function editableCashMovement(state, id) {
   if (state.payroll?.dailyPays?.some(({cashMovementId}) => cashMovementId === id)) return null;
   const movement = getCashMovement(state,id);
-  return movement?.voidedAt == null && movement?.cashAccountKind !== 'vault' ? movement : null;
+  return movement?.voidedAt == null && movement?.cashAccountKind !== 'vault' && !movement?.settlementRefundId
+    && !state.cancelledSettlements?.some(({cashMovementId}) => cashMovementId === id) ? movement : null;
 }
 
 export function getRecoveryRows(state, businessDate) {

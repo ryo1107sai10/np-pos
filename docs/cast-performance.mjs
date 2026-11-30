@@ -33,8 +33,8 @@ export function getCastPerformance(state, castId, date) {
   let incomplete = false;
   for (const record of state.closedDays) {
     if (!record.date.startsWith(month)) continue;
-    const history = record.ticketSnapshots ?? [];
-    for (const ticket of history) if (settled.has(ticket.status)) sales.set(ticket.id,ticket);
+    const history = (record.ticketSnapshots ?? []).filter(({status})=>settled.has(status));
+    for (const ticket of history) sales.set(ticket.id,ticket);
     if (history.length < (record.tickets ?? history.length)
         && !(record.date === state.day.date && state.tickets.filter(({status})=>settled.has(status)).length >= record.tickets)) {
       // The older summary already includes all tickets for its day.

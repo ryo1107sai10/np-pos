@@ -21,7 +21,7 @@ import { normalizeRolePolicy, roleAllowsCommand } from './role-policy.mjs';
 import { getPersonalSalesDiscountMode, isPersonalSalesDiscountMode, personalSalesAdjustmentDetails,
   recordPersonalSalesAdjustment } from './personal-sales.mjs';
 import { saveCashAccounts } from './cash-accounts.mjs';
-import { replayPurchaseCancellation } from './inventory-operations.mjs';
+import { replayPurchaseCancellation, stockMovementValuation, weightedStockUnitCost } from './inventory-operations.mjs';
 import { businessDate, normalizeRegisterSettings, openingCashSuggestion, operationBusinessDate, registerCutoff } from './register-config.mjs';
 import { applyShiftCommand } from './shifts.mjs';
 import { applySetSchedule, isValidInitialSetSchedule } from './set-schedule.mjs';
@@ -473,15 +473,10 @@ export function getTicketTableLabels(state, ticket) {
 function newStockMovement(state, stock, amount, kind, reason, now, ticketId = null, sourceLineId = null, unitCost = stock.unitCost) {
   const quantity = decimalUnits(stock.quantity) + decimalUnits(amount);
   assert(quantity >= 0, `${stock.name}の在庫が不足しています。`);
-  const oldValue = stock.value;
-  if (amount !== 0) {
-    const newValue = quantity === 0 ? 0 : Math.max(0, oldValue + amount * unitCost);
-    stock.quantity = quantity / movementScale;
-    stock.value = Math.round(newValue * movementScale) / movementScale;
-    stock.unitCost = quantity > 0 ? Math.round(stock.value / stock.quantity * movementScale) / movementScale : stock.unitCost;
-  }
+  const {cost,valueChange,...valuation} = stockMovementValuation(stock,amount,unitCost);
+  Object.assign(stock,valuation);
   const movement = { id: createId(state, 'stock'), stockId: stock.id, stockName: stock.name, quantity: amount,
-    unit: stock.unit, unitCost, cost: Math.abs(oldValue - stock.value), valueChange: stock.value - oldValue,
+    unit: stock.unit, unitCost, cost, valueChange,
     reason, kind, at: now, date: state.day.date, ticketId, sourceLineId };
   state.movements.unshift(movement);
   return movement;
@@ -555,8 +550,8 @@ function reconcileEditedLineStock(state, ticket, original, updated, now) {
     const unitCost = target > current ? stock.unitCost : use.unitCost;
     newStockMovement(state,stock,(current - target) / movementScale,target > current ? 'order' : 'return',
       `${original.name}の数量訂正`,now,ticket.id,original.id,unitCost);
-    const average = current && target > current ? (current * use.unitCost + (target - current) * unitCost) / target : unitCost;
-    return {stockId,quantity:target / movementScale,unitCost:Math.round(average * movementScale) / movementScale};
+    const average = current && target > current ? weightedStockUnitCost(current,use.unitCost,target - current,unitCost) : unitCost;
+    return {stockId,quantity:target / movementScale,unitCost:average};
   }).filter((use) => use?.quantity > 0);
 }
 
@@ -775,6 +770,13 @@ function doOpen(state, action, now) {
   if (previous && !previous.ticketSnapshots && state.tickets.length) {
     previous.ticketSnapshots = snapshotClosedTickets(state);
   }
+  // A close created by an older app may still have its void tickets in the
+  // current-day state. Preserve them before the new business day clears it.
+  if (previous?.ticketSnapshots) {
+    const archived = new Set(previous.ticketSnapshots.map(({id}) => id));
+    previous.ticketSnapshots.push(...snapshotClosedTickets(state)
+      .filter(({id,status}) => status === 'void' && !archived.has(id)));
+  }
   state.tickets = [];
   const openingCash = money(action.openingCash,'釣銭準備金');
   const openingExpected = openingCashSuggestion(state,date);
@@ -883,14 +885,18 @@ function snapshotSettledTicket(state, ticket, people) {
   for (const line of snapshot.lines) {
     line.castNames ??= line.castIds.map((id) => people.get(id) ?? id);
   }
-  snapshot.settlement ??= calculateQuote(ticket);
+  if (ticket.status === 'paid' || ticket.status === 'departed') snapshot.settlement ??= calculateQuote(ticket);
   return snapshot;
 }
 
 function snapshotClosedTickets(state) {
   const people = castNamesById(state);
-  return state.tickets.filter(({status}) => status === 'paid' || status === 'departed')
+  return state.tickets.filter(({status}) => status === 'paid' || status === 'departed' || status === 'void')
     .map((ticket) => snapshotSettledTicket(state, ticket, people));
+}
+
+function settledSnapshots(day) {
+  return (day.ticketSnapshots ?? []).filter(({status}) => status === 'paid' || status === 'departed');
 }
 
 function correctionReason(reason, actor) {
@@ -1023,7 +1029,7 @@ function correctSettledContents(state, action, now, actor) {
 
   const closed = state.closedDays.find((day) => day.date === date);
   const closedTicket = closed?.ticketSnapshots?.find(({id}) => id === ticket.id);
-  assert(!closed || (closedTicket && closed.ticketSnapshots.length === closed.tickets && Number.isSafeInteger(closed.sales)),
+  assert(!closed || (closedTicket && settledSnapshots(closed).length === closed.tickets && Number.isSafeInteger(closed.sales)),
     '締め日報の伝票明細が不足しています。');
   const original = ticket.lines.find(({id}) => id === action.lineId);
   const changed = revised.lines.find(({id}) => id === action.lineId);
@@ -1077,7 +1083,7 @@ function correctSettledContents(state, action, now, actor) {
     closed.sales += change;
     updateClosedPaymentTotals(state,closed,difference);
     const dayCommission = new Map();
-    for (const row of closed.ticketSnapshots.flatMap(({settlement}) => settlement?.commission ?? [])) {
+    for (const row of settledSnapshots(closed).flatMap(({settlement}) => settlement?.commission ?? [])) {
       addCommission(dayCommission,row.castId,row.sales,row.amount,Math.round(row.points * pointsScale));
     }
     closed.commission = outputCommission(dayCommission);
@@ -1116,9 +1122,10 @@ function reverseSettlement(state, ticket, action, now, actor, date = state.day.d
     '会計に対応する売掛記録が見つかりません。');
   assert(!receivable?.collections.length, '回収済みの金額がある売掛会計は取り消せません。');
   const receipt = snapshotSettledTicket(state, ticket, castNamesById(state));
-  const preserveProvided = Boolean(ticket.reopenedFrom || state.closedDays.some((day) => day.date === date));
   const restockedLineIds = [];
-  for (const line of ticket.lines.filter((row) => row.cancelledAt === null && (!preserveProvided || row.providedAt == null))) {
+  // Reversing money is not physical return of a served item. Only release
+  // outstanding reservations, including for a same-day cancellation.
+  for (const line of ticket.lines.filter((row) => row.cancelledAt === null && row.providedAt == null)) {
     if (line.stockUses?.length) restockedLineIds.push(line.id);
     for (const use of line.stockUses ?? []) {
       assert(use.quantity > 0 && Number.isFinite(use.unitCost) && use.unitCost >= 0, '出庫時の在庫記録を確認してください。');
@@ -1128,10 +1135,46 @@ function reverseSettlement(state, ticket, action, now, actor, date = state.day.d
     }
   }
   state.cancelledSettlements ??= [];
-  state.cancelledSettlements.unshift({ id: createId(state, 'settlement-cancel'), ticketId: ticket.id,
-    ticketNumber: ticket.number, date, at: now, reason, receipt, ...(preserveProvided && {restockedLineIds}) });
+  const record = { id: createId(state, 'settlement-cancel'), ticketId: ticket.id,
+    ticketNumber: ticket.number, date, at: now, reason, receipt, restockedLineIds,
+    mode: action.mode };
+  state.cancelledSettlements.unshift(record);
+  if (record.mode === 'actualRefund') {
+    record.refundDate = state.day.date;
+    record.refundPayments = getCancellationRefundPayments(receipt);
+    // The cash withdrawal is part of this cancellation and cannot be edited
+    // as an unrelated expense or manual cash movement.
+    if (record.refundPayments.cash > 0) {
+      const movement = createCashMovement(state,{kind:'withdrawal',category:'other',
+        amount:record.refundPayments.cash,reason,destination:`伝票 No. ${ticket.number} の返金`},
+      now,actor,() => createId(state,'cash'));
+      movement.settlementRefundId = record.id;
+      record.cashMovementId = movement.id;
+      (state.cashMovements ??= []).push(movement);
+    }
+  }
   if (receivable) receivable.cancelledAt = now;
   clearSettlement(ticket,now);
+}
+
+export function getCancellationRefundPayments(ticket) {
+  const payments = {cash:0,card:0,qr:0};
+  for (const payment of ticket.payments ?? []) {
+    if (Object.hasOwn(payments,payment.method)) payments[payment.method] += payment.amount;
+  }
+  for (const deposit of ticket.deposits ?? []) {
+    if (Object.hasOwn(payments,deposit.method)) payments[deposit.method] += depositGrossAmount(deposit);
+  }
+  return payments;
+}
+
+export function getRefundTotals(state,date) {
+  const totals = {cash:0,card:0,qr:0};
+  for (const record of state.cancelledSettlements ?? []) {
+    if (record.mode !== 'actualRefund' || record.refundDate !== date) continue;
+    for (const method of methods) totals[method] += record.refundPayments[method];
+  }
+  return totals;
 }
 
 function cancelSettledTicket(state,action,now,actor) {
@@ -1139,20 +1182,33 @@ function cancelSettledTicket(state,action,now,actor) {
   const entry = findSettledCustomerTicket(state,action.ticketId);
   assert(entry,'確定した会計を選択してください。');
   const {ticket,date} = entry;
+  const mode = action.mode;
+  assert(['accountingCorrection','actualRefund'].includes(mode),'画面を更新して会計取消の区分を選択してください。');
+  if (mode === 'actualRefund') {
+    currentDay(state);
+    assert(state.day.date >= date,'返金の営業日が元会計日より前です。');
+    const refund = getCancellationRefundPayments(ticket);
+    assert(totalOf(ticket.payments) + totalDepositsReceived(ticket.deposits) === calculateQuoteIfNeeded(ticket).total,
+      '会計額と元の支払記録が一致しません。');
+    assert(Object.values(refund).every((amount)=>Number.isSafeInteger(amount) && amount >= 0)
+      && Object.values(refund).some((amount)=>amount > 0),'実際に返金する受取額を確認してください。');
+    assert(refund.cash === 0 || summary(state).expectedCash >= refund.cash,'レジの理論残高を超える現金返金は記録できません。');
+  }
   assert(action.expectedRevision === undefined || action.expectedRevision === (ticket.settlementRevision ?? 0),
     '会計が更新されました。取消対象を開き直してください。');
   assert(action.expectedPaymentsCorrectedAt === undefined || action.expectedPaymentsCorrectedAt === (ticket.paymentsCorrectedAt ?? 0),
     '支払方法が更新されました。取消対象を開き直してください。');
-  const closed = state.closedDays.find((day) => day.date === date);
-  if (!closed) return reverseSettlement(state,ticket,action,now,actor);
-  const archived = closed.ticketSnapshots?.find(({id}) => id === ticket.id);
-  assert(archived && closed.ticketSnapshots.length === closed.tickets
-    && closed.ticketSnapshots.reduce((total,row) => total + calculateQuoteIfNeeded(row).total,0) === closed.sales,
-  '締め日報の伝票明細が不足しています。');
   const settlement = calculateQuoteIfNeeded(ticket);
   assert(!(state.payroll?.records ?? []).some(({month,castId,status}) => status === 'final' && month === date.slice(0,7)
     && settlement.commission.some((row) => row.castId === castId && (row.amount || row.sales || row.points))),
   '確定給与に影響する会計の一括取消はできません。給与を保持できる訂正方法を選択してください。');
+  const closed = state.closedDays.find((day) => day.date === date);
+  if (!closed) return reverseSettlement(state,ticket,action,now,actor);
+  const archived = closed.ticketSnapshots?.find(({id}) => id === ticket.id);
+  const settled = settledSnapshots(closed);
+  assert(archived && settled.length === closed.tickets
+    && settled.reduce((total,row) => total + calculateQuoteIfNeeded(row).total,0) === closed.sales,
+  '締め日報の伝票明細が不足しています。');
   assert(Number.isSafeInteger(closed.expectedCash) && Number.isSafeInteger(closed.actualCash)
     && calculateQuoteIfNeeded(archived).total === settlement.total,'締め日のレジ残高または会計額を確認してください。');
   const cash = totalOf(ticket.payments.filter(({method}) => method === 'cash'))
@@ -1167,7 +1223,10 @@ function cancelSettledTicket(state,action,now,actor) {
   for (const field of ['sales','guests','tickets','commission','payments','receivableSales','depositsApplied','depositsReceived','tenderPayments']) {
     closed[field] = totals[field];
   }
-  closed.expectedCash -= cash;
+  // Actual refunds keep the original receipt as physical income; the new
+  // withdrawal belongs to the refund day. Only a bookkeeping correction
+  // restates the original drawer's theoretical balance.
+  if (mode === 'accountingCorrection') closed.expectedCash -= cash;
   closed.discrepancy = closed.actualCash - closed.expectedCash;
 }
 
@@ -1241,6 +1300,8 @@ function reopenTicket(state, ticket, action, now, actor, record) {
   ticket.departedAt = null;
   ticket.autoExtensionResumedAt = now;
   delete ticket.voidRestockedLineIds;
+  delete ticket.voidedAt;
+  delete ticket.voidReason;
   if (record) {
     record.reopenedTicketId = ticket.id;
     record.reopenedAt = now;
@@ -1404,7 +1465,6 @@ function doSaveLayout(state, { areas, tables }, allowSampleTableIds = false) {
     }
     assert(capacity >= ticket.guests, `伝票 No. ${ticket.number} の利用人数より合計定員が少なくなります。`);
   }
-
   state.layoutAreas = layout.areas;
   state.archivedTables = [...archive, ...existing.filter((table) => !updatedById.has(table.id))];
   state.tables = [...existing.map((table) => updatedById.get(table.id)).filter(Boolean),
@@ -1777,7 +1837,7 @@ function reduce(state, action, now, actor) {
     const record = next.cancelledSettlements?.find(({id,ticketId}) =>
       ticketId === action.ticketId && (action.cancellationId === undefined || action.cancellationId === id));
     assert(action.cancellationId === undefined || record,'会計の取消履歴を確認してください。');
-    if (record && record.date !== next.day.date) reopenArchivedTicket(next,record,action,now);
+    if (record && (record.date !== next.day.date || record.mode === 'actualRefund')) reopenArchivedTicket(next,record,action,now);
     else reopenTicket(next,findTicket(next,action.ticketId),action,now,actor,record);
     return next;
   }
@@ -1977,6 +2037,8 @@ function reduce(state, action, now, actor) {
     }
     case 'void':
       canCancel(ticket);
+      if (action.reason !== undefined) ticket.voidReason = operationalReason(action.reason,'伝票の取消理由');
+      ticket.voidedAt = now;
       ticket.voidRestockedLineIds = [];
       if (action.returnStock) {
         for (const line of ticket.lines.filter((entry) => entry.cancelledAt === null && entry.providedAt === null)) {
@@ -2041,6 +2103,18 @@ export function summary(state) {
       totals.commission.forEach((entry) => addCommission(earned, entry.castId, entry.sales, entry.amount,
         Math.round(entry.points * pointsScale)));
     }
+  }
+  // These receipts genuinely took place. A later refund removes their sales
+  // and commission from the original day, but not the historical takings.
+  for (const record of state.cancelledSettlements ?? []) {
+    if (record.mode !== 'actualRefund' || record.date !== state.day.date) continue;
+    for (const payment of record.receipt.deposits) {
+      if (Object.hasOwn(depositsReceived,payment.method)) depositsReceived[payment.method] += depositGrossAmount(payment);
+    }
+    for (const payment of record.receipt.payments) {
+      if (Object.hasOwn(tenderPayments,payment.method)) tenderPayments[payment.method] += payment.amount;
+    }
+    depositsApplied += totalDepositsReceived(record.receipt.deposits);
   }
   const payments = Object.fromEntries(methods.map((method) => [method, tenderPayments[method] + depositsReceived[method]]));
   return { sales, receivableSales, recoveries, recoveryRows, guests, tickets, occupied, totalTables: state.tables.length,

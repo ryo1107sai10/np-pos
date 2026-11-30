@@ -1,6 +1,7 @@
+import { renderSecurityAudit } from './security-audit-ui.mjs';
 import { apply, businessDate, createDemo, discountReasonCodes, exportStoreConfiguration, getItemCommission, getLayoutAreas, getLayoutTables, getManagerDiscountLimit, getOverdueExtensionCount, getTableLabel, getTicketForTable, getTicketTableLabels, maxOverdueExtensionCount, parseStoreConfiguration, quote, summary, tableStatus, yen } from './engine.mjs';
 import { icon } from './icons.mjs';
-import { orderTaxOverrideRates, previewSettledContents } from './engine.mjs';
+import { getCancellationRefundPayments, orderTaxOverrideRates, previewSettledContents } from './engine.mjs';
 import { readSettledContents, renderSettledContents } from './settled-edit-ui.mjs';
 import { renderCashReportPrint, renderDailyReportPrint, renderReport } from './reports.mjs';
 import { buildCommissionCsv, getCommissionReport } from './commission-report.mjs';
@@ -881,7 +882,8 @@ function renderDetail(notices, now) {
     <ul class="ticket-lines">${lines.length ? lines.map((line) => `<li class="ticket-line"><span class="line-desc">${escape(line.name)} <em>×${line.quantity}</em>${line.castIds.length ? `<small>${lineStaffNames(line)}</small>` : ''}${line.autoExtension ? '<small>自動延長</small>' : ''}${orderLineAdjustments(line)}</span><span class="money">${yen(line.total - getOrderLineDiscountAmount(line))}</span>${renderTicketLineControls(ticket,line)}</li>`).join('') : '<li class="lines-empty">注文明細はありません。</li>'}</ul>
     ${totalRows(q,{settlement:settled})}${pending}
     <div class="mini-tools">${!settled ? `${button('前受金','deposit',{glyph:'wallet',tone:'quiet',id:ticket.id})}${button('値引き','discount',{glyph:'minus',tone:'quiet',id:ticket.id})}${button('個人売上を調整','personal-sales-adjustment',{glyph:'users',tone:'quiet',id:ticket.id})}${quickItem ? button(escape(quickItem.name),'order',{glyph:'plus',tone:'quiet',id:ticket.id,data:'data-product="highball"'}) : ''}${button('卓履歴','seat-history',{glyph:'history',tone:'quiet',id:ticket.id})}${printButton(ticket,state.day.date,'check','確認伝票を印刷',{tone:'quiet'})}` : ''}${ticketAuditButton(ticket,state.day.date)}</div>
-    <div class="detail-actions">${!settled ? `${button('注文','order',{glyph:'plus',tone:'secondary',id:ticket.id})}${button('延長','extend',{glyph:'clock',id:ticket.id,disabled:!extensionPlans().length})}${button('会計へ進む','settle',{glyph:'arrow-right',tone:'primary',id:ticket.id,cls:'btn-block',disabled:Boolean(requested)})}` : `${button('会計内訳','receipt',{glyph:'ticket',id:ticket.id,cls:'btn-block'})}${button('退店・卓を解放','depart',{glyph:'checkout',tone:'primary',id:ticket.id,cls:'btn-block'})}`}</div></div></aside>`;
+    <div class="detail-actions">${!settled ? `${button('注文','order',{glyph:'plus',tone:'secondary',id:ticket.id})}${button('延長','extend',{glyph:'clock',id:ticket.id,disabled:!extensionPlans().length})}${button('会計へ進む','settle',{glyph:'arrow-right',tone:'primary',id:ticket.id,cls:'btn-block',disabled:Boolean(requested)})}` : `${button('会計内訳','receipt',{glyph:'ticket',id:ticket.id,cls:'btn-block'})}${button('退店・卓を解放','depart',{glyph:'checkout',tone:'primary',id:ticket.id,cls:'btn-block'})}`}</div>
+    ${!settled && permittedAction('void') ? `<div class="ops-actions">${button('未会計伝票を取消','void',{glyph:'x',tone:'quiet',id:ticket.id})}</div>` : ''}</div></aside>`;
 }
 
 function customerUIApi() {
@@ -930,7 +932,9 @@ function render({ preserveFocus = false } = {}) {
   lastStatuses = state.tables.map((table)=>tableStatus(state,table.id)).join('|');
   lastMinute = dateTime.format(Date.now());
   const model = cloudModel();
-  const banner = renderCloudBanner(model, {escape, icon}) + offlineRestartNotice();
+  const capacityBanner = cloudState.store && cloudState.storage?.warning === true
+    ? `<p class="notice" role="status">保存容量が上限に近づいています（${(cloudState.storage.bytes / 1_048_576).toFixed(1)} MiB / ${(cloudState.storage.maxBytes / 1_048_576).toFixed(1)} MiB）。営業データを消さずに管理者へご相談ください。</p>` : '';
+  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + offlineRestartNotice();
   const now = Date.now();
   let floorNotices = [];
   let visitEndNotices = [];
@@ -957,7 +961,8 @@ function render({ preserveFocus = false } = {}) {
     else if (page === 'customers') view = customerUI.renderCustomers(customerWorkspaceState(),
       {...customerUIApi(),query:customersQuery,filter:customerFilters});
     else if (page === 'tickets') view = renderTicketHistory(state,{escape,icon,yen,role:currentRole(),workspaceId:cloudState.store?.id});
-    else if (page === 'analytics' || page === 'product-sales') view = renderAnalytics(page,state,{escape,icon,yen,range:analyticsRange,laborReport});
+    else if (page === 'analytics' || page === 'product-sales') view = renderAnalytics(page,state,{escape,icon,yen,range:analyticsRange,laborReport,
+      canViewCost:currentRoleAllows('inventory')});
     else if (page === 'payroll') view = payrollUI.renderPayroll(state,{escape,icon,yen,month:payrollMonth,castId:payrollCastId});
     else if (page === 'staff-payroll') {
       const payroll = managedStaffPayroll();
@@ -1860,6 +1865,18 @@ function present(title, body, primary, { submit = true, style = '' } = {}) {
   dialog.innerHTML = `<form id="dialog-form"><header class="modal-head"><h2 id="dialog-title">${title}</h2><button type="button" class="icon-btn" data-action="dismiss" aria-label="閉じる">${icon('x',19)}</button></header><div class="modal-body">${body}<p class="form-error" role="alert" hidden></p></div>${primary ? `<footer class="modal-foot">${button('キャンセル','dismiss',{tone:'quiet'})}${submit ? `<button type="submit" class="btn btn-primary" id="submit-dialog">${primary}</button>` : primary}</footer>` : ''}</form>`;
 }
 
+async function loadSecurityAuditPage() {
+  const active=modal;
+  if (active?.type!=='security-audit'||active.loading) return;
+  active.loading=true; active.failed=''; paintDialog();
+  try {
+    const result=await cloud.listSecurityAudit({groupId:active.groupId,before:active.before});
+    if (modal!==active || !dialog.open || cloudState.user?.uid!==active.uid) return;
+    active.entries.push(...result.events); active.before=result.nextBefore; active.more=Boolean(result.nextBefore);
+  } catch (error) { active.failed=error.message; }
+  finally { active.loading=false; if (modal===active&&dialog.open) paintDialog(); }
+}
+
 async function loadAuditPage() {
   const active = modal;
   if (active?.type !== 'audit-log' || active.loading) return;
@@ -2224,9 +2241,12 @@ function paintDialog(layoutFileInput) {
         '印刷する',{style:'ops-modal np-print-dialog'});
       return;
     }
+    case 'security-audit':
+      present('権限変更履歴',renderSecurityAudit(modal,{escape,button}),null,{style:'ops-modal'}); return;
     case 'audit-log':
       present(modal.registerAuditDate ? 'レジ締めの操作履歴' : modal.ticketAuditId ? '伝票の操作履歴' : '監査ログ',
         (modal.registerAuditDate ? `<p class="form-copy">営業日 ${escape(modal.registerAuditDate)}</p>` : '')
+          + (cloudState.store && currentRole()==='admin' && !modal.ticketAuditId && !modal.registerAuditDate ? button('権限変更履歴','security-audit',{tone:'quiet'}) : '')
           + renderAuditLog(modal,{escape,icon}),null,{style:'ops-modal'});
       return;
     case 'ops-settings': {
@@ -2420,6 +2440,7 @@ function paintDialog(layoutFileInput) {
           ${button('時給を登録','payroll-rate',{glyph:'wallet'})}`,null,{style:'ops-modal'});
         return;
       }
+      modal.expectedNet = pay.net;
       present('給与を確定',`<div class="result-bar"><span>${escape(month)} ／ ${escape(pay.castName)}</span><strong>${yen(pay.net)}</strong></div>
         <p class="form-copy">確定時点の金額を支給明細として保存します。訂正が必要な場合は、翌月の手当または控除で調整してください。</p>`,
         '確定して明細を保存',{style:'ops-modal'});
@@ -2605,23 +2626,46 @@ function paintDialog(layoutFileInput) {
       const info = [labels, `${archived.admittedGuests ?? archived.guests}名`, archived.customer].filter(Boolean).map(escape).join(' · ');
       const header = `<div class="modal-context">${icon('calendar',16)}<strong>${escape(modal.date)}</strong><span>${info}</span></div>`;
       const totals = archived.settlement ?? quote({ ...state, tickets: [archived] }, archived.id);
+      if (archived.status === 'void') {
+        present(`取消済みの伝票 No. ${archived.number}`,header + '<p class="ops-highlight">未会計のまま取消済み。以下は取消時の注文内容で、確定売上には含まれません。</p>'
+          + (archived.voidReason ? `<p class="form-copy">取消理由：${escape(archived.voidReason)}</p>` : '')
+          + receiptBody(archived,totals) + ticketAuditButton(archived,modal.date),null);
+        return;
+      }
       present(`会計内訳 No. ${archived.number}`, header + receiptBody(archived, totals) + receiptActions(archived,modal.date) + ticketAuditButton(archived,modal.date), null);
       return;
     }
     case 'cancel-settlement': {
       const entry = findSettledCustomerTicket(state,id);
       if (!entry) { present('会計を取り消す','<p class="form-copy">最新の会計伝票を開き直してください。</p>',null); return; }
-      const archived = state.closedDays.some(({date}) => date === entry.date);
       const expectedRevision = entry.ticket.settlementRevision ?? 0;
       modal.cancelSettlementDate = entry.date;
       modal.cancelSettlementRevision ??= expectedRevision;
       modal.cancelPaymentRevision ??= entry.ticket.paymentsCorrectedAt ?? 0;
       const total = entry.ticket.settlement?.total ?? quote({...state,tickets:[entry.ticket]},id).total;
-      const corrections = archived ? '<p class="form-copy">元の営業日の売上・確定歩合・支払記録を訂正します。元のレジ実査額は保ち、当日のレジは動かしません。未提供分の在庫を戻します。</p>'
-        : '<p class="form-copy">売上・確定歩合・支払記録を取り消し、注文の在庫を戻します。</p>';
+      const refund = getCancellationRefundPayments(entry.ticket);
+      const refundMethods = ['cash','card','qr'].filter(method => refund[method] > 0)
+        .map(method => `${tenderMethods[method]} ${yen(refund[method])}`).join('・');
       present('会計を取り消す',`${settledTicketContext(entry)}<div class="result-bar"><span>取消対象の会計</span><strong>${yen(total)}</strong></div>
-        ${corrections}<p class="form-copy">会計と支払いの内訳は取消履歴に残ります。実際の返金は、受け付けた決済手段で処理してください。</p>
+        ${label('取消区分',`<select name="cancellationMode" required><option value="">選択してください</option>
+          <option value="accountingCorrection">帳簿上の誤記訂正（実際の資金移動なし）</option>
+          <option value="actualRefund"${state.day.status !== 'open' || !refundMethods ? ' disabled' : ''}>実際に全額返金した（本日の資金移動）</option></select>`)}
+        <p class="form-copy">誤記訂正は元の営業日の受取額も訂正します。実返金では元の受取額を保持し、今日（${escape(state.day.date)}）の返金を記録します。返金額：${escape(refundMethods || '受取済みの返金額なし')}。</p>
+        <p class="form-copy">売上と確定歩合は元の営業日で取り消します。未提供分だけ在庫を戻し、提供済みの商品の消費は保持します。実返金は元の決済方法で全額処理済みの場合に選んでください。カード・QR決済の返金はこの操作で実行されません。</p>
+        ${state.day.status !== 'open' ? '<p class="field-help">返金営業日を開店してから実返金を記録してください。</p>' : ''}
         ${operationReason({title:'会計の取消理由'})}`,'会計取消を確定',{style:'ops-modal'});
+      return;
+    }
+    case 'void': {
+      if (!ticket || ticket.status !== 'open' || state.day.status !== 'open') {
+        present('未会計伝票を取り消す','<p class="form-copy">使用中の未会計伝票を選択してください。</p>',null); return;
+      }
+      if (ticket.deposits.some(({amount})=>amount > 0)) {
+        present('未会計伝票を取り消す','<p class="form-copy">前受金を処理した後に伝票を取り消してください。</p>',null); return;
+      }
+      present('未会計伝票を取り消す',`${headline}<p class="form-copy">卓を空席に戻し、注文・取消理由は履歴に残します。提供済みの商品は在庫に戻りません。</p>
+        <label class="inline-check"><input name="returnStock" type="checkbox" checked>未提供分の在庫を戻す</label>
+        ${operationReason({title:'伝票の取消理由'})}`,'伝票取消を確定',{style:'ops-modal'});
       return;
     }
     case 'cancelled-receipt': {
@@ -2633,7 +2677,10 @@ function paintDialog(layoutFileInput) {
         && (record.date !== state.day.date || current?.status === 'cancelled')
         ? state.day.status === 'open' ? button('伝票を再オープン','reopen-ticket',{id:record.ticketId,glyph:'refresh',tone:'primary',
           data:`data-cancellation-id="${escape(record.id)}"`}) : '<p class="field-help">営業中に伝票を再オープンできます。</p>' : '';
-      present(`取消済みの会計 No. ${record.ticketNumber}`,`<p class="ops-highlight">取消済み · ${escape(record.date)}<br>${escape(record.reason)}</p>
+      const refundInfo = record.mode === 'actualRefund' ? `実返金日：${escape(record.refundDate)} ／ ${['cash','card','qr']
+        .filter(method => record.refundPayments[method] > 0).map(method => `${tenderMethods[method]} ${yen(record.refundPayments[method])}`).join('・') || '返金受取額なし'}`
+        : '帳簿上の訂正';
+      present(`取消済みの会計 No. ${record.ticketNumber}`,`<p class="ops-highlight">取消済み · ${escape(record.date)}<br>${refundInfo}<br>${escape(record.reason)}</p>
         ${receiptBody(receipt,receipt.settlement)}${record.reopenedTicketId ? '<p class="field-help">この会計は再オープン済みです。</p>' : ''}${reopen}
         ${ticketAuditButton(receipt,record.date)}`,null,{style:'ops-modal'});
       return;
@@ -2646,7 +2693,7 @@ function paintDialog(layoutFileInput) {
         present('伝票を再オープン','<p class="form-copy">営業中に取消済みの伝票を開き直してください。</p>',null);
         return;
       }
-      const historical = record && record.date !== state.day.date;
+      const historical = record && (record.date !== state.day.date || record.mode === 'actualRefund');
       const previous = source.tableIds.filter((tableId) => state.tables.some((row) => row.id === tableId) && !getTicketForTable(state,tableId));
       const instructions = historical ? '今日の空席を選ぶと、元の注文を引き継いだ未会計の伝票を今日の伝票番号で開きます。自動延長は停止した状態で始まります。'
         : '空席を選ぶと元の注文を引き継ぎ、取消時に戻した在庫を引き直して未会計の伝票に戻します。';
@@ -3774,6 +3821,14 @@ function clickAction(target) {
   }
   if (action.startsWith('practice-')) { updatePractice(action); return; }
   if (action.startsWith('cloud-')) { void cloudAction(action, target); return; }
+  if (action === 'security-audit' || action === 'security-audit-group') {
+    const groupId=action==='security-audit-group'?id:undefined;
+    if (!cloudState.userVerified || (!groupId && (!cloudState.store || currentRole()!=='admin'))) return;
+    if (groupId && (modal?.type!=='cloud-groups'||modal.demo||!modal.model?.groups.some(g=>g.id===groupId&&g.role==='owner'))) return;
+    openDialog('security-audit',{groupId,uid:cloudState.user?.uid,entries:[],more:false});
+    void loadSecurityAuditPage(); return;
+  }
+  if (action === 'security-audit-more') { void loadSecurityAuditPage(); return; }
   if (action === 'audit-log') {
     const registerAuditDate = target.dataset.registerAudit ? id : undefined;
     if (registerAuditDate && !state.closedDays.some(({date}) => date === registerAuditDate)) return;
@@ -3891,6 +3946,12 @@ function clickAction(target) {
   }
   if (['ticket-note','ticket-end','ticket-set-time','ticket-guests'].includes(action)) {
     if (state.day.status === 'open' && state.tickets.some((entry) => entry.id === id && entry.status === 'open')) {
+      openDialog(action,{ticketId:id});
+    }
+    return;
+  }
+  if (action === 'void') {
+    if (state.day.status === 'open' && state.tickets.some((entry)=>entry.id === id && entry.status === 'open')) {
       openDialog(action,{ticketId:id});
     }
     return;
@@ -4161,7 +4222,7 @@ function clickAction(target) {
   }
   if (action === 'analytics-print' && ['analytics','product-sales'].includes(page) && canOpenPage(page)) {
     const laborReport = page === 'analytics' && currentRole() === 'admin' ? getLaborReport(state,analyticsRange) : null;
-    printWorkspace(renderAnalytics(page,state,{escape,icon,yen,range:analyticsRange,print:true,laborReport}));
+    printWorkspace(renderAnalytics(page,state,{escape,icon,yen,range:analyticsRange,print:true,laborReport,canViewCost:currentRoleAllows('inventory')}));
     return;
   }
   if (['team-performance-csv','team-performance-tsv'].includes(action) && page === 'team-performance' && canOpenPage(page)) {
@@ -4399,7 +4460,7 @@ function clickAction(target) {
     const date = target.dataset.date;
     const archived = state.closedDays.find((day) => day.date === date)?.ticketSnapshots?.find((entry) => entry.id === id);
     const receipt = archived ?? (date === state.day.date ? state.tickets.find((entry) => entry.id === id) : null);
-    if (receipt && ['paid', 'departed'].includes(receipt.status)) openDialog(action, { receipt, date });
+    if (receipt && ['paid', 'departed','void'].includes(receipt.status)) openDialog(action, { receipt, date });
     return;
   }
   if (action === 'cancelled-receipt') {
@@ -4761,7 +4822,7 @@ function submitDialog(form) {
       commit({type:'savePayrollDraft',...payrollUI.readPayrollDraft(form,modal.selection)},'給与の下書きを保存しました。');
       break;
     case 'payroll-finalize':
-      commit({type:'finalizePayroll',...modal.selection},'給与を確定しました。');
+      commit({type:'finalizePayroll',...modal.selection,expectedNet:modal.expectedNet},'給与を確定しました。');
       break;
     case 'payroll-request-pay':
       commit({type:'requestDailyPay',...modal.selection,amount:numeric('dailyPayAmount'),reason:value('reason')},'日払い申請を保存しました。');
@@ -5057,9 +5118,11 @@ function submitDialog(form) {
       break;
     case 'cancel-settlement': {
       const originalDate = modal.cancelSettlementDate;
+      const mode = value('cancellationMode');
+      if (!['accountingCorrection','actualRefund'].includes(mode)) throw new Error('取消区分を選択してください。');
       commit({type:'cancelSettlement',ticketId:id,expectedRevision:modal.cancelSettlementRevision,
-        expectedPaymentsCorrectedAt:modal.cancelPaymentRevision,reason:value('reason')},'会計を取り消しました。',()=>{
-        selected = null; mobileDetails = false; reportDate = originalDate ?? ''; page = 'reports';
+        expectedPaymentsCorrectedAt:modal.cancelPaymentRevision,mode,reason:value('reason')},'会計を取り消しました。',()=>{
+        selected = null; mobileDetails = false; reportDate = mode === 'actualRefund' ? state.day.date : originalDate ?? ''; page = 'reports';
         reportInterval.mode = 'day'; reportExportError = '';
         history.replaceState(null,'','#reports'); window.scrollTo(0,0);
       });
@@ -5075,6 +5138,10 @@ function submitDialog(form) {
     }
     case 'cancel-line':
       commit({type:'cancelLine',ticketId:id,lineId:modal.lineId,returnStock:data.has('returnStock'),reason:value('reason')},'注文を取り消しました。');
+      break;
+    case 'void':
+      commit({type:'void',ticketId:id,returnStock:data.has('returnStock'),reason:value('reason')},
+        '未会計伝票を取り消し、履歴に保存しました。',()=>{selected=null;mobileDetails=false;});
       break;
     case 'record-cash':
       commit({type:'recordCashMovement',kind:value('cashKind'),category:value('cashCategory'),

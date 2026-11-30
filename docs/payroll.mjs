@@ -1,6 +1,7 @@
 import { normalizeEmployeeProfiles, payrollAttendanceItems, replaceAttendanceItems, saveEmployeeProfile } from './payroll-records.mjs';
 import { advancedPayrollBases, calculateAdvancedPayrollRule, ensurePayrollVariableReferences, getPayrollVariables, getPayrollVariableValues,
-  normalizeAdvancedPayrollRule, normalizeFormulaContext, normalizePayrollVariables, savePayrollVariables } from './payroll-formula.mjs';
+  normalizeAdvancedPayrollRule, normalizeFormulaContext, normalizePayrollVariables, savePayrollVariables,
+  calculateExactPayrollStatementItems, currentPayrollCalculationVersion, payrollCalculationVersion } from './payroll-formula.mjs';
 import { getPayrollActualContext } from './payroll-actuals.mjs';
 import { normalizePayrollStatementLayout } from './payroll-statement-layout.mjs';
 import { canDelegatePayroll } from './role-policy.mjs';
@@ -260,11 +261,14 @@ function attendanceWork(state, month, castId, manualWork) {
   return [...work.values()].sort((first, second) => first.date.localeCompare(second.date));
 }
 
-export function calculateStatementItems(settings, hourlyPay, commission, pointPay, context = {}) {
+export function calculateStatementItems(settings, hourlyPay, commission, pointPay, context = {}, version = currentPayrollCalculationVersion) {
   const baseGross = hourlyPay + commission + pointPay;
   check([hourlyPay,commission,pointPay,baseGross].every((amount) => Number.isSafeInteger(amount) && amount >= 0),
     '給与の計算範囲を超えています。');
   const bases = {hourlyPay,commission,pointPay,baseGross,...context};
+  if (payrollCalculationVersion(version) === currentPayrollCalculationVersion) {
+    return calculateExactPayrollStatementItems(settings.statementRules,bases);
+  }
   const computed = [];
   for (const rule of settings.statementRules) {
     const amount = advancedPayrollBases.has(rule.basis) ? calculateAdvancedPayrollRule(rule,computed,bases)
@@ -312,14 +316,26 @@ function ratedWork(state, month, castId, manualWork, includes = () => true) {
 
 function calculateDatedPay(work, {rawCommission,pointUnits}, attendanceItems, settings) {
   const minutes = work.reduce((sum, row) => sum + row.minutes, 0);
-  const hourlyPay = Math.round(work.reduce((sum, row) => sum + row.minutes * row.hourlyRate, 0) / 60);
-  const round = settings.commissionRounding === 'floor' ? Math.floor : Math.round;
-  const commission = round(rawCommission / settings.commissionUnit) * settings.commissionUnit;
+  const hourlyPay = calculatePayrollHourlyPay(work);
+  check(Number.isSafeInteger(rawCommission) && rawCommission >= 0,'歩合の計算範囲を超えています。');
+  const commissionUnit = BigInt(settings.commissionUnit);
+  const commissionNumerator = BigInt(rawCommission);
+  const commission = Number((settings.commissionRounding === 'floor' ? commissionNumerator / commissionUnit
+    : (commissionNumerator * 2n + commissionUnit) / (commissionUnit * 2n)) * commissionUnit);
   const attendancePoints = attendanceItems.reduce((sum,row) => sum + (row.kind === 'points' ? row.amount : 0), 0);
   const totalPointUnits = pointUnits + attendancePoints * 1000;
   check(Number.isSafeInteger(totalPointUnits), 'ポイントの計算範囲を超えています。');
   const pointPay = Number((BigInt(totalPointUnits) * BigInt(settings.pointRate) + 500n) / 1000n);
   return {minutes,hourlyPay,commission,points:totalPointUnits / 1000,pointPay};
+}
+
+export function calculatePayrollHourlyPay(work) {
+  check(work.every(({minutes,hourlyRate}) => Number.isSafeInteger(minutes) && minutes >= 0
+    && Number.isSafeInteger(hourlyRate) && hourlyRate >= 0),'勤務時間と時給を確認してください。');
+  const minuteYen = work.reduce((sum,{minutes,hourlyRate}) => sum + BigInt(minutes) * BigInt(hourlyRate),0n);
+  const hourlyPay = Number((minuteYen + 30n) / 60n);
+  check(Number.isSafeInteger(hourlyPay),'給与の計算範囲を超えています。');
+  return hourlyPay;
 }
 
 export function previewPayroll(state, input) {
@@ -347,7 +363,7 @@ export function previewPayroll(state, input) {
     .reduce((sum,row) => sum + row.amount, 0);
   const advance = manualAdvance + paidDailyPay;
   const net = netPay(hourlyPay,commission,pointPay,allowanceTotal,deductionTotal,advance);
-  return { month, castId, castName:castById(state, castId).name, work, minutes, hourlyPay, rawCommission, commission,
+  return { month, castId, calculationVersion:currentPayrollCalculationVersion, castName:castById(state, castId).name, work, minutes, hourlyPay, rawCommission, commission,
     commissionDetails, points, pointPay, allowances, deductions, statementItems, allowanceTotal, deductionTotal, manualAdvance,
     paidDailyPay, advance, net, settings, ...(formulaContext && {formulaContext}),
     ...(attendanceItems.length && {attendanceItems}), ...(template && {templateName:template.name}),
@@ -528,6 +544,8 @@ export function applyPayrollCommand(state, action, now, actor, services) {
       'この給与期間に未処理の日払いがあります。支給または却下を記録してください。');
     const snapshot = previewPayroll(state, previous);
     check(snapshot.net >= 0, '支給額がマイナスです。手当・控除・日払い済み額を確認してください。');
+    check(Number.isSafeInteger(action.expectedNet),'給与を確定する前に画面を再読み込みし、最新の試算額を確認してください。');
+    check(action.expectedNet === snapshot.net,'支給合計が更新されました。最新の試算を確認してください。');
     Object.assign(previous, { status:'final', finalizedAt:now, snapshot });
     return;
   }
@@ -542,6 +560,7 @@ function normalizeFinalSnapshot(state, record, snapshot) {
   check(isRecord(snapshot) && snapshot.month === record.month && snapshot.castId === record.castId,
     '給与の確定明細を確認してください。');
   const { work, hourlyPay, rawCommission, commission, commissionDetails, points, pointPay, advance, net } = snapshot;
+  const calculationVersion = payrollCalculationVersion(snapshot.calculationVersion);
   const settings = normalizeSettings(snapshot.settings);
   const templateName = snapshot.templateName === undefined ? undefined : text(snapshot.templateName,60,'テンプレート名');
   const templateColumns = snapshot.templateColumns === undefined ? undefined : integer(snapshot.templateColumns,1,4,'支給明細の列数');
@@ -555,7 +574,7 @@ function normalizeFinalSnapshot(state, record, snapshot) {
   const minutes = normalizedWork.reduce((sum, row) => sum + row.minutes, 0);
   const hasFormula = settings.statementRules.some(({basis}) => advancedPayrollBases.has(basis));
   const formulaContext = hasFormula ? normalizeFormulaContext(snapshot.formulaContext,settings.statementRules) : null;
-  const statementItems = calculateStatementItems(settings,hourlyPay,commission,pointPay,{...formulaContext,minutes,points});
+  const statementItems = calculateStatementItems(settings,hourlyPay,commission,pointPay,{...formulaContext,minutes,points},calculationVersion);
   const attendanceItems = snapshot.attendanceItems ?? [];
   check(Array.isArray(attendanceItems) && attendanceItems.length <= 1550,'確定済みの勤怠項目を確認してください。');
   const normalizedAttendanceItems = attendanceItems.map((row) => {
@@ -579,7 +598,8 @@ function normalizeFinalSnapshot(state, record, snapshot) {
       '確定済みの歩合を確認してください。');
     return { name:text(row.name, 120,'歩合の項目'), amount:row.amount, points:row.points };
   });
-  return { month:record.month, castId:record.castId, castName, work:normalizedWork, minutes, hourlyPay, rawCommission, commission,
+  return { month:record.month, castId:record.castId, ...(snapshot.calculationVersion !== undefined && {calculationVersion}),
+    castName, work:normalizedWork, minutes, hourlyPay, rawCommission, commission,
     commissionDetails:detail, points, pointPay, allowances:record.allowances, deductions:record.deductions, statementItems,
     allowanceTotal, deductionTotal, manualAdvance:record.manualAdvance, paidDailyPay, advance, net, settings,
     ...(normalizedAttendanceItems.length && {attendanceItems:normalizedAttendanceItems}),

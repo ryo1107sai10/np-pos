@@ -321,7 +321,12 @@ function tenderBreakdown(current, api, multiple = false) {
   const breakdown = table(api,columns,rows,'lr-tender-table');
   const applied = combinedOnly ? '' : moneyRows([['会計に充当した前受金', current.depositsApplied ?? 0]], api);
   const note = `${multiple ? 'この期間には' : 'この営業日には'}、会計と前受金を合算した受取額が含まれます。`;
-  return panel('支払方法別の入金', `${breakdown}${applied}<p class="lr-report-note">${combinedOnly ? note : '前受金は、決済加算がある場合は加算を含む受取額で集計します。'}</p>`);
+  const refunds = current.refunds ?? {};
+  const refundRows = cashMethods.map(([method,label]) => [`${label}返金`,asNumber(refunds[method])]);
+  const hasRefund = refundRows.some(([,amount])=>amount > 0);
+  return panel('支払方法別の入金', `${breakdown}${applied}
+    ${hasRefund ? moneyRows(refundRows,api) + '<p class="lr-report-note">実返金は返金日に集計します。現金返金は入出金の出金にも含みます。売上の取消は元の会計日に反映します。</p>' : ''}
+    <p class="lr-report-note">${combinedOnly ? note : '前受金は、決済加算がある場合は加算を含む受取額で集計します。'}</p>`);
 }
 
 function cashLedgerHistory(ledger, api, showBusinessDate) {
@@ -338,6 +343,7 @@ function cashLedgerHistory(ledger, api, showBusinessDate) {
       <div class="lr-cash-entry-extra">${item.reason ? `<p>${escape(item.reason)}</p>` : ''}
         <small>${[item.destination ? `相手先 ${item.destination}` : '', actor?.label ? `担当 ${actor.label}` : ''].filter(Boolean).map(escape).join(' · ')}</small>
         ${item.stockPurchaseId ? '<p>在庫の入庫と同時に記録</p>' : ''}
+        ${item.settlementRefundId ? '<p>会計の実返金と連動（個別訂正不可）</p>' : ''}
         ${voided ? `<p>取消済み ／ ${escape(item.voidReason)}</p>` : ''}
         ${api.canEditCash?.(item) ? `<div class="ops-actions"><button type="button" class="btn" data-action="edit-cash-movement" data-id="${escape(item.id)}">訂正</button>
           <button type="button" class="btn" data-action="void-cash-movement" data-id="${escape(item.id)}">入出金を取消</button></div>` : ''}</div>
@@ -453,7 +459,15 @@ function renderDaily(state, api, period, current, controls) {
     const receipt = print ? number : `<button class="lr-link" type="button" data-action="cancelled-receipt"
       data-id="${escape(entry.id)}" aria-label="取消済みの会計 No. ${number}">${number}${icon('chevron-right',14)}</button>`;
     return `<tr><td>${receipt}</td><td class="lr-muted">${timeLabel(entry.at)}</td>
-      <td class="lr-numeric">${yen(entry.receipt.settlement.total)}</td><td>${escape(entry.reason)}</td></tr>`;
+      <td class="lr-numeric">${yen(entry.receipt.settlement.total)}</td><td>${entry.mode === 'actualRefund'
+        ? '実返金日 ' + escape(entry.refundDate) + ' ／ ' : '帳簿上の訂正 ／ '}${escape(entry.reason)}</td></tr>`;
+  });
+  const refundDetailRows = (period.actualRefunds ?? []).map((entry) => {
+    const number = print ? escape(entry.ticketNumber) : `<button class="lr-link" type="button" data-action="cancelled-receipt"
+      data-id="${escape(entry.id)}">No. ${escape(entry.ticketNumber)}${icon('chevron-right',14)}</button>`;
+    return `<tr><td>${number}</td><td>${escape(entry.date)}</td>
+      ${cashMethods.map(([method])=>`<td class="lr-numeric">${yen(entry.refundPayments[method])}</td>`).join('')}
+      <td>${escape(entry.reason)}</td></tr>`;
   });
   const guests = asNumber(current.guests);
   return `<div class="lr-view">
@@ -470,6 +484,8 @@ function renderDaily(state, api, period, current, controls) {
       : empty(api, 'ticket', period.legacy ? '集計の保存がある営業日です' : '会計履歴はまだありません',
         period.legacy ? 'この営業日の会計件数と売上を上の集計で確認できます。' : '会計を確定した伝票がここに表示されます。'), panelCount(receiptRows.length, '件'))}
     ${cancelledRows.length ? panel('会計取消の履歴', table(api,['取消済み伝票','取消時刻','元の会計額','取消理由'],cancelledRows,'ops-cancelled'),panelCount(cancelledRows.length,'件')) : ''}
+    ${refundDetailRows.length ? panel('本日の実返金履歴',table(api,['伝票','元の営業日','現金','カード','QR決済','返金理由'],
+      refundDetailRows,'ops-cancelled'),panelCount(refundDetailRows.length,'件')) : ''}
     ${print ? '' : panel('締め履歴', history || empty(api, 'history', '締め履歴はまだありません', '閉店を確定すると、その営業日の実残高と売上を確認できます。'), panelCount(state.closedDays.length, '件'))}</div>`;
 }
 
@@ -497,7 +513,8 @@ function reportDateFields(state, interval, period, api) {
 
 function renderReportControls(state, interval, period, api) {
   const {escape, icon} = api;
-  const salesDays = period.days.filter(({current}) => asNumber(current.sales) > 0);
+  const salesDays = period.days.filter(({current,actualRefunds,refundedReceipts}) =>
+    asNumber(current.sales) > 0 || actualRefunds?.length || refundedReceipts?.length);
   const needsDetails = salesDays.some(({ticketDataComplete}) => !ticketDataComplete);
   const canExportSales = period.valid && salesDays.length > 0 && !needsDetails;
   const canExportExpenses = period.valid && period.days.some(({current}) => asNumber(current.expenses) > 0);
@@ -536,6 +553,7 @@ function renderReportControls(state, interval, period, api) {
     ${!period.valid ? `<p class="lr-period-note lr-period-error" role="status">${escape(period.error || '集計期間を確認してください。')}</p>`
       : needsDetails ? '<p class="lr-period-note lr-period-error">会計明細が保存されていない営業日が含まれるため、freee向けCSVを出力できません。</p>'
       : canExportSales ? `<p class="lr-period-note">同じ期間の売上をfreeeに取り込む際は、日次集計と伝票別のどちらか一方を使います。
+        実返金がある場合、会計CSVは元の売上日と実返金日に分けて記録します（実返金日には逆仕訳）。
         <a href="https://support.freee.co.jp/hc/ja/articles/204847430" target="_blank" rel="noopener noreferrer">freeeの取込手順</a></p>`
       : canExportReport ? '<p class="lr-period-note">freee向けCSVは、会計確定済みの売上がある期間に出力できます。</p>' : ''}
   </section>`;

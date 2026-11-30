@@ -7,7 +7,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
 import { getLaborReport } from '../docs/labor-report.mjs';
+import { getPayrollDraft, previewPayroll } from '../docs/payroll.mjs';
 import { applyCommand, changeMember, createStore, inviteMember, listAudit, listStores, migrateState, readState } from './database.mjs';
+import { listSecurityEvents } from './security-events.mjs';
 import { createStoreGroup, inviteGroupMember, setGroupStore } from './store-groups.mjs';
 
 const sampleActors = {
@@ -84,16 +86,20 @@ export async function seedRecoveryFixture() {
   const month = date.slice(0,7);
   await step({type:'savePayrollRate',castId:'cast1',effectiveDate:date,hourlyRate:2400});
   await step({type:'savePayrollDraft',castId:'cast1',month,work:[{date,minutes:120}]});
-  await step({type:'finalizePayroll',castId:'cast1',month});
+  await step({type:'finalizePayroll',castId:'cast1',month,
+    expectedNet:previewPayroll(current.state,getPayrollDraft(current.state,month,'cast1')).net});
   const priorDay = new Date(Date.parse(date) - 86_400_000).toISOString().slice(0,10);
   await step({type:'saveStaffPerson',name:'合成スタッフ',role:'manager',profileId,enabled:true});
   const {id:personId} = current.state.staffLabor.people[0];
   await step({type:'saveStaffRate',personId,effectiveDate:priorDay,hourlyRate:2500});
   await step({type:'saveStaffAttendance',personId,date:priorDay,clockInAt:Date.parse(`${priorDay}T20:00:00+09:00`),
     clockOutAt:Date.parse(`${priorDay}T23:00:00+09:00`),breakMinutes:30,reason:'バックアップ検証の合成勤怠'});
-  assert.ok(sqlite.prepare('SELECT count(*) AS n FROM np_state_chunks WHERE store_id = ?').get(storeId).n > 1);
+  assert.ok(sqlite.prepare('SELECT count(*) AS n FROM np_state_sections WHERE store_id = ? AND section = ?').get(storeId,'customers').n > 1);
   const audit = await listAudit(db,owner,storeId);
-  return {sqlite,expected:{storeId,otherStoreId,profileId,revision:current.revision,state:current.state,audit,settlement}};
+  const securityAudit = await listSecurityEvents(db,owner,'store',storeId);
+  const groupAudit = await listSecurityEvents(db,owner,'group',groupId);
+  assert.ok(securityAudit.events.length>0 && groupAudit.events.length>0);
+  return {sqlite,expected:{storeId,otherStoreId,groupId,profileId,revision:current.revision,state:current.state,audit,securityAudit,groupAudit,settlement}};
 }
 
 export async function verifyRecovery(sqlite,expected) {
@@ -108,6 +114,8 @@ export async function verifyRecovery(sqlite,expected) {
   const [staffAttendance] = state.state.staffLabor.attendance;
   assert.equal(getLaborReport(state.state,{start:staffAttendance.date,end:staffAttendance.date,role:profileId}).knownCost,6250);
   assert.deepEqual(await listAudit(db,owner,storeId),expected.audit);
+  assert.deepEqual(await listSecurityEvents(db,owner,'store',storeId),expected.securityAudit);
+  assert.deepEqual(await listSecurityEvents(db,owner,'group',expected.groupId),expected.groupAudit);
   assert.ok(expected.audit.events.some(({action})=>action==='settle'));
   await assert.rejects(readState(db,manager,storeId),{code:'store-access'});
   assert.equal((await readState(db,manager,otherStoreId)).role,'manager');
@@ -165,7 +173,7 @@ export function isolatedProject(parent,name) {
   mkdirSync(cwd);
   writeFileSync(join(cwd,'wrangler.jsonc'),JSON.stringify({name:fixtureName,compatibility_date:'2026-11-16',
     d1_databases:[{binding:'DB',database_name:fixtureName,database_id:crypto.randomUUID()}]}));
-  return (...args) => execFileSync('npx',['--offline','wrangler','d1',...args,'--local'],{cwd,encoding:'utf8',timeout:60_000});
+  return (...args) => execFileSync(process.execPath,[fileURLToPath(new URL('./node_modules/wrangler/bin/wrangler.js',import.meta.url)),'d1',...args,'--local'],{cwd,encoding:'utf8',timeout:60_000});
 }
 
 async function drill() {

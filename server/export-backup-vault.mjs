@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { backupPrefix } from './backup-format.mjs';
 import { readVaultCiphertext } from './backup-vault.mjs';
@@ -15,7 +16,7 @@ const storeFile = /^[A-Za-z0-9_-]{1,128}\/(?:manifest|part-[1-9][0-9]*)\.npb$/;
 const validKey = (key) => key.startsWith(base) && (key === `${base}complete.npb` || storeFile.test(key.slice(base.length)));
 
 function query(sql) {
-  const stdout = execFileSync('npx',['--offline','wrangler','d1','execute','np-pos-backup-vault',local ? '--local' : '--remote',
+  const stdout = execFileSync(process.execPath,[fileURLToPath(new URL('./node_modules/wrangler/bin/wrangler.js',import.meta.url)),'d1','execute','np-pos-backup-vault',local ? '--local' : '--remote',
     '--json','--command',sql],{encoding:'utf8',maxBuffer:24 * 1024 * 1024});
   const reply = JSON.parse(stdout)[0];
   if (!reply?.success) throw new Error('Could not read the backup vault');

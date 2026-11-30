@@ -10,6 +10,7 @@ const columns = [
   '前受金充当',
   'その他の現金入金', '現金出金（経費除く）', '現金経費', 'レジ理論残高', 'レジ実残高', '差額', '差額理由',
   '日払い支給（現金・出金に含む）', '日払い支給（振込）', '日払い支給（金庫）',
+  ...methods.map(([method,label]) => `${label}返金${method === 'cash' ? '（出金に含む）' : ''}`),
 ];
 
 export function buildDailyReportCsv(period, storeName) {
@@ -23,6 +24,7 @@ export function buildDailyReportCsv(period, storeName) {
     current.cashIn + (current.recoveries?.cash ?? 0), current.cashOut - current.expenses, current.expenses,
     current.expectedCash, closed?.actualCash, closed?.discrepancy, closed?.reason,
     current.dailyPayTotals?.cash ?? 0, current.dailyPayTotals?.bank ?? 0, current.dailyPayTotals?.vault ?? 0,
+    ...methods.map(([method]) => current.refunds?.[method] ?? 0),
   ]);
   return encodeCsv([columns, ...rows]);
 }

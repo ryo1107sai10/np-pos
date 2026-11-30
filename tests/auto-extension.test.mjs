@@ -90,7 +90,7 @@ test('paid, cancelled and closed tickets stay unchanged, and reopening does not 
   const departed = run(pay,{type:'depart',ticketId},base + 21 * minute);
   const closed = run(departed,{type:'close',actualCash:summary(departed).expectedCash},base + 22 * minute);
   assert.deepEqual(sync(closed,base + 200 * minute),closed);
-  const cancelled = run(pay,{type:'cancelSettlement',ticketId,reason:'訂正'},base + 130 * minute);
+  const cancelled = run(pay,{type:'cancelSettlement', mode:'accountingCorrection',ticketId,reason:'訂正'},base + 130 * minute);
   assert.deepEqual(sync(cancelled,base + 200 * minute),cancelled);
   const reopenedAt = base + 150 * minute;
   const reopened = run(cancelled,{type:'reopenTicket',ticketId,tableIds:['a1'],reason:'入力訂正'},reopenedAt);
@@ -260,7 +260,7 @@ test('checkout pause is operator-only and idempotent with the original timestamp
   assert.deepEqual(sync(stopped,later),stopped);
   const paid = run(stopped,{type:'settle',ticketId,payments:[{method:'cash',amount:quote(stopped,ticketId).total}]},later);
   assert.throws(() => pauseVisit(paid,ticketId,'manual',later),/会計前/);
-  const cancelled = run(paid,{type:'cancelSettlement',ticketId,reason:'訂正'},later + minute);
+  const cancelled = run(paid,{type:'cancelSettlement', mode:'accountingCorrection',ticketId,reason:'訂正'},later + minute);
   const reopened = run(cancelled,{type:'reopenTicket',ticketId,tableIds:['a1'],reason:'入力訂正'},later + 2 * minute);
   assert.equal(reopened.tickets[0].autoExtensionPausedAt,noticeAt);
   assert.equal(getNextAutoExtensionAt(reopened),null);

@@ -17,7 +17,11 @@ const sourceScopes = {
   np_invites:'store_id = ?',
   np_member_role_profiles:'store_id = ?',
   np_invite_role_profiles:'invite_id IN (SELECT id FROM np_invites WHERE store_id = ?)',
+  np_security_events:`EXISTS (SELECT 1 FROM np_stores s LEFT JOIN np_group_stores gs ON gs.store_id=s.id WHERE s.id=?
+    AND ((np_security_events.scope_kind='store' AND np_security_events.scope_id=s.id)
+      OR (np_security_events.scope_kind='group' AND np_security_events.scope_id=gs.group_id)))`,
   np_state_chunks:'store_id = ?',
+  np_state_sections:'store_id = ?',
 };
 
 export function dailyBackupDay(now, bootstrapDay) {

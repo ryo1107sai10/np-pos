@@ -1,8 +1,12 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { applyCommand, changeMember, createStore, getStoreOverview, inviteMember, listAudit, listMembers, listStores, migrateState, readState, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
 import { changeGroupMember, createStoreGroup, inviteGroupMember, listStoreGroups, renameStoreGroup, revokeGroupInvite, setGroupStore } from './store-groups.mjs';
+import { maxStoreSnapshotBytes } from './state-storage.mjs';
+import { listSecurityEvents } from './security-events.mjs';
+import { requireActiveFirebaseSession } from './session-status.mjs';
 import { ApiError, isRecord, requireCondition } from './policy.mjs';
 import { answerGuideTopic, getGuideAccess } from './guide-assistant.mjs';
+import { readBackupHealth, requireBackupMonitor } from './backup-health.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
 import { openBackupVault } from './backup-vault.mjs';
 import { mirrorAuditVault } from './audit-integrity.mjs';
@@ -61,6 +65,7 @@ async function firebaseActor(request, env) {
   401, 'invalid-token', 'ログイン情報を確認できません。');
   requireCondition(payload.email_verified === true && typeof payload.email === 'string' && payload.email.length <= 254,
     403, 'email-unverified', 'メールアドレスの確認を済ませてからログインしてください。');
+  await requireActiveFirebaseSession(token,payload,env);
   return { uid: payload.sub, email: payload.email.trim().toLowerCase() };
 }
 
@@ -115,6 +120,10 @@ function auditPage(search) {
     ticketId, registerDate:search.get('registerDate') };
 }
 
+function securityPage(search) {
+  return {before:search.get('before'),limit:search.has('limit')?Number(search.get('limit')):50};
+}
+
 function validPathId(value) {
   try {
     const id = decodeURIComponent(value);
@@ -133,6 +142,7 @@ async function routeGroups(request, db, actor, [, rawGroup, section, rawId]) {
     if (method === 'GET') return listStoreGroups(db, actor);
     if (method === 'POST') return createStoreGroup(db, actor, (await jsonBody(request)).name);
   }
+  if (section === 'security-audit' && groupId && !id && method === 'GET') return listSecurityEvents(db,actor,'group',groupId,securityPage(new URL(request.url).searchParams));
   if (groupId && !section && method === 'PATCH') {
     const { name } = await jsonBody(request);
     return renameStoreGroup(db, actor, groupId, name);
@@ -165,8 +175,8 @@ async function route(request, env, url) {
     return processLineWebhook(db,env,request);
   }
   const overview = method === 'GET' && url.pathname === '/api/stores/overview';
-  const groupMatch = /^\/api\/groups(?:\/([^/]+)(?:\/(stores|members|invites)(?:\/([^/]+))?)?)?$/.exec(url.pathname);
-  const match = /^\/api\/stores(?:\/([^/]+)\/(state|commands|migrate|members|invites|audit|guide|line-notifications)(?:\/([^/]+))?)?$/.exec(url.pathname);
+  const groupMatch = /^\/api\/groups(?:\/([^/]+)(?:\/(stores|members|invites|security-audit)(?:\/([^/]+))?)?)?$/.exec(url.pathname);
+  const match = /^\/api\/stores(?:\/([^/]+)\/(state|commands|migrate|members|invites|audit|security-audit|guide|line-notifications)(?:\/([^/]+))?)?$/.exec(url.pathname);
   if (!overview && !match && !groupMatch) throw new ApiError(404, 'not-found', 'ページが見つかりません。');
   const actor = await firebaseActor(request, env);
   const db = env.DB.withSession?.('first-primary') ?? env.DB;
@@ -206,11 +216,12 @@ async function route(request, env, url) {
     if (method === 'POST' && id === 'test') return queueLineTest(db,env,actor,storeId);
   }
   if (section === 'state' && method === 'GET' && !id) return readState(db, actor, storeId, sinceRevision(url.searchParams));
+  if (section === 'security-audit' && method === 'GET' && !id) return listSecurityEvents(db,actor,'store',storeId,securityPage(url.searchParams));
   if (section === 'audit' && method === 'GET' && !id) return listAudit(db, actor, storeId, auditPage(url.searchParams),{
     binding:env.NP_POS_BACKUP_VAULT,secret:env.NP_POS_AUDIT_KEY ?? env.NP_POS_BACKUP_KEY,
   });
   if (section === 'commands' && method === 'POST' && !id) return applyCommand(db, actor, storeId, await jsonBody(request));
-  if (section === 'migrate' && method === 'POST' && !id) return migrateState(db, actor, storeId, await jsonBody(request, 8 * 1024 * 1024));
+  if (section === 'migrate' && method === 'POST' && !id) return migrateState(db, actor, storeId, await jsonBody(request, maxStoreSnapshotBytes + 256 * 1024));
   if (section === 'members' && !id) {
     if (method === 'GET') return listMembers(db, actor, storeId);
     if (method === 'POST') {
@@ -244,10 +255,17 @@ export default {
     if (extensions.status === 'rejected') console.error(JSON.stringify({event:'scheduled_auto_extensions_failed',name:extensions.reason?.name ?? 'Error'}));
     if (audit.status === 'rejected') console.error(JSON.stringify({event:'audit_vault_seal_failed',name:audit.reason?.name ?? 'Error'}));
     if (line.status === 'rejected') throw line.reason;
+    if (backup.status === 'rejected') throw backup.reason;
   },
   async fetch(request, env) {
     let headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
     try {
+      const url = new URL(request.url);
+      if (request.method==='GET' && url.pathname==='/api/operations/backup-health') {
+        await requireBackupMonitor(request,env);
+        const result=await readBackupHealth(env);
+        return Response.json(result,{status:result.ok?200:503,headers});
+      }
       headers = { ...headers, ...extraHeaders(request, env) };
       if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
       return Response.json(await route(request, env, new URL(request.url)), { headers });

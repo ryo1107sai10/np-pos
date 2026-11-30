@@ -149,7 +149,7 @@ test('uncollected credit is reversed without erasing its history and a reopened 
   const { ticketId } = seated;
   const issued = run(seated.state, creditSale(seated.state, ticketId, 10_000));
   const [entry] = issued.receivables;
-  const cancel = { type: 'cancelSettlement', ticketId, reason: '会計方法の訂正' };
+  const cancel = { type: 'cancelSettlement', mode:'accountingCorrection', ticketId, reason: '会計方法の訂正' };
   const collected = run(issued, recovery(entry.id, 100));
   assert.throws(() => run(collected, cancel), /回収済みの金額/);
   assert.equal(summary(collected).sales, 13_200);

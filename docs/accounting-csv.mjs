@@ -73,10 +73,19 @@ export function buildCustomAccountingCsv(state, period, mode, storeName) {
   const {columns,encoding} = normalizeAccountingCsv(getAccountingCsvSettings(state,mode));
   const records = new Map();
   const lines = [];
-  for (const {date,current,settledTickets,ticketDataComplete} of period.days) {
+  for (const {date,current,settledTickets,ticketDataComplete,actualRefunds,refundedReceipts} of period.days) {
     assert(ticketDataComplete || current.sales === 0, `${date}の会計明細が不足しています。`);
     const detail = settledTickets.flatMap((ticket) => saleRows(ticket,date,storeName));
     assert(detail.reduce((total,{amount}) => total + amount,0) === current.sales, `${date}の伝票合計と日報の売上が一致しません。`);
+    // Original receipts and the dated negative refund are both exported.
+    for (const {receipt} of refundedReceipts ?? []) detail.push(...saleRows(receipt,date,storeName));
+    for (const record of actualRefunds ?? []) {
+      const payments = Object.entries(record.refundPayments).map(([method,amount])=>({method,amount}));
+      const receivable = record.receipt.payments.filter(({method})=>method === 'receivable');
+      const returned = {...record.receipt,deposits:[],payments:[...payments,...receivable]};
+      const rows = saleRows(returned,date,storeName);
+      for (const row of rows) detail.push({...row,amount:-row.amount});
+    }
     if (mode === 'tickets') {
       lines.push(...detail);
       continue;

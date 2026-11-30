@@ -87,7 +87,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
   const cacheKey = JSON.stringify([endpoint,firebase?.projectId]);
   let current = {
     status: configured ? 'idle' : 'unavailable', cloudConfigured: configured,
-    user: null, userVerified: false, stores: [], store: null, state: null, revision: null,
+    user: null, userVerified: false, stores: [], store: null, state: null, revision: null, storage: null,
     restricted: false, pending: 0, waiting: [], pendingVolatile: false, conflict: '', error: '',
     coldOffline: false, offlineSavedAt: null, offlineExpiresAt: null,
   };
@@ -115,7 +115,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
   function clearStore() {
     activeScope = undefined;
     clearTimeout(leaseTimer);
-    patch({ store: null, state: null, revision: null, restricted: false, pending: 0, waiting: [], pendingVolatile: false, conflict: '',
+    patch({ store: null, state: null, revision: null, storage: null, restricted: false, pending: 0, waiting: [], pendingVolatile: false, conflict: '',
       coldOffline:false, offlineSavedAt:null, offlineExpiresAt:null });
   }
 
@@ -285,7 +285,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       scope.roleSerial = serial;
       store = { ...store, role: result.role, profileId:result.profileId };
       if (result.unchanged && !restricted) {
-        patch({ store, state: null, revision: null, restricted, status: 'connecting' });
+        patch({ store, state: null, revision: null, storage:null, restricted, status: 'connecting' });
         return true;
       }
     }
@@ -300,6 +300,10 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       store,
       state: restricted ? null : result.unchanged ? current.state : (result.state ?? null),
       revision: result.revision,
+      storage: role !== 'admin' || restricted ? null : result.unchanged ? current.storage
+        : Number.isSafeInteger(result.storage?.bytes) && result.storage.bytes >= 0
+          && Number.isSafeInteger(result.storage?.maxBytes) && result.storage.maxBytes > 0
+          ? {bytes:result.storage.bytes,maxBytes:result.storage.maxBytes,warning:result.storage.warning === true} : null,
       restricted,
       status: current.conflict ? 'conflict' : scope.queue.length ? 'offline' : 'synced',
       error: '',
@@ -485,7 +489,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       cold:true,fromOffline:true,savedAt:record.savedAt,expiresAt,
     };
     activeScope = scope;
-    patch({user:{uid},userVerified:false,stores:[],store:record.store,state,revision:record.revision,restricted:false,
+    patch({user:{uid},userVerified:false,stores:[],store:record.store,state,revision:record.revision,storage:null,restricted:false,
       status:'offline',coldOffline:true,offlineSavedAt:record.savedAt,offlineExpiresAt:expiresAt,conflict:'',error:''});
     leaseTimer = setTimeout(() => expireOfflineScope(scope),Math.max(0,expiresAt - now()));
     await refreshQueue(scope);
@@ -519,7 +523,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     if (activeScope) await clearOfflineSnapshot();
     const scope = { uid: actor.uid, storeId, key:JSON.stringify([endpoint,actor.uid,storeId]), sequence:0,roleSerial:0,queue:[] };
     activeScope = scope;
-    patch({ store, state: null, revision: null, restricted: false, status: 'connecting', conflict: '', error: '' });
+    patch({ store, state: null, revision: null, storage:null, restricted: false, status: 'connecting', conflict: '', error: '' });
     try {
       await refreshQueue(scope);
       if (!isOnline()) {
@@ -864,6 +868,23 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       assertScope(scope);
       assertAdmin();
       return result;
+    },
+    async listSecurityAudit({groupId,before,limit=30}={}) {
+      const uid=current.user?.uid;
+      const query=new URLSearchParams({limit:String(limit)});
+      if (before) query.set('before',before);
+      if (groupId) {
+        const data=await request(`/groups/${encodeURIComponent(groupId)}/security-audit?${query}`);
+        if (current.user?.uid!==uid) throw new CloudError('forbidden','ログイン状態が変わりました。',403);
+        return data;
+      }
+      const scope=activeScope; assertScope(scope);
+      const roleSerial=scope.roleSerial;
+      if (current.store?.role!=='admin') throw new CloudError('forbidden','店舗管理者の権限が必要です。',403);
+      const data=await request(`${storePath(scope)}/security-audit?${query}`);
+      assertScope(scope);
+      if (scope.roleSerial!==roleSerial||current.store?.role!=='admin') throw new CloudError('forbidden','店舗管理者の権限が必要です。',403);
+      return data;
     },
     listMembers() { return request(`${storePath()}/members`); },
     lineSettings() { return request(`${storePath()}/line-notifications`); },

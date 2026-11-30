@@ -56,7 +56,7 @@ test('automatic payroll inputs include only settled sales, attributed line value
   assert.equal(pay.formulaContext.actualLabels['menu:quantity:castDrink'],'キャストドリンク ／ 数量');
   assert.equal(pay.statementItems.find(({left})=>left === 'menu:commission:castDrink').amount,750);
   assert.match(renderPayroll(state,{...markup,month,castId}),/給与の計算に使用した実績/);
-  state = run(state,{type:'finalizePayroll',month,castId});
+  state = run(state,{type:'finalizePayroll',month,castId,expectedNet:pay.net});
   const frozen = structuredClone(getPayrollDraft(state,month,castId).snapshot);
   const settings = getStoreSettings(state);
   settings.menu.find(({id})=>id === 'castDrink').name = '新しい商品名';

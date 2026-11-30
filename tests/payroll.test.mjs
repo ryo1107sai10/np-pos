@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { apply, createDemo, quote, summary } from '../docs/engine.mjs';
 import { getDailyPayLimit, getDailyPayTotals, getPayrollDailyPays, getPayrollDraft, getPayrollRangeStatements, getPayrollSettings, getPayrollTemplates,
-  previewPayroll, previewPayrollRange } from '../docs/payroll.mjs';
+  previewPayroll, previewPayrollRange, calculateStatementItems } from '../docs/payroll.mjs';
 import { makeImagePdf, makeStoredZip } from '../docs/payroll-pdf.mjs';
 import { renderPayroll, renderPayrollPrint, renderPayrollRange } from '../docs/payroll-ui.mjs';
 import { defaultPayrollStatementLayout, monthlyPayrollSections } from '../docs/payroll-statement-layout.mjs';
@@ -26,6 +26,7 @@ const rate = (hourlyRate, effectiveDate = date) => ({type:'savePayrollRate',cast
 const work = (minutes, workDate = date) => ({date:workDate,minutes});
 const payDraft = (fields = {}) => ({type:'savePayrollDraft',month,castId,work:[work(180)],...fields});
 const finalize = {type:'finalizePayroll',month,castId};
+const reviewedFinalization = (state, action = finalize) => ({...action,expectedNet:previewPayroll(state,getPayrollDraft(state,action.month,action.castId)).net});
 
 function shop() {
   return run(createDemo('closed',now),{type:'open',date,openingCash:20_000});
@@ -60,7 +61,7 @@ test('date range uses dated work, confirmed historical commissions, attendance i
   state = run(state,{type:'reviewDailyPay',dailyPayId,decision:'approve'});
   state = run(state,{type:'open',date,openingCash:20_000});
   state = run(state,{type:'payDailyPay',dailyPayId,method:'bank'});
-  state = run(state,{...finalize,month:previousMonth});
+  state = run(state,reviewedFinalization(state,{...finalize,month:previousMonth}));
   const frozen = structuredClone(getPayrollDraft(state,previousMonth,castId).snapshot);
   state = run(state,rate(6_000,'2026-10-01'));
   state = run(state,rate(3_600,date));
@@ -217,7 +218,7 @@ test('named payroll templates apply to assigned casts and leave finalized amount
   assert.throws(() => run(state,{type:'removePayrollTemplate',templateId}),/使用中/);
   assert.throws(() => run(state,command),/同じ名前/);
   state = run(state,payDraft({work:[]}));
-  state = run(state,finalize);
+  state = run(state,reviewedFinalization(state));
   state = run(state,{...command,templateId,name:'役職者（改定）',rules:fixed(2_000)});
   assert.equal(getPayrollDraft(state,month,castId).snapshot.templateName,'役職者');
   assert.equal(getPayrollDraft(state,month,castId).snapshot.net,1_500);
@@ -250,7 +251,7 @@ test('monthly print and individual PDFs use the layout frozen at finalization wi
   state = run(state,saveTemplate);
   const [{id:templateId}] = getPayrollTemplates(state);
   state = run(state,{type:'assignPayrollTemplate',castId,templateId});
-  state = run(state,finalize);
+  state = run(state,reviewedFinalization(state));
   let record = getPayrollDraft(state,month,castId);
   assert.equal(record.snapshot.net,before.net);
   assert.deepEqual(record.snapshot.settings.statementLayout,template);
@@ -296,7 +297,7 @@ test('a monthly wage of ¥17,100 only includes settled commissions and locks the
   const legacy = previewPayroll(archivedWithoutReceipts,getPayrollDraft(archivedWithoutReceipts,month,castId));
   assert.equal(legacy.net,17_100);
   assert.equal(legacy.commissionDetails[0].name,'確定歩合（旧伝票）');
-  state = run(state,finalize,now + 60_000);
+  state = run(state,reviewedFinalization(state),now + 60_000);
   const frozen = getPayrollDraft(state,month,castId);
   assert.deepEqual(frozen.snapshot,preview);
   state = run(state,rate(5_000),now + 90_000);
@@ -359,7 +360,7 @@ test('ordered payroll statement rules use fixed and exact percentage amounts and
   assert.equal(pay.allowanceTotal,840);
   assert.equal(pay.deductionTotal,3166);
   assert.equal(pay.net,10704);
-  state = run(state,finalize);
+  state = run(state,reviewedFinalization(state));
   state = run(state,settings({statementRules:[]}));
   assert.deepEqual(getPayrollSettings(state).statementRules,[]);
   assert.deepEqual(getPayrollDraft(state,month,castId).snapshot,pay);
@@ -367,6 +368,75 @@ test('ordered payroll statement rules use fixed and exact percentage amounts and
   const tampered = structuredClone(state);
   tampered.payroll.records[0].snapshot.statementItems[0].amount += 1;
   assert.throws(() => validateSnapshot(tampered),{code:'invalid-snapshot'});
+});
+
+test('v2 payroll keeps exact intermediate fractions and snapshots preserve legacy whole-yen formulas', () => {
+  let state = run(shop(),rate(3_500));
+  const formula = (label,kind,left,operator,right,rightValue,leftValue) =>
+    ({label,kind,basis:'formula',left,operator,right,rightValue,leftValue});
+  const statementRules = [
+    formula('時間','intermediate','minutes','/','number',60),
+    formula('時間による手当','allowance','item:0','*','number',3500),
+    formula('循環小数','intermediate','number','/','number',3,1),
+    formula('循環小数の換算','allowance','item:2','*','number',30000),
+    {label:'中間の率',kind:'intermediate',basis:'hourlyPay',value:1},
+    formula('中間率の換算','allowance','item:4','*','number',2000),
+    {label:'閾値',kind:'allowance',basis:'threshold',left:'item:0',threshold:1.6,below:100,above:200},
+    {label:'微小な超過率',kind:'allowance',basis:'progressive',left:'number',leftValue:1_000_000,threshold:0,rate:0.1234},
+    formula('確定円単位','allowance','number','/','number',2,1),
+    formula('確定額を参照','allowance','item:8','*','number',2),
+  ];
+  state = run(state,{type:'savePayrollSettings',settings:{statementRules}});
+  state = run(state,payDraft({work:[work(90)]}));
+  const pay = previewPayroll(state,getPayrollDraft(state,month,castId));
+  assert.equal(pay.calculationVersion,2);
+  assert.equal(pay.hourlyPay,5250);
+  assert.deepEqual(pay.statementItems.map(({amount}) => amount),[1.5,5250,0.3333,10000,0.525,1050,100,1234,1,2]);
+  assert.equal(pay.statementItems[0].exactValue,'3/2');
+  assert.equal(pay.statementItems[2].exactValue,'1/3');
+  assert.equal(pay.statementItems[4].exactValue,'21/40');
+
+  // Cached clients and previews of changed amounts cannot silently finalize
+  // a different amount from the one the administrator approved.
+  assert.throws(() => verifyCommand('admin',finalize,state),{code:'payroll-preview-required'});
+  assert.throws(() => run(state,finalize),/再読み込み/);
+  assert.throws(() => run(state,{...finalize,expectedNet:pay.net + 1750}),/支給合計が更新/);
+  assert.equal(getPayrollDraft(state,month,castId).status,'draft');
+  assert.doesNotThrow(() => verifyCommand('admin',{...finalize,expectedNet:pay.net},state));
+  state = run(state,reviewedFinalization(state));
+  assert.deepEqual(validateSnapshot(state).payroll.records[0].snapshot,pay);
+  const tampered = structuredClone(state);
+  tampered.payroll.records[0].snapshot.statementItems[2].exactValue = '0/1';
+  assert.throws(() => validateSnapshot(tampered),{code:'invalid-snapshot'});
+  const unrecognized = structuredClone(state);
+  unrecognized.payroll.records[0].snapshot.calculationVersion = 3;
+  assert.throws(() => validateSnapshot(unrecognized),{code:'invalid-snapshot'});
+
+  // Old records have no version and used whole-yen intermediate amounts.
+  // Reproduce an old final snapshot using its original evaluator and ensure
+  // restoring it does not recalculate the historical payout under v2.
+  const legacy = structuredClone(state);
+  const snapshot = legacy.payroll.records[0].snapshot;
+  delete snapshot.calculationVersion;
+  snapshot.statementItems = calculateStatementItems(snapshot.settings,snapshot.hourlyPay,snapshot.commission,snapshot.pointPay,
+    {...snapshot.formulaContext,minutes:snapshot.minutes,points:snapshot.points},1);
+  snapshot.allowanceTotal = snapshot.statementItems.filter(({kind}) => kind === 'allowance').reduce((sum,{amount}) => sum + amount,0);
+  snapshot.net = snapshot.hourlyPay + snapshot.commission + snapshot.pointPay + snapshot.allowanceTotal;
+  assert.equal(snapshot.statementItems[1].amount,7000);
+  assert.notEqual(snapshot.net,pay.net);
+  assert.deepEqual(validateSnapshot(legacy).payroll.records[0].snapshot,snapshot);
+});
+
+test('fractional formula division by zero and overflowing intermediate values reject without changing payroll', () => {
+  const rule = (label,left,operator,right,rightValue,leftValue) =>
+    ({label,kind:'intermediate',basis:'formula',left,operator,right,rightValue,leftValue});
+  const context = {minutes:0,points:0,variables:{}};
+  const calculate = (statementRules) => calculateStatementItems({statementRules},0,0,0,context);
+  assert.throws(() => calculate([rule('勤務時間','number','/','minutes',0,100)]),/0除算/);
+  assert.throws(() => calculate([rule('範囲超過','number','*','number',1_000_000_000,1_000_000_000)]),/計算範囲/);
+  const rows = [rule('初期値','number','/','number',1000,1)];
+  for (let i = 0; i < 13; i++) rows.push(rule(`二乗${i}`,`item:${i}`,'*',`item:${i}`,0,0));
+  assert.throws(() => calculate(rows),/計算範囲/);
 });
 
 test('old statements migrate without a template and unsafe amounts or bases are rejected', () => {
@@ -382,7 +452,8 @@ test('old statements migrate without a template and unsafe amounts or bases are 
   assert.equal(previewPayroll(borrowed,getPayrollDraft(borrowed,month,castId)).net,-9500);
   assert.throws(() => run(borrowed,finalize),/マイナス/);
 
-  state = run(run(state,payDraft()),finalize);
+  state = run(state,payDraft());
+  state = run(state,reviewedFinalization(state));
   delete state.payroll.settings.statementRules;
   delete state.payroll.records[0].snapshot.settings.statementRules;
   delete state.payroll.records[0].snapshot.statementItems;
@@ -422,7 +493,7 @@ test('daily pay approval and payout adjust one register entry and the locked mon
   assert.deepEqual(getDailyPayTotals(state,date),{cash:9_000,bank:500,vault:0});
   assert.equal(summary(state).expectedCash,11_000);
   assert.equal(state.cashMovements.length,1);
-  state = run(state,finalize);
+  state = run(state,reviewedFinalization(state));
   const {snapshot} = getPayrollDraft(state,month,castId);
   assert.equal(snapshot.paidDailyPay,9_500);
   assert.equal(snapshot.net,1_000);
@@ -445,8 +516,10 @@ test('daily pay approval and payout adjust one register entry and the locked mon
   const monthly = getReportPeriod(masked,{mode:'month',month});
   assert.deepEqual(monthly.totals.dailyPayTotals,{cash:9_000,bank:500,vault:0});
   const csv = buildDailyReportCsv(monthly,'サンプル店舗');
-  assert.match(csv,/日払い支給（現金・出金に含む）,日払い支給（振込）,日払い支給（金庫）\r\n/);
-  assert.match(csv,/,9000,500,0\r\n$/);
+  const [header,line] = csv.trimEnd().split('\r\n').map((row) => row.split(','));
+  assert.deepEqual(header.slice(header.indexOf('日払い支給（現金・出金に含む）'),header.indexOf('日払い支給（現金・出金に含む）') + 3),
+    ['日払い支給（現金・出金に含む）','日払い支給（振込）','日払い支給（金庫）']);
+  assert.deepEqual(line.slice(header.indexOf('日払い支給（現金・出金に含む）'),header.indexOf('日払い支給（現金・出金に含む）') + 3),['9000','500','0']);
 });
 
 test('vault day pay updates the vault without touching the register and retains its receipt and history', () => {

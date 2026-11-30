@@ -1,6 +1,12 @@
 const inputKeys = new Set(['hourlyPay','commission','pointPay','baseGross','minutes','points','number']);
 const operators = new Set(['+','-','*','/']);
 export const advancedPayrollBases = new Set(['formula','threshold','progressive']);
+export const currentPayrollCalculationVersion = 2;
+export function payrollCalculationVersion(value) {
+  const version = value === undefined ? 1 : value;
+  check(version === 1 || version === currentPayrollCalculationVersion,'給与計算のバージョンを確認してください。');
+  return version;
+}
 export const payrollActualNames = Object.freeze({
   personalSales:'確定した個人売上（円）',personalCost:'確定した個人原価（円）',workdays:'勤務日数',lateDays:'遅刻日数',absenceDays:'欠勤日数',noShowDays:'無断欠勤日数',
 });
@@ -106,6 +112,96 @@ export function calculateAdvancedPayrollRule(rule, previous, context) {
   if (rule.basis === 'formula') return rationalCalculation(a,operand(rule.right,rule.rightValue,previous,context),rule.operator);
   if (rule.basis === 'threshold') return Math.round(a >= rule.threshold ? rule.above : rule.below);
   return rationalCalculation(Math.max(0,a - rule.threshold),rule.rate / 100,'*');
+}
+
+// Retain the original v1 evaluator above exclusively for validating historical
+// confirmed snapshots. v2 keeps exact fractions until a monetary item is posted.
+const ratioScale = 10_000n;
+const ratioLimit = 1_000_000_000_000n;
+const abs = (value) => value < 0n ? -value : value;
+
+function gcd(a,b) {
+  a = abs(a); b = abs(b);
+  while (b !== 0n) [a,b] = [b,a % b];
+  return a;
+}
+
+function ratio(numerator,denominator = 1n) {
+  check(denominator !== 0n,'給与の計算式で0除算が発生しました。');
+  if (denominator < 0n) { numerator = -numerator; denominator = -denominator; }
+  const divisor = gcd(numerator,denominator);
+  numerator /= divisor; denominator /= divisor;
+  // Limit exact representation size as well as magnitude so repeatedly
+  // multiplying tiny fractions cannot create unbounded BigInts.
+  check(abs(numerator) <= ratioLimit * denominator
+    && abs(numerator).toString(2).length <= 4096 && denominator.toString(2).length <= 4096,
+  '給与の計算範囲を超えています。');
+  return {numerator,denominator};
+}
+
+function numericRatio(value) {
+  check(typeof value === 'number' && Number.isFinite(value),'給与の計算値を確認してください。');
+  if (Number.isSafeInteger(value)) return ratio(BigInt(value));
+  const [decimal,exponent = '0'] = Math.abs(value).toString().split('e');
+  const [whole,fraction = ''] = decimal.split('.');
+  const digits = BigInt(whole + fraction);
+  const power = Number(exponent) - fraction.length;
+  const raw = {numerator:(value < 0 ? -digits : digits) * 10n ** BigInt(Math.max(power,0)),
+    denominator:10n ** BigInt(Math.max(-power,0))};
+  return ratio(roundRatio(raw,ratioScale),ratioScale);
+}
+
+function ratioOperation(a,b,operator) {
+  const {numerator:x,denominator:y} = a;
+  const {numerator:u,denominator:v} = b;
+  if (operator === '+') return ratio(x*v + u*y,y*v);
+  if (operator === '-') return ratio(x*v - u*y,y*v);
+  if (operator === '*') return ratio(x*u,y*v);
+  check(operator === '/','給与の演算を確認してください。');
+  return ratio(x*v,y*u);
+}
+
+function roundRatio({numerator,denominator},scale = 1n) {
+  const rounded = (2n * abs(numerator) * scale + denominator) / (2n * denominator);
+  return numerator < 0n ? -rounded : rounded;
+}
+
+function exactOperand(key,constant,previous,context) {
+  if (key.startsWith('item:')) return previous[Number(key.slice(5))];
+  return numericRatio(operand(key,constant,[],context));
+}
+
+function exactAdvancedRule(rule,previous,context) {
+  const a = exactOperand(rule.left,rule.leftValue,previous,context);
+  if (rule.basis === 'formula') return ratioOperation(a,exactOperand(rule.right,rule.rightValue,previous,context),rule.operator);
+  const threshold = numericRatio(rule.threshold);
+  const comparison = a.numerator * threshold.denominator - threshold.numerator * a.denominator;
+  if (rule.basis === 'threshold') return numericRatio(comparison >= 0n ? rule.above : rule.below);
+  const excess = comparison <= 0n ? ratio(0n) : ratioOperation(a,threshold,'-');
+  const rate = numericRatio(rule.rate);
+  return ratioOperation(excess,ratio(rate.numerator,rate.denominator * 100n),'*');
+}
+
+export function calculateExactPayrollStatementItems(rules,context) {
+  const previous = [];
+  return rules.map((rule) => {
+    const value = advancedPayrollBases.has(rule.basis) ? exactAdvancedRule(rule,previous,context)
+      : rule.basis === 'fixed' ? numericRatio(rule.value)
+        : ratioOperation(numericRatio(context[rule.basis]),ratio(BigInt(rule.value),ratioScale),'*');
+    if (rule.kind === 'intermediate') {
+      previous.push(value);
+      if (value.denominator === 1n) return {...rule,amount:Number(value.numerator)};
+      // amount is an approximate display only. exactValue records the canonical
+      // fraction for review; all following calculations use the BigInt ratio.
+      const amount = Number(roundRatio(value,ratioScale)) / Number(ratioScale);
+      return {...rule,amount,exactValue:`${value.numerator}/${value.denominator}`};
+    }
+    check(value.numerator >= 0n,'支給・控除項目の計算額を確認してください。');
+    const amount = roundRatio(value);
+    // A posted monetary item is referenced at its actual whole-yen amount.
+    previous.push(ratio(amount));
+    return {...rule,amount:Number(amount)};
+  });
 }
 
 export function getPayrollVariables(state) {

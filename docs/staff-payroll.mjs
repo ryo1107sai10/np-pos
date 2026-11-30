@@ -1,6 +1,6 @@
 import { findLinkedStaffPerson, getStaffLabor, isLaborDate } from './labor-workspace.mjs';
-import { calculateStatementItems, getPayrollRates, getPayrollTemplates, isPayrollMonth, MissingPayrollRateError, normalizeStatementRules } from './payroll.mjs';
-import { getPayrollVariableValues, normalizeFormulaContext, usedPayrollActualKeys } from './payroll-formula.mjs';
+import { calculatePayrollHourlyPay, calculateStatementItems, getPayrollRates, getPayrollTemplates, isPayrollMonth, MissingPayrollRateError, normalizeStatementRules } from './payroll.mjs';
+import { getPayrollVariableValues, normalizeFormulaContext, usedPayrollActualKeys, currentPayrollCalculationVersion, payrollCalculationVersion } from './payroll-formula.mjs';
 import { normalizePayrollStatementLayout } from './payroll-statement-layout.mjs';
 import { canDelegatePayroll, roleLabel } from './role-policy.mjs';
 
@@ -44,7 +44,7 @@ function normalizeDraft({personId,month,allowances = [],deductions = []}, people
 
 function hourlyTotals(work) {
   const minutes = work.reduce((sum,row) => sum + row.minutes,0);
-  const hourlyPay = Math.round(work.reduce((sum,row) => sum + row.minutes * row.hourlyRate,0) / 60);
+  const hourlyPay = calculatePayrollHourlyPay(work);
   return {minutes,hourlyPay};
 }
 
@@ -54,7 +54,9 @@ function totals(work, allowances, deductions, statementItems = []) {
     + statementItems.reduce((sum,row) => sum + (row.kind === 'allowance' ? row.amount : 0),0);
   const deductionTotal = deductions.reduce((sum,row) => sum + row.amount,0)
     + statementItems.reduce((sum,row) => sum + (row.kind === 'deduction' ? row.amount : 0),0);
-  return {minutes,hourlyPay,allowanceTotal,deductionTotal,net:hourlyPay + allowanceTotal - deductionTotal};
+  const net = hourlyPay + allowanceTotal - deductionTotal;
+  check([minutes,hourlyPay,allowanceTotal,deductionTotal,net].every(Number.isSafeInteger),'給与の計算範囲を超えています。');
+  return {minutes,hourlyPay,allowanceTotal,deductionTotal,net};
 }
 
 function staffWork(state, personId, start, end) {
@@ -79,9 +81,9 @@ export function getStaffPayrollTemplateId(state,personId) {
   return state.staffPayroll?.templateAssignments?.find((row) => row.personId === personId)?.templateId ?? null;
 }
 
-function templateItems(settings,work,formulaContext) {
+function templateItems(settings,work,formulaContext,version = currentPayrollCalculationVersion) {
   const {minutes,hourlyPay} = hourlyTotals(work);
-  return calculateStatementItems(settings,hourlyPay,0,0,{...formulaContext,minutes,points:0});
+  return calculateStatementItems(settings,hourlyPay,0,0,{...formulaContext,minutes,points:0},version);
 }
 
 export function previewStaffPayroll(state, input) {
@@ -98,7 +100,7 @@ export function previewStaffPayroll(state, input) {
     ...(keys.length && {actuals:Object.fromEntries(keys.map((key) => [key,key === 'workdays' ? workdays : 0])),
       actualLabels:Object.fromEntries(keys.map((key) => [key,key === 'workdays' ? '勤務日数' : 'スタッフ給与の対象外']))})};
   const statementItems = settings && templateItems(settings,work,formulaContext);
-  return {personId,month,personName:person.name,roleName:roleLabel(state,person.role,person.profileId),work,allowances,deductions,
+  return {personId,month,calculationVersion:currentPayrollCalculationVersion,personName:person.name,roleName:roleLabel(state,person.role,person.profileId),work,allowances,deductions,
     ...(template && {settings,formulaContext,statementItems,templateName:template.name}),
     ...totals(work,allowances,deductions,statementItems ?? [])};
 }
@@ -180,6 +182,7 @@ export function normalizeStaffPayrollSnapshot(state) {
     const {snapshot,finalizedAt} = record;
     check(snapshot && Number.isSafeInteger(finalizedAt) && finalizedAt > 0 && Array.isArray(snapshot.work)
       && snapshot.work.length <= 31,'確定済み給与の明細を確認してください。');
+    const calculationVersion = payrollCalculationVersion(snapshot.calculationVersion);
     const work = snapshot.work.map(({date,minutes,hourlyRate}) => {
       check(isLaborDate(date) && date.startsWith(draft.month) && Number.isSafeInteger(minutes) && minutes >= 0 && minutes <= 1440
         && validYen(hourlyRate),'確定済み給与の勤務時間と時給を確認してください。');
@@ -192,11 +195,17 @@ export function normalizeStaffPayrollSnapshot(state) {
       const statementLayout = normalizePayrollStatementLayout(snapshot.settings.statementLayout);
       const settings = {statementRules,...(statementLayout && {statementLayout})};
       const formulaContext = normalizeFormulaContext(snapshot.formulaContext,statementRules);
-      template = {settings,formulaContext,statementItems:templateItems(settings,work,formulaContext),templateName:text(snapshot.templateName,60)};
+      template = {settings,formulaContext,statementItems:templateItems(settings,work,formulaContext,calculationVersion),templateName:text(snapshot.templateName,60)};
+      const savedItems = snapshot.statementItems ?? [];
+      check(Array.isArray(savedItems) && savedItems.length === template.statementItems.length
+        && template.statementItems.every((expected,index) => savedItems[index] && typeof savedItems[index] === 'object'
+          && Object.entries(expected).every(([key,value]) => savedItems[index][key] === value)),
+      '確定済み給与の計算項目を確認してください。');
     }
     const calculated = totals(work,draft.allowances,draft.deductions,template.statementItems);
     check(Object.entries(calculated).every(([key,value]) => snapshot[key] === value),'確定済み給与の支給額を確認してください。');
     return {...draft,status:'final',finalizedAt,snapshot:{...draft,work,...calculated,...template,
+      ...(snapshot.calculationVersion !== undefined && {calculationVersion}),
       personName:text(snapshot.personName,60),roleName:text(snapshot.roleName,60)}};
   });
   check(new Set(records.map(({personId,month}) => JSON.stringify([personId,month]))).size === records.length,'同じ月の給与が重複しています。');

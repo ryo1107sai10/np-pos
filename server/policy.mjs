@@ -1,4 +1,4 @@
-import { exportStoreConfiguration, isOrderTaxRateOverride, maxOverdueExtensionCount, parseStoreConfiguration, quote, summary } from '../docs/engine.mjs';
+import { exportStoreConfiguration, getCancellationRefundPayments, isOrderTaxRateOverride, maxOverdueExtensionCount, parseStoreConfiguration, quote, summary } from '../docs/engine.mjs';
 import { isAutoExtensionPauseSource, isValidAutoExtensionSettings, isValidVisitAutoExtensionPause } from '../docs/auto-extension.mjs';
 import { canWaivePaymentFee, depositGrossAmount, normalizeCardFeeSettings } from '../docs/card-fee.mjs';
 import { getMonthlyReportSales } from '../docs/report-period.mjs';
@@ -152,6 +152,8 @@ export function verifyCommand(role, command, state, profileId) {
         : ['cash','bank'].includes(command.method) && command.vaultId === undefined);
     else valid = typeof command.castId === 'string' && isPayrollMonth(command.month);
     requireCondition(valid, 400, 'invalid-command', '給与の入力内容を確認してください。');
+    if (command.type === 'finalizePayroll') requireCondition(Number.isSafeInteger(command.expectedNet),
+      409,'payroll-preview-required','給与を確定する前に画面を再読み込みし、最新の試算額を確認してください。');
   }
   if (command.type === 'seat') {
     requireCondition(command.newCustomer == null, 400, 'invalid-command',
@@ -301,6 +303,8 @@ export function verifyCommand(role, command, state, profileId) {
     400,'invalid-command','訂正する明細と金額を確認してください。');
   }
   if (command.type === 'cancelSettlement' || command.type === 'reopenTicket') {
+    if (command.type === 'cancelSettlement') requireCondition(['accountingCorrection','actualRefund'].includes(command.mode),
+      400,'invalid-command','画面を更新して会計取消の区分を選択してください。');
     requireCondition(typeof command.ticketId === 'string' && command.ticketId.length > 0 && command.ticketId.length <= 128
       && (command.expectedRevision === undefined || validYen(command.expectedRevision))
       && (command.expectedPaymentsCorrectedAt === undefined || validYen(command.expectedPaymentsCorrectedAt))
@@ -651,6 +655,8 @@ function validTicket(ticket) {
       && Number.isSafeInteger(ticket.admittedGuests) && ticket.admittedGuests >= ticket.guests))
     && (ticket.calculationSettings === undefined || isValidCalculationSettings(ticket.calculationSettings))
     && (ticket.note === undefined || (typeof ticket.note === 'string' && ticket.note.length <= 400))
+    && (ticket.voidedAt === undefined || (ticket.status === 'void' && validYen(ticket.voidedAt)))
+    && (ticket.voidReason === undefined || (ticket.status === 'void' && optionalText(ticket.voidReason,120)))
     && (ticket.settlementRevision === undefined || validYen(ticket.settlementRevision))
     && (ticket.autoExtensionResumedAt === undefined || validYen(ticket.autoExtensionResumedAt))
     && isValidVisitAutoExtensionPause(ticket)
@@ -687,6 +693,17 @@ function validCancelledSettlement(entry) {
     && ((entry.reopenedTicketId === undefined && entry.reopenedAt === undefined)
       || (typeof entry.reopenedTicketId === 'string' && entry.reopenedTicketId.length > 0 && entry.reopenedTicketId.length <= 128
         && Number.isSafeInteger(entry.reopenedAt) && entry.reopenedAt >= entry.at))
+    && (entry.mode === undefined || ['accountingCorrection','actualRefund'].includes(entry.mode))
+    && (entry.mode === 'actualRefund' ? isBusinessDate(entry.refundDate) && entry.refundDate >= entry.date
+      && isRecord(entry.refundPayments)
+      && Object.keys(entry.refundPayments).length === 3
+      && Object.entries(getCancellationRefundPayments(entry.receipt)).every(([method,amount]) =>
+        validYen(amount) && entry.refundPayments[method] === amount)
+      && Object.values(entry.refundPayments).some((amount)=>amount > 0)
+      && (entry.refundPayments.cash > 0
+        ? typeof entry.cashMovementId === 'string' && entry.cashMovementId.length > 0 && entry.cashMovementId.length <= 128
+        : entry.cashMovementId === undefined)
+      : entry.refundDate === undefined && entry.refundPayments === undefined && entry.cashMovementId === undefined)
     && (entry.restockedLineIds === undefined || (Array.isArray(entry.restockedLineIds)
       && new Set(entry.restockedLineIds).size === entry.restockedLineIds.length
       && entry.restockedLineIds.every((id) => entry.receipt.lines.some((line) => line.id === id && line.cancelledAt === null))));
@@ -768,6 +785,28 @@ function validCashMovements(records, dates) {
   return uniqueRecords(records) && records.every((entry) => dates.has(entry.date) && isValidCashMovement(entry));
 }
 
+function validSettlementRefundLinks(state, dates) {
+  const records = (state.cancelledSettlements ?? []).filter(({mode}) => mode === 'actualRefund');
+  const byId = new Map(records.map((record) => [record.id,record]));
+  const cash = [...snapshotCashMovements(state)];
+  const claimed = new Set();
+  for (const record of records) {
+    if (!dates.has(record.date) || !dates.has(record.refundDate)) return false;
+    if (record.refundPayments.cash === 0) continue;
+    if (claimed.has(record.cashMovementId)) return false;
+    claimed.add(record.cashMovementId);
+    const linked = cash.filter(({id}) => id === record.cashMovementId);
+    if (!linked.length || !linked.every((entry) => entry.settlementRefundId === record.id
+      && entry.date === record.refundDate && entry.amount === record.refundPayments.cash
+      && entry.at === record.at && entry.kind === 'withdrawal' && entry.voidedAt === undefined)) return false;
+    // The primary ledger is required for open-day summaries.
+    if (!(state.cashMovements ?? []).some(({id}) => id === record.cashMovementId)) return false;
+    const closed = state.closedDays.find(({date}) => date === record.refundDate);
+    if (closed && !closed.cashMovements?.some(({id})=>id === record.cashMovementId)) return false;
+  }
+  return cash.every((row) => row.settlementRefundId === undefined || byId.get(row.settlementRefundId)?.cashMovementId === row.id);
+}
+
 function validArchivedCash(day) {
   const totals = ['cashIn', 'cashOut', 'expenses', 'depositsApplied'];
   const methods = ['tenderPayments', 'depositsReceived'];
@@ -824,7 +863,8 @@ export function validateSnapshot(state) {
     400, 'invalid-snapshot', message);
   const operatingDates = new Set([state.day.date, ...state.closedDays.map(({ date }) => date)]);
   requireCondition((state.cashMovements === undefined || validCashMovements(state.cashMovements, operatingDates))
-    && validPrintDocuments(state, operatingDates) && validStockPurchasePayments(state), 400, 'invalid-snapshot', message);
+    && validPrintDocuments(state, operatingDates) && validStockPurchasePayments(state)
+    && validSettlementRefundLinks(state,operatingDates), 400, 'invalid-snapshot', message);
   const customerIds = new Set(customers.map(({ id }) => id));
   requireCondition(receivables.every((entry) => validReceivable(entry, customerIds))
     && validReceivableLinks(state, receivables)

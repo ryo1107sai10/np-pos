@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test:e2e": "playwright test --config playwright.config.mjs",
+    "build:check": "wrangler deploy --dry-run --config ../wrangler.jsonc",
     "test": "node --test *.test.mjs",
     "verify:peak": "node verify-peak.mjs",
     "verify:restore": "node restore-drill.mjs",
@@ -10,5 +12,9 @@
   },
   "dependencies": {
     "jose": "6.1.3"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "wrangler": "4.163.0"
   }
 }

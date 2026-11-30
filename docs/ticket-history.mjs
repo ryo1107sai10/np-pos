@@ -29,7 +29,7 @@ function paymentKinds(ticket) {
 
 function makeRow(state, date, ticket, canViewCustomer, tableId, cancelled) {
   const status = cancelled ? 'cancelled' : ticket.status;
-  let at = cancelled?.at ?? ticket.settledAt ?? ticket.createdAt;
+  let at = cancelled?.at ?? ticket.voidedAt ?? ticket.settledAt ?? ticket.createdAt;
   let tableLabels = getTicketTableLabels(state,ticket);
   if (tableId) {
     const assignments = ticket.tableHistory ?? [];
@@ -92,7 +92,9 @@ function renderRows(result, api) {
     const restore = status === 'void' && api.role === 'admin' && date === api.currentOpenDate;
     const detail = status === 'void' ? restore
       ? `<button type="button" class="np-history-link" data-action="reopen-ticket" data-id="${escape(id)}">No. ${escape(number)} を復元</button>`
-      : `<strong>No. ${escape(number)}</strong>`
+      : `<button class="np-history-link" type="button" data-action="history-receipt"
+          data-id="${escape(id)}" data-date="${escape(date)}" aria-label="取消済みの伝票 No. ${escape(number)}">
+          No. ${escape(number)} ${icon('chevron-right',15)}</button>`
       : `<button class="np-history-link" type="button" data-action="${status === 'cancelled' ? 'cancelled-receipt' : 'history-receipt'}"
           data-id="${escape(id)}" data-date="${escape(date)}" aria-label="${status === 'cancelled' ? '会計取消' : '会計内容'} No. ${escape(number)} ${escape(date)}">
           No. ${escape(number)} ${icon('chevron-right',15)}</button>`;

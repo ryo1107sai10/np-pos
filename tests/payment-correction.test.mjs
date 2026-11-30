@@ -163,7 +163,7 @@ test('cancellation retains the corrected receipt and subsequent checkout starts 
   const card = { type: 'settle', ticketId, payments: [{ method: 'card', amount }], expectedCardFee: 1_320 };
   state = run(state, card);
   state = run(state, correct(ticketId, [{ method: 'cash', amount: amount + 1_320 }]), correctedAt);
-  state = run(state, { type: 'cancelSettlement', ticketId, reason: '誤った伝票の取消' }, correctedAt + 60_000);
+  state = run(state, { type: 'cancelSettlement', mode:'accountingCorrection', ticketId, reason: '誤った伝票の取消' }, correctedAt + 60_000);
   assert.equal(state.cancelledSettlements[0].receipt.paymentsCorrectedAt, correctedAt);
   assert.equal(state.cancelledSettlements[0].receipt.settlement.cardFee, 1_320);
   assert.equal(state.tickets[0].paymentsCorrectedAt, undefined);

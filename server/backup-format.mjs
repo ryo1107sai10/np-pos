@@ -18,6 +18,8 @@ export const backupColumns = Object.freeze({
   np_member_role_profiles:['store_id','uid','profile_id'],
   np_invite_role_profiles:['invite_id','profile_id'],
   np_state_chunks:['store_id','position','payload'],
+  np_state_sections:['store_id','section','position','payload'],
+  np_security_events:['id','scope_kind','scope_id','recorded_at','actor_uid','actor_email','action','request_id','target_table','before_json','after_json'],
   np_operations:['store_id','operation_id','actor_uid','operation','fingerprint','revision','recorded_at'],
   np_audit_events:['store_id','operation_id','revision','payload'],
 });

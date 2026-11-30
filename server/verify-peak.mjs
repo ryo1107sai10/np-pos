@@ -1,22 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { getPlatformProxy } from 'wrangler';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { apply, createDemo } from '../docs/engine.mjs';
 import { applyCommand, createStore, inviteMember, listStores, migrateState, readState } from './database.mjs';
 
 const configPath = fileURLToPath(new URL('../wrangler.jsonc',import.meta.url));
-const require = createRequire(import.meta.url);
-let wrangler;
-try { wrangler = require('wrangler'); }
-catch (error) {
-  if (error.code !== 'MODULE_NOT_FOUND') throw error;
-  const binary = execFileSync('npm',['exec','--offline','--package=wrangler','--','which','wrangler'],{encoding:'utf8'}).trim();
-  wrangler = createRequire(realpathSync(binary))('wrangler');
-}
-const proxy = await wrangler.getPlatformProxy({configPath,persist:false,remoteBindings:false});
+const proxy = await getPlatformProxy({configPath,persist:false,remoteBindings:false});
 
 try {
   const {DB:db} = proxy.env;
