@@ -130,7 +130,7 @@ export function createOfflineWorkspace({ uid, store, revision, state, savedAt })
     uid, store: { ...pick(store, ['id', 'name', 'role', 'profileId']), hasState: true }, revision, savedAt,
     state: {
       ...pick(state, ['layoutAreas', 'nextId', 'nextTicket', 'calculationSettings', 'cardFeeSettings', 'registerSettings',
-        'autoExtensionSettings', 'tableAutoExtension', 'initialSetSchedule','seatPricing', 'bulkExtensionEnabled', 'rolePolicy','menuSoldOut']),
+        'autoExtensionSettings', 'tableAutoExtension', 'initialSetSchedule','seatPricing', 'bulkExtensionEnabled', 'rolePolicy','menuSoldOut','terminalPaymentControl']),
       controls: pick(state.controls, ['castDutyMode']),
       day: { ...pick(state.day, ['status', 'date', 'openedAt', 'closedAt']), openingCash: 0, closingCash: null },
       tables: state.tables.map(table),

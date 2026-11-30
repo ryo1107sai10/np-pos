@@ -86,7 +86,7 @@ export function renderPayroll(state, api) {
     <label class="lr-period-field"><span>給与月</span><input type="month" data-payroll-month value="${escape(month)}" required></label>
     <label class="lr-period-field"><span>キャスト</span><select data-payroll-cast>${list.map((person) =>
       `<option value="${escape(person.id)}"${person.id === castId ? ' selected' : ''}>${escape(person.name)}${person.enabled === false ? '（非表示）' : ''}</option>`).join('')}</select></label></div></div>
-    <div class="lr-period-exports">${button('給与設定','payroll-settings',icon,'settings')}${button('計算テンプレート','payroll-templates',icon,'ticket')}
+    <div class="lr-period-exports">${button('給与設定','payroll-settings',icon,'settings')}${button('確定給与の繰越設定','payroll-carry-setting',icon,'settings')}${button('計算テンプレート','payroll-templates',icon,'ticket')}
       ${button('給与の個人別変数','payroll-variables',icon,'settings')}
       ${button('日付指定で集計','payroll-range',icon,'calendar')}${button('確定明細を一括出力','payroll-batch',icon,'printer')}
       ${button('勤怠項目','payroll-attendance-items',icon,'clock')}${castId ? button('時給を登録','payroll-rate',icon,'wallet')
@@ -127,6 +127,7 @@ export function renderPayroll(state, api) {
     ${pay.formulaContext?.actuals ? panel('給与の計算に使用した実績',actualAmounts(pay.formulaContext,api)) : ''}
     ${pay.attendanceItems?.length ? panel('勤怠項目の内訳',attendanceAmounts(pay.attendanceItems,api)) : ''}
     ${!finalized&&pay.helpCompensation?.pendingCount?`<p class="ops-highlight">未確認または接客中のヘルプ ${pay.helpCompensation.pendingCount}件。確認後に給与を確定できます。</p>`:''}
+    ${pay.carryForwardAdjustments?.length?panel('前月会計訂正の繰越明細',`<p class="field-help">確定済みの給与は変更せず、元月の凍結ルールによる差額を今回支給に加減します。</p>${listAmounts(pay.carryForwardAdjustments.map(row=>[`${row.sourceMonth} · 伝票 No.${row.ticketNumber}`,row.amount]),api)}`,api):''}
     ${renderHelpCompensation(state,selection,api)}
     ${panel('日払い',dailyPayRows(state,selection,api,{finalized}))}
     <p class="field-help">店舗で登録した手当と控除を集計します。源泉徴収・社会保険料の自動計算は対象外です。</p></div>`;
@@ -419,7 +420,7 @@ export function renderPayrollRange(state,{range,result},api) {
     ${!range.castId ? `<tfoot><tr><th scope="row">合計</th>${cells(result.totals,result.rows.some(({missingDates}) => missingDates.length))}</tr></tfoot>` : ''}
     </table></div>`;
   return `${filters}<h3>集計結果　${escape(result.start)} 〜 ${escape(result.end)}</h3>
-    <p class="field-help">選択期間分の時給・歩合・ポイントは給与月ごとに丸めてから合算します。差引額は期間内の参考額です。</p>
+    <p class="field-help">選択期間分の時給・歩合・ポイントは給与月ごとに丸めてから合算します。差引額は期間内の参考額です。過去月の会計訂正に伴う繰越調整は月次明細で確認してください。</p>
     ${result.unavailableDates.length ? `<p class="ops-highlight">歩合の元データが不足しているため、参考明細は出力できません。${result.unavailableDates.map(escape).join('・')}</p>` : ''}
     ${result.rows.some((row) => row.hasActivity) ? table : '<p class="field-help">この期間に集計できる勤怠・確定歩合・支給済みの日払いはありません。</p>'}
     ${result.rows.filter((row) => row.missingDates.length).map((row) =>

@@ -1,3 +1,5 @@
+import { terminalPaymentCommands,getTerminalPlan,openTerminalPlan } from './terminal-payments.mjs';
+import { refundApprovalCommands,refundApprovalEntry,refundApprovalEnabled } from './refund-approval.mjs';
 import { getCustomerRankSettings } from './customer-rank-settings.mjs';
 import { couponActions, getCoupon, couponForCode, couponAuditValues } from './coupons.mjs';
 import { isHelpCompensationCommand } from './help-compensation.mjs';
@@ -127,6 +129,7 @@ function ticketValues(ticket) {
   const result = {
     status: ticket.status, tableIds: ticket.tableIds, discount: ticket.discount,
     ...(ticket.coupon&&{coupon:ticket.coupon}),
+    ...(ticket.terminalPlanId&&{terminalPlanId:ticket.terminalPlanId}),
     deposits: auditPayments(ticket.deposits,true), payments: auditPayments(ticket.payments),
   };
   if (ticket.cashTender) result.cashTender = ticket.cashTender;
@@ -508,7 +511,17 @@ export function buildOperationAudit(before, after, action, at, actor) {
   const cancellation = action.type === 'cancelSettlement' ? after.cancelledSettlements?.[0] : null;
   const archivedReopening = action.type === 'reopenTicket' ? after.tickets.find(({reopenedFrom,id}) =>
     reopenedFrom?.ticketId === action.ticketId && !before.tickets.some((ticket) => ticket.id === id)) : null;
-  if(isHelpCompensationCommand(action.type)){
+  if(refundApprovalCommands.includes(action.type)){
+    const row=action.type==='requestRefundApproval'?after.refundApproval.entries[0]:refundApprovalEntry(after,action.approvalId);
+    const old=refundApprovalEntry(before,action.approvalId);
+    const original=row?.snapshot;
+    details={target:row?.command.ticketId?target('ticket',row.command.ticketId,`伝票 No. ${original.ticketNumber} 返金承認`):target('settings','refund-approval','会計取消・返金の二者承認'),
+      ...(original?.sourceDate&&{businessDate:original.sourceDate}),before:row?(old??null):{enabled:refundApprovalEnabled(before)},after:row??{enabled:refundApprovalEnabled(after)},reason:textReason(action.reason??row?.command.reason)};
+  } else if(action.type==='savePayrollCarrySetting')details={target:target('settings','payroll-carry','確定給与の繰越設定'),before:before.payrollCarryEnabled===true,after:after.payrollCarryEnabled===true,reason:textReason(action.reason)};
+  else if(terminalPaymentCommands.includes(action.type)){
+    if(action.type==='saveTerminalPaymentControl')details={target:target('settings','terminal-payment-control','端末決済結果の確認'),before:before.terminalPaymentControl??{enabled:false},after:after.terminalPaymentControl,reason:action.reason};
+    else {const plan=action.planId?getTerminalPlan(after,action.planId):openTerminalPlan(after,action.ticketId);details={businessDate:plan.date,target:target('ticket',plan.ticketId,'端末決済確認 No.'+plan.ticketNumber),before:getTerminalPlan(before,plan.id)??null,after:plan,reason:action.reason??(action.type==='beginTerminalPlan'?'会計の支払内訳を確定':'端末の処理結果確認を開始')};}
+  } else if(isHelpCompensationCommand(action.type)){
     const rate=action.type==='saveHelpRate',rows=rate?after.helpCompensation.rates:after.helpCompensation.reviews;
     const row=rows.at(-1),previous=rate?null:(before.helpCompensation?.reviews??[]).filter(r=>r.assignmentId===action.assignmentId).at(-1)??null;
     details={target:target('payroll',rate?row.id:row.assignmentId,rate?'ヘルプ手当の時給版':'ヘルプ手当の承認'),before:previous,after:row,reason:row.reason};
@@ -866,6 +879,8 @@ export function buildOperationAudit(before, after, action, at, actor) {
     };
   }
   if (!details) return null;
+  const payrollCarry=(after.payrollCorrections??[]).slice(before.payrollCorrections?.length??0);
+  if(payrollCarry.length&&details.after&&typeof details.after==='object')details.after={...details.after,payrollCarry};
   if (cancellation) {
     details.after.cancellationMode = cancellation.mode ?? 'accountingCorrection';
     if (cancellation.mode === 'actualRefund') {
