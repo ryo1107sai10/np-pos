@@ -33,8 +33,8 @@ const groups = {
   },
   printing:{
     title:'帳票の発行', detail:'確認伝票、レシート、領収書、延長見積書',
-    commands:['issuePrintDocument'],
-    actions:['print-document','extension-quote','extension-quote-back'],
+    commands:['issuePrintDocument','recordPrintResult'],
+    actions:['print-document','extension-quote','extension-quote-back','print-history','print-history-filter','print-history-more','print-history-result'],
   },
   customers:{
     title:'顧客管理', detail:'来店時の顧客選択、顧客情報と履歴の閲覧・登録',
@@ -191,7 +191,7 @@ export function roleAllowsCommand(state, role, command, profileId) {
     return canDelegatePayroll(state,role,profileId,'editHourlyRates');
   }
   // The date makes the same print command a report operation on past dates.
-  if (command.type === 'issuePrintDocument' && command.date !== state?.day?.date && !roleGroupAllowed(state,role,'reports',profileId)) {
+  if (['issuePrintDocument','recordPrintResult'].includes(command.type) && command.date !== state?.day?.date && (command.type==='recordPrintResult'&&role==='staff'||!roleGroupAllowed(state,role,'reports',profileId))) {
     return false;
   }
   if (command.type === 'seat' && (command.customerId != null || command.companionCustomerIds?.length)

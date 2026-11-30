@@ -56,6 +56,18 @@ function renderLedger(modal,{escape,yen,button}){
     <div class="actions">${button('詳細伝票一覧へ','archive-ledger-list',{tone:'quiet'})}${back}${reload}${more}</div>`;
 }
 
+export function demoArchiveCapacity(state){
+  const closedDays=state?.closedDays??[];
+  return {demo:true,closedDays:closedDays.length,historyBytes:new TextEncoder().encode(JSON.stringify(closedDays)).byteLength,
+    aggregateBytes:new TextEncoder().encode(JSON.stringify(state)).byteLength,reason:'demo-estimate'};
+}
+function renderCapacity(modal,{escape,button}){
+  const capacity=modal.capacity;
+  const size=value=>Number.isSafeInteger(value)&&value>=0?`${(value/1048576).toFixed(2)} MiB`:'—';
+  const reasons={'already-normalized':'正規化台帳を締め済み履歴の保存元として使用しています。','owner-required':'保存方式の変更は店舗作成者に限定されます。','no-history':'締め済み営業日がありません。','store-open':'営業を閉店してから適合検査を実行してください。','unsupported':'分割保存に適合しない旧履歴または容量超過があります。元データは保持されています。','eligible':'分割保存に必要な形式の検査に合格しました。実際の切替はバックアップと隔離検証後に管理者が実施します。','demo-estimate':'これは端末内のデモデータの概算です。実際のクラウド保存方式の適合検査・切替は行いません。'};
+  return `<div class="panel" style="margin-top:12px"><h3>締め済み履歴の保存方式</h3><p class="form-hint">履歴の重複保存を分離できるかを確認します。データは変更しません。</p><div class="actions">${button('保存方式の事前確認','archive-storage-check',{tone:'quiet'})}</div>${modal.capacityError?`<p class="notice" role="alert">${escape(modal.capacityError)}</p>`:''}${capacity?`<p role="status">締め済み営業日 ${escape(capacity.closedDays)}日 ／ 履歴 ${size(capacity.historyBytes)} ／ 全データ ${size(capacity.aggregateBytes)}</p><p class="form-hint">${escape(reasons[capacity.reason]??'最新の保存状態を確認してください。')}</p><p class="form-hint">全状態の取得には引き続き容量制限があります。データの削除は不要です。</p>`:''}</div>`;
+}
+
 export function renderArchiveHistory(modal,{escape,yen,button}){
   if(modal.ledger)return renderLedger(modal,{escape,yen,button});
   const result=modal.result;
@@ -83,5 +95,5 @@ export function renderArchiveHistory(modal,{escape,yen,button}){
     <div class="actions">${button('絞り込み・再取得','archive-search',{tone:'primary'})}</div>${info}${failed}
     ${result?.unindexedDays?`<p class="notice">旧履歴 ${count(result.unindexedDays)}件は日付が不明・重複のため概要取得の対象外です。元データは削除していません。</p>`:''}
     ${rows.length?table(['営業日','組数','人数','詳細','税込売上'],rows):modal.failed?'':'<p class="notice">条件に一致する締め済み営業日はありません。営業が締め済みであることを確認してください。</p>'}
-    <div class="actions">${result?.nextBefore==null?'':button('次の30件','archive-more',{tone:'primary'})}</div>`;
+    <div class="actions">${result?.nextBefore==null?'':button('次の30件','archive-more',{tone:'primary'})}</div>${renderCapacity(modal,{escape,button})}`;
 }

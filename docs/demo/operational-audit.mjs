@@ -13,7 +13,7 @@ import { findSettledCustomerTicket } from './customers.mjs';
 import { getStoreSettings } from './store-settings.mjs';
 import { getReceivableBalance, getReceivableStatus } from './receivables.mjs';
 import { cashMovementCategories, cashMovementKinds, getCashMovement } from './cash-ledger.mjs';
-import { getPrintSettings, printDocumentKinds } from './print-domain.mjs';
+import { getPrintSettings, printDocumentKinds,printDeliveryStatus,printDeliveryStatuses } from './print-domain.mjs';
 import { getPayrollDraft, getPayrollRates, getPayrollSettings, getPayrollTemplateAssignment, getPayrollTemplates, isDailyPayCommand, isPayrollCommand } from './payroll.mjs';
 import { getStaffLabor, isStaffLaborCommand } from './labor-workspace.mjs';
 import { getStaffPayrollDraft, isStaffPayrollCommand } from './staff-payroll.mjs';
@@ -574,7 +574,8 @@ export function buildOperationAudit(before, after, action, at, actor) {
     const oldTarget=before.tickets.find(({id})=>id===action.targetTicketId);
     const nextTarget=action.type==='mergeTicket' ? after.tickets.find(({id})=>id===action.targetTicketId)
       : after.tickets.find(({splitFrom,id})=>splitFrom?.ticketId===action.ticketId&&!before.tickets.some(row=>row.id===id));
-    const values=ticket=>({...ticketValues(ticket),ticketId:ticket.id,ticketNumber:ticket.number,guests:ticket.guests,lines:ticket.lines.map(auditLine)});
+    const values=ticket=>({...ticketValues(ticket),ticketId:ticket.id,ticketNumber:ticket.number,guests:ticket.guests,lines:ticket.lines.map(auditLine),
+      ...(ticket.discountDetails&&{discountDetails:structuredClone(ticket.discountDetails)})});
     details={target:target('ticket',source.id,`伝票 No. ${source.number} → No. ${nextTarget.number}`),relatedTicketIds:[source.id,nextTarget.id],
       before:{tickets:[values(old),...(oldTarget?[values(oldTarget)]:[])]},
       after:{tickets:[values(source),values(nextTarget)],...(action.type==='partialSettleTicket'&&{sameTableCheckout:true})},reason:textReason(action.reason)};
@@ -833,14 +834,18 @@ export function buildOperationAudit(before, after, action, at, actor) {
       };
     }
   } else if (action.type === 'issuePrintDocument') {
-    const {date, ticketId, ticketNumber, kind, number, individual} = after.printDocuments.at(-1);
+    const {date, ticketId, ticketNumber, kind, number, individual,id,delivery} = after.printDocuments.at(-1);
     details = {
       businessDate: date,
       target: target('ticket', ticketId, `伝票 No. ${ticketNumber}`),
       before: null,
-      after: {kind:printDocumentKinds[kind], issueNumber:number, ...(individual&&{individual})},
+      after: {kind:printDocumentKinds[kind], issueNumber:number, ...(individual&&{individual}),...(delivery&&{documentId:id,deliveryMode:delivery.mode,width:delivery.width,status:printDeliveryStatuses.pending})},
       reason: number > 1 ? '再発行' : '発行',
     };
+  } else if (action.type==='recordPrintResult') {
+    const previous=before.printDocuments.find(row=>row.id===action.documentId),current=after.printDocuments.find(row=>row.id===action.documentId);
+    if(previous&&current)details={businessDate:current.date,target:target('ticket',current.ticketId,`伝票 No. ${current.ticketNumber}`),
+      before:{documentId:current.id,印刷結果:printDeliveryStatuses[printDeliveryStatus(previous)]},after:{documentId:current.id,印刷結果:printDeliveryStatuses[printDeliveryStatus(current)]},reason:action.reason};
   } else if (['editCashMovement','voidCashMovement'].includes(action.type)) {
     const row = (state) => state.cashMovements?.find(({id}) => id === action.movementId)
       ?? state.closedDays.flatMap((day) => day.cashMovements ?? []).find(({id}) => id === action.movementId);

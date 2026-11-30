@@ -1,3 +1,4 @@
+import {renderCloseEvidence} from './close-evidence-ui.mjs';
 import { getCashMovement } from './cash-ledger.mjs';
 import { cashAccounts, vaultBalance } from './cash-accounts.mjs';
 import { getCashReport } from './cash-report.mjs';
@@ -479,6 +480,7 @@ function renderDaily(state, api, period, current, controls) {
     ${stat(api, 'users', '会計済みの客数', `${guests}<small> 名</small>`)}
     ${stat(api, 'wallet', '客単価', guests ? yen(Math.round(asNumber(current.sales) / guests)) : '—')}</div>
     ${describeClosing(period, current, api)}
+    ${!print&&api.canCorrectRegister===true&&period.closed?renderCloseEvidence(period.closed,state,api):''}
     ${tenderBreakdown(current, api)}
     <div class="lr-split">${registerBreakdown(state, period, current, api)}${cashTotals(current, api)}</div>
     ${panel('会計履歴', receiptRows.length ? table(api, ['伝票', '卓', '会計時刻', '税込金額'], receiptRows, 'lr-payment-table')

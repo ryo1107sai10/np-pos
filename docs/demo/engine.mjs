@@ -1,3 +1,4 @@
+import {preserveCloseEvidence} from './close-evidence.mjs';
 import {stocktakeApprovalCommands,applyStocktakeApproval,stocktakeApprovalEnabled} from './stocktake-approval.mjs';
 import {normalizeIndividualCheckout,individualCheckoutSnapshot} from './individual-checkout.mjs';
 import { terminalPaymentCommands, applyTerminalPaymentCommand, assertTerminalPlanLocks, consumeTerminalPaymentPlan, guardTerminalDeposit } from './terminal-payments.mjs';
@@ -1923,12 +1924,39 @@ export function apply(state, action, now = Date.now(), actor = demoActor) {
   const audit = buildOperationAudit(state, next, auditAction, now, authenticatedActor);
   if(audit&&authorized&&needsRefundApproval(authorized.command))audit.after={...audit.after,refundApproval:{id:authorized.id,requested:authorized.history[0],reviewed:authorized.history[1],executed:refundApprovalEntry(next,authorized.id).history.at(-1)}};
   if (audit) next.auditLog = [audit, ...(next.auditLog ?? [])];
+  preserveCloseEvidence(state,next,auditAction,now,authenticatedActor,operationBusinessDate(state,now),audit);
   return next;
+}
+
+function prepareSameTablePayment(state,ticket,action,{preview}) {
+  const before=calculateQuote(ticket),external=action.nonCashPayments??[];
+  assert(!state.terminalPaymentControl?.enabled||!external.length,'端末決済の結果照合を使用中です。同卓先行会計では現金のみご利用ください。');
+  const nonCash=external.map(({method,amount,brandId,waiveFee})=>({method,amount,...(brandId!==undefined&&{brandId}),...(waiveFee&&{waiveFee:true})}));
+  const cash=before.remaining-totalOf(nonCash);
+  assert(Number.isSafeInteger(cash)&&cash>=0,'カード・QRの支払額が先行会計の未収額を超えています。');
+  const payments=[...(cash?[{method:'cash',amount:cash}]:[]),...nonCash];
+  for(const row of payments)money(row.amount,'支払額',false);
+  if(action.cashReceived!==undefined)assert(cash>0&&action.cashReceived>=cash,'現金のお預かり額を確認してください。');
+  const cashTender=calculateCashTender(payments,action.cashReceived);
+  const {metadata,fees,total:cardFee}=getSettlementPaymentFees(state,payments);
+  if(!preview&&action.nonCashPayments!==undefined){
+    assert(action.expectedCardFee===cardFee&&action.expectedPaymentFees.length===fees.length&&fees.every((fee,index)=>fee===action.expectedPaymentFees[index]),
+      '決済ごとの加算額が更新されています。先行会計を確認し直してください。');
+    assert(!nonCash.length||action.externalTenderConfirmed===true,'外部端末での受取額を確認してください。');
+  }
+  // Simulate exactly the same tender snapshots that settleOpenTicket records.
+  // The earlier transfer check compared pre-payment financial totals, whereas
+  // new card/QR surcharges intentionally increase the independent sale.
+  const settledPayments=payments.map((row,index)=>{const {rate,...rest}=metadata[index],fee=fees[index];return {method:row.method,amount:row.amount+fee,...rest,...(fee&&{baseAmount:row.amount,cardFee:fee,cardFeeRateBps:rate})};});
+  const checkoutQuote=calculateQuote({...ticket,payments:settledPayments});
+  assert(checkoutQuote.remaining===0&&checkoutQuote.total===before.total+cardFee,'先行会計の支払額と会計額が一致しません。');
+  return {payments,cash,cashTender,cardFee,fees,metadata,checkoutQuote};
 }
 
 function transferDependencies(state) {
   return {
     quote:ticket=>calculateQuote(ticket),
+    preparePartialPayment:(ticket,action,options)=>prepareSameTablePayment(state,ticket,action,options),
     createId:prefix=>createId(state,prefix),
     tableSet:(ids,guests,except)=>tableSet(state,ids,guests,except),
     recordTableAssignment,
@@ -1939,9 +1967,7 @@ function transferDependencies(state) {
 export function previewTicketTransfer(state,action,now=Date.now(),actor=demoActor) {
   assert(roleAllowsCommand(state,actor.role,action,actor.profileId),'伝票の分割・統合権限がありません。');
   const next=structuredClone(state);
-  const transfer=applyTicketTransfer(next,action,now,actor,transferDependencies(next),{preview:true});
-  if(action.type==='partialSettleTicket')calculateCashTender(transfer.targetQuote.remaining>0?[{method:'cash',amount:transfer.targetQuote.remaining}]:[],action.cashReceived);
-  return transfer;
+  return applyTicketTransfer(next,action,now,actor,transferDependencies(next),{preview:true});
 }
 
 // Both normal checkout and atomic same-table partial checkout follow this exact settlement path.
@@ -2086,7 +2112,7 @@ function reduce(state, action, now, actor) {
     syncAutomaticExtensions(next, now, actor, extendTicket);
     return next;
   }
-  if (action.type === 'savePrintSettings' || action.type === 'issuePrintDocument') {
+  if (['savePrintSettings','issuePrintDocument','recordPrintResult'].includes(action.type)) {
     applyPrintCommand(next, action, actor, now, () => createId(next, 'print'));
     return next;
   }
@@ -2252,9 +2278,11 @@ function reduce(state, action, now, actor) {
   if (isTicketTransferCommand(action.type)) {
     const transfer=applyTicketTransfer(next,action,now,actor,transferDependencies(next));
     if(action.type==='partialSettleTicket'){
-      const child=transfer.target,due=transfer.targetQuote.remaining;
-      settleOpenTicket(next,child,{type:'settle',ticketId:child.id,payments:due>0?[{method:'cash',amount:due}]:[],
-        expectedCardFee:0,...(action.cashReceived!==undefined&&{cashReceived:action.cashReceived})},now,actor);
+      const child=transfer.target,plan=transfer.paymentPlan;
+      settleOpenTicket(next,child,{type:'settle',ticketId:child.id,payments:plan.payments,
+        expectedCardFee:plan.cardFee,...(action.cashReceived!==undefined&&{cashReceived:action.cashReceived})},now,actor);
+      assert(child.settlement.total===plan.checkoutQuote.total&&child.settlement.tax===plan.checkoutQuote.tax&&child.settlement.remaining===0,
+        '試算と先行会計の最終金額が一致しません。');
       // No second occupied ticket survives the command. Release only the child’s
       // historical table assignments; the source still occupies every table.
       recordTableAssignment(child,[],now);child.status='departed';child.departedAt=now;
