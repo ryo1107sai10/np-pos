@@ -142,7 +142,7 @@ export function* d1RestoreStatements(sqlite) {
   // Unlike canonical chunks, the exact ledger's entity payloads have a
   // JSON-validity CHECK. Assemble large values in an isolated import staging
   // table before inserting each complete, valid constrained row.
-  const checkedJsonTables=new Set(['np_closed_ledger_days','np_closed_ledger_tickets','np_closed_ledger_lines','np_closed_ledger_tenders']);
+  const checkedJsonTables=new Set(['np_closed_ledger_days','np_closed_ledger_tickets','np_closed_ledger_lines','np_closed_ledger_tenders','np_inventory_items','np_inventory_movements']);
   let staged=false;
   for (const {name} of tables) {
     const table = identifier(name);

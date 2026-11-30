@@ -60,5 +60,13 @@ test('admin demo pages closed-day, ticket summaries and exact detail on mobile w
   await modal.getByRole('button',{name:'伝票概要へ'}).click();await expect(modal.locator('tbody tr')).toHaveCount(30);
   await modal.getByRole('button',{name:'次の30件'}).click();await expect(modal.locator('tbody tr')).toHaveCount(4);
   await modal.getByRole('button',{name:'営業日の一覧へ'}).click();await expect(modal.locator('tbody tr')).toHaveCount(1);
+  await modal.locator('[name=archiveStart]').fill(state.closedDays.at(-1).date);await modal.locator('[name=archiveEnd]').fill(newest);
+  await modal.getByRole('button',{name:'期間集計',exact:true}).click();
+  const period=modal.getByRole('heading',{name:'締め済み期間集計',exact:true}).locator('..');
+  await expect(period).toContainText('34営業日');await expect(period).toContainText('訂正後の締め済み集計');
+  await expect(period).toContainText('QR決済受取');await period.getByText('日別の売上・受取・経費',{exact:true}).click();
+  await expect(period.locator('details').first().locator('tbody tr')).toHaveCount(30);
+  await period.getByRole('button',{name:'次の30日',exact:true}).click();await expect(period.locator('details').first().locator('tbody tr')).toHaveCount(4);
+  await expect(period).not.toContainText('売掛');
   expect(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
 });

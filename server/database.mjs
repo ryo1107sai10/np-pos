@@ -18,9 +18,10 @@ import { groupInviteAcceptance } from './store-groups.mjs';
 import { captureLineJobs } from './line-notifications.mjs';
 import { verifyAuditPage } from './audit-integrity.mjs';
 
-import { decodeStoreSections, encodeStoreSections, normalizedHistoryReadSql, storeStorageUsage } from './state-storage.mjs';
+import { decodeStoreSections, encodeStoreSections, normalizedHistoryReadSql, storeStorageUsage, maxFullStateBytes, storageUsageFromManifest, normalizedSectionManifestPrefix, isNormalizedManifest } from './state-storage.mjs';
 import { archiveIndexStatements,readArchive } from './archive-history.mjs';
 import {closedLedgerStatements,readClosedLedger} from './closed-ledger.mjs';
+import {movementLedgerStatements} from './inventory-ledger.mjs';
 // A bounded tenth attempt allows a burst of ten compatible orders; non-order revisions still stop rebase.
 const maxOrderWriteRetries = 9;
 // A bounded advisory lane smooths bursts that happen to reach the same Worker
@@ -308,10 +309,12 @@ export async function revokeInvite(db, actor, storeId, inviteId) {
   return { ok: true };
 }
 
-function storedState(rows, revision) {
+const inventoryMetadata='i.source_revision AS inventory_source_revision,i.ledger_revision AS inventory_ledger_revision,i.format_version AS inventory_format,i.supported AS inventory_supported,i.item_count AS inventory_item_count,i.movement_count AS inventory_movement_count';
+const inventoryColumns='a.inventory_source_revision,a.inventory_ledger_revision,a.inventory_format,a.inventory_supported,a.inventory_item_count,a.inventory_movement_count';
+function storedState(rows, revision, {omitExternalHistory=false}={}) {
   const legacyRows = rows.filter(({section,position,row_kind})=>row_kind==null&&section === null && position != null);
   const sectionRows = rows.filter(({section,row_kind})=>row_kind==null&&section !== null && section !== undefined);
-  const stored=decodeStoreSections(legacyRows,sectionRows,revision,{historyRows:rows.filter(row=>row.row_kind!=null),
+  const stored=decodeStoreSections(legacyRows,sectionRows,revision,{omitExternalHistory:omitExternalHistory&&isNormalizedManifest(legacyRows[0]?.payload),historyRows:rows.filter(row=>row.row_kind!=null),
     ledgerSourceRevision:rows[0]?.ledger_source_revision,ledgerFormat:rows[0]?.ledger_format,ledgerOmittedDays:rows[0]?.ledger_omitted_days});
   if(stored?.storage){
     stored.storage.archiveSourceRevision=rows[0]?.archive_source_revision;
@@ -320,11 +323,12 @@ function storedState(rows, revision) {
     stored.storage.ledgerRevision=rows[0]?.ledger_revision;
     stored.storage.ledgerFormat=rows[0]?.ledger_format;
     stored.storage.ledgerOmittedDays=rows[0]?.ledger_omitted_days;
+    stored.storage.inventoryLedger={sourceRevision:rows[0]?.inventory_source_revision,ledgerRevision:rows[0]?.inventory_ledger_revision,format:rows[0]?.inventory_format,supported:rows[0]?.inventory_supported,itemCount:rows[0]?.inventory_item_count,movementCount:rows[0]?.inventory_movement_count};
   }
   return stored;
 }
 
-function snapshotStatement(db, actor, storeId, since = null, pendingOperation = null, afterFailedWrite = false) {
+function snapshotStatement(db, actor, storeId, since = null, pendingOperation = null, afterFailedWrite = false,{omitExternalHistory=false}={}) {
   // Both formats and the authorization decision share a single SQL read snapshot.
   // Unchanged polls do not join the section payloads at all.
   // An operation's deduplication record and any intervening-order count can be
@@ -337,41 +341,51 @@ function snapshotStatement(db, actor, storeId, since = null, pendingOperation = 
   const operationJoin = pendingOperation ? 'LEFT JOIN np_operations o ON o.store_id=s.id AND o.operation_id=?' : '';
   const privateColumns = pendingOperation ? ',a.operation_actor_uid,a.operation_fingerprint,a.intervening_orders' : '';
   const values = pendingOperation ? [pendingOperation.expectedRevision,pendingOperation.expectedRevision,orderConcurrencyWindow,pendingOperation.expectedRevision] : [];
-  const columns=`a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days${privateColumns}`;
-  const gate=`a.role IN ('admin','manager','staff','cast') AND (a.role='cast' OR ? IS NULL OR a.revision<>?)`;
+  const columns=`a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days,${inventoryColumns},a.is_v3,a.history_read_only${privateColumns}`;
+  const marker=`substr(marker.payload,1,${normalizedSectionManifestPrefix.length})='NP-POS-SECTIONS-V3'||char(10)`;
+  const metadata=`substr(marker.payload,${normalizedSectionManifestPrefix.length+1})`;
+  const guarded=`CASE WHEN ${marker} AND json_valid(${metadata}) THEN CASE WHEN json_extract(${metadata},'$.totalBytes')>${maxFullStateBytes} THEN 1 ELSE 0 END ELSE 0 END`;
+  const gate=`a.role IN ('admin','manager','staff','cast') AND (a.role='cast' OR ? IS NULL OR a.revision<>?) AND a.history_read_only=0`;
   return prepared(db, `WITH access AS (
     SELECT s.id,s.revision,m.role,p.profile_id,h.source_revision AS archive_source_revision,h.archive_revision,
-      l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days${lookup} FROM np_stores s
+      l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days,${inventoryMetadata}, CASE WHEN ${marker} THEN 1 ELSE 0 END AS is_v3,${guarded} AS history_read_only${lookup} FROM np_stores s
     JOIN np_store_access m ON m.store_id = s.id AND m.uid = ?
     LEFT JOIN np_member_role_profiles p ON p.store_id = m.store_id AND p.uid = m.uid
-    LEFT JOIN np_archive_projection h ON h.store_id=s.id LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id ${operationJoin} WHERE s.id = ?${afterFailedWrite?' AND changes() = 0':''}
+    LEFT JOIN np_archive_projection h ON h.store_id=s.id LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id LEFT JOIN np_inventory_projection i ON i.store_id=s.id LEFT JOIN np_state_chunks marker ON marker.store_id=s.id AND marker.position=0 ${operationJoin} WHERE s.id = ?${afterFailedWrite?' AND changes() = 0':''}
   ) SELECT ${columns},NULL AS section,c.position,c.payload,NULL AS row_kind FROM access a
     LEFT JOIN np_state_chunks c ON c.store_id = a.id AND a.role IN ('admin','manager','staff','cast')
-      AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?)
+      AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ? OR a.history_read_only=1)
+      AND (a.history_read_only=0 OR c.position=0)
     UNION ALL
     SELECT ${columns},c.section,c.position,c.payload,NULL AS row_kind FROM access a
     JOIN np_state_sections c ON c.store_id = a.id AND a.role IN ('admin','manager','staff','cast')
-      AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?)
-    ${normalizedHistoryReadSql(columns,gate)}
-    ORDER BY section,position`, ...values,actor.uid,...(pendingOperation?[pendingOperation.operationId]:[]),storeId,since,since,since,since,...Array(8).fill(since));
+      AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?) AND a.history_read_only=0
+    ${omitExternalHistory?'':normalizedHistoryReadSql(columns,gate)}
+    ORDER BY section,position`, ...values,actor.uid,...(pendingOperation?[pendingOperation.operationId]:[]),storeId,since,since,since,since,...(omitExternalHistory?[]:Array(8).fill(since)));
 }
 
-function parseSnapshot(rows, since, pendingOperation) {
+function parseSnapshot(rows, since, pendingOperation,options={}) {
   const membership = memberRequired(rows[0]);
   const { revision, role } = membership;
   const profile = profileResponse(membership);
   const operationInfo = pendingOperation ? {recorded:membership.operation_actor_uid == null ? null :
     {actor_uid:membership.operation_actor_uid,fingerprint:membership.operation_fingerprint},interveningOrders:membership.intervening_orders} : {};
   if (!canOperate(role)) return { restricted: true, role, revision, ...profile,...operationInfo };
-  if (since === revision && role !== 'cast') return { unchanged: true, role, revision, ...profile };
-  const stored = storedState(rows,revision);
-  return { state:stored?.state ?? createDemo('closed'),revision,role,storage:stored?.storage ?? null,...profile,...operationInfo };
+  const historyRevision=membership.is_v3===1&&membership.ledger_source_revision===revision&&membership.ledger_format===1&&membership.ledger_omitted_days===0&&Number.isSafeInteger(membership.ledger_revision)?membership.ledger_revision:undefined;
+  if(membership.history_read_only===1){
+    requireCondition(options.allowHistoryReadOnly===true,413,'history-full-state-unavailable','長期履歴の全状態を一度に読み込めません。履歴ページで確認してください。');
+    const storage=storageUsageFromManifest(rows.find(row=>row.section===null&&row.position===0)?.payload,{revision,ledgerSourceRevision:membership.ledger_source_revision,ledgerFormat:membership.ledger_format,ledgerOmittedDays:membership.ledger_omitted_days});
+    return {state:null,historyReadOnly:true,revision,role,storage,...profile};
+  }
+  if (since === revision && role !== 'cast') return { unchanged: true, role, revision, ...profile,...(historyRevision!==undefined&&{historyRevision}) };
+  const stored = storedState(rows,revision,options);
+  return { state:stored?.state ?? createDemo('closed'),revision,role,storage:stored?.storage ?? null,...profile,...operationInfo,...(historyRevision!==undefined&&{historyRevision}) };
 }
 
-async function snapshot(db, actor, storeId, since = null, pendingOperation = null) {
-  const {results} = await snapshotStatement(db,actor,storeId,since,pendingOperation).all();
+async function snapshot(db, actor, storeId, since = null, pendingOperation = null,options={}) {
+  const {results} = await snapshotStatement(db,actor,storeId,since,pendingOperation,false,options).all();
   if(results?.length)enforceAdminMfa(actor,results[0].role);
-  return parseSnapshot(results??[],since,pendingOperation);
+  return parseSnapshot(results??[],since,pendingOperation,options);
 }
 
 export async function readSettlementFacts(db,actor,storeId,{start,end}={}) {
@@ -391,6 +405,8 @@ export function listClosedLedger(db,actor,storeId,filters={}) {
 }
 
 function visibleSnapshot(result, actorUid) {
+  if(result.historyReadOnly)return {revision:result.revision,role:result.role,...(result.profileId&&{profileId:result.profileId}),restricted:false,state:null,historyReadOnly:true,...(result.role==='admin'&&{storage:result.storage})};
+  if(result.storage?.historyOmitted)throw new ApiError(503,'history-scope','履歴を読み込んでいない状態を全状態として送信できません。');
   if (result.restricted || result.unchanged) {
     const {recorded,interveningOrders,...response} = result;
     return response;
@@ -404,7 +420,27 @@ function visibleSnapshot(result, actorUid) {
   if (result.role === 'cast') return {state:projection,scope:'cast',role:'cast',revision:result.revision,
     ...(!projection && {restricted:true})};
   return { state:projection, revision: result.revision, role: result.role, ...(result.profileId && {profileId:result.profileId}),
-    ...(result.role === 'admin' && result.storage && {storage:storeStorageUsage(result.storage)}) };
+    ...(result.role === 'admin' && result.storage && {storage:storeStorageUsage(result.storage)}),...(result.historyRevision!==undefined&&{historyRevision:result.historyRevision}) };
+}
+
+// Full live projection, never a partial historical snapshot masquerading as a full state.
+function hotResult(result,actorUid,baseRevision) {
+  const state={...projectState(result.state,result.role,actorUid,result.profileId)};
+  const omittedFields=result.role==='staff'?['floorMonthSales']:['closedDays'];
+  for(const field of omittedFields)delete state[field];
+  return {revision:result.revision,role:result.role,historyRevision:result.historyRevision,liveOrderPatch:{baseRevision,omittedFields,state},
+    ...(result.role==='admin'&&{storage:storeStorageUsage(result.storage)})};
+}
+function canHotOrder(result,historyRevision) {
+  const {state,storage,revision,role,profileId}=result;
+  return storage?.historyOmitted===true&&storage.format===3&&!profileId&&['admin','manager','staff'].includes(role)&&
+    result.historyRevision===historyRevision&&Number.isSafeInteger(historyRevision)&&
+    storage.archiveSourceRevision===revision&&Number.isSafeInteger(storage.archiveRevision)&&
+    storage.ledgerSourceRevision===revision&&storage.ledgerFormat===1&&storage.ledgerOmittedDays===0&&
+    state?.day.status==='open'&&!state.terminalPaymentPlans?.some(row=>row.status==='open')&&
+    // A first capture of help assignments bootstraps from archive history.
+    !(!state.helpCompensation&&state.tickets.some(ticket=>ticket.castRotation?.some(row=>row.assignmentKind==='help'&&row.startedAt!==null)))&&
+    !state.guestOrders?.sessions?.some(row=>!row.revokedAt);
 }
 
 function autoExtensionDue(state, now) {
@@ -420,9 +456,9 @@ function saveAutoExtensionSync(db, actor, storeId, current, now) {
 }
 
 async function scheduledExtensionSnapshot(db, storeId) {
-  const metadata=`h.source_revision AS archive_source_revision,h.archive_revision,l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days`;
-  const joins=`LEFT JOIN np_archive_projection h ON h.store_id=s.id LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id`;
-  const columns=`a.revision,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days`;
+  const metadata=`h.source_revision AS archive_source_revision,h.archive_revision,l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days,${inventoryMetadata}`;
+  const joins=`LEFT JOIN np_archive_projection h ON h.store_id=s.id LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id LEFT JOIN np_inventory_projection i ON i.store_id=s.id`;
+  const columns=`a.revision,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days,${inventoryColumns}`;
   const rows = await readRows(db, `WITH access AS (SELECT s.id,s.revision,${metadata} FROM np_stores s ${joins} WHERE s.id=?)
     SELECT ${columns},NULL AS section,c.position,c.payload,NULL AS row_kind FROM access a JOIN np_state_chunks c ON c.store_id=a.id
     UNION ALL SELECT ${columns},c.section,c.position,c.payload,NULL AS row_kind FROM access a JOIN np_state_sections c ON c.store_id=a.id
@@ -461,9 +497,15 @@ async function readVisibleState(db, actor, storeId) {
   return visibleSnapshot(await snapshot(db, actor, storeId), actor.uid);
 }
 
-export async function readState(db, actor, storeId, since) {
-  const current = await snapshot(db, actor, storeId, since);
+export async function readState(db, actor, storeId, since,{liveOrderPatch,historyRevision}={}) {
+  const wantsPatch=liveOrderPatch===true&&Number.isSafeInteger(since)&&since>0&&Number.isSafeInteger(historyRevision)&&historyRevision>=0;
+  let current = await snapshot(db, actor, storeId, since,null,{omitExternalHistory:wantsPatch,allowHistoryReadOnly:true});
   const now = Date.now();
+  if(current.storage?.historyOmitted){
+    if(canHotOrder(current,historyRevision)&&!autoExtensionDue(current.state,now)&&await hasOnlyInterveningOrders(db,storeId,since,current.revision))return hotResult(current,actor.uid,since);
+    current=await snapshot(db,actor,storeId,since,null,{allowHistoryReadOnly:true});
+  }
+
   if (current.role !== 'cast' && autoExtensionDue(current.state, now)) return saveAutoExtensionSync(db, actor, storeId, current, now);
   return visibleSnapshot(current, actor.uid);
 }
@@ -563,8 +605,17 @@ function writeSnapshot(db, storeId, state, storage, previousStorage, revision, c
     SELECT ?, ? WHERE ${currentOperation}
     ON CONFLICT (store_id) DO UPDATE SET next_at = excluded.next_at WHERE next_at IS NOT excluded.next_at`,
   storeId,getNextAutoExtensionAt(state),...conditionArgs));
-  statements.push(...archiveIndexStatements(db,storeId,state,previousState,storage,previousStorage,revision,currentOperation,conditionArgs));
-  statements.push(...closedLedgerStatements(db,storeId,state,previousState,storage,previousStorage,revision,currentOperation,conditionArgs));
+  if(storage.historyOmitted){
+    // The encoder has checked the marker and unchanged cancellation section.
+    // The authorizing operation CAS checks both old projection fences; only
+    // source_revision changes, the archived rows and archive version remain.
+    statements.push(prepared(db,`UPDATE np_archive_projection SET source_revision=? WHERE store_id=? AND ${currentOperation}`,revision,storeId,...conditionArgs));
+    statements.push(prepared(db,`UPDATE np_closed_ledger_projection SET source_revision=? WHERE store_id=? AND ${currentOperation}`,revision,storeId,...conditionArgs));
+  }else{
+    statements.push(...archiveIndexStatements(db,storeId,state,previousState,storage,previousStorage,revision,currentOperation,conditionArgs));
+    statements.push(...closedLedgerStatements(db,storeId,state,previousState,storage,previousStorage,revision,currentOperation,conditionArgs));
+  }
+  statements.push(...movementLedgerStatements(db,storeId,state,previousState,storage,previousStorage,revision,currentOperation,conditionArgs));
   statements.push(prepared(db,`UPDATE np_stores SET revision = ? WHERE id = ? AND ${currentOperation}`,revision,storeId,...conditionArgs));
   return statements;
 }
@@ -644,7 +695,7 @@ async function hasOnlyInterveningOrders(db, storeId, expectedRevision, latestRev
 }
 
 async function saveOperation(db, actor, storeId, command, observed, observedAt, orderRetries = maxOrderWriteRetries) {
-  const { operationId, operation, value, expectedRevision = 0, allowConcurrentOrder } = command;
+  const { operationId, operation, value, expectedRevision = 0, allowConcurrentOrder, liveOrderPatch,historyRevision } = command;
   requireCondition(typeof operationId === 'string' && /^[a-zA-Z0-9_-]{16,100}$/.test(operationId),
     400, 'invalid-operation-id', '操作番号が無効です。');
   requireCondition(Number.isSafeInteger(expectedRevision) && expectedRevision >= 0,
@@ -652,7 +703,13 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   enforceRouteMfa(actor,{method:'POST',kind:'store',section:operation==='command'?'commands':operation==='migrate'?'migrate':'ledger',command:operation==='command'?value:null});
   const scheduled = actor === automaticExtensionActor;
   const pendingOperation = {operationId,expectedRevision};
-  const current = observed ?? await snapshot(db, actor, storeId,null,pendingOperation);
+  const canRebaseOrder = operation === 'command' && allowConcurrentOrder === true && expectedRevision > 0 && isConcurrentOrder(value);
+  const wantsPatch=canRebaseOrder&&liveOrderPatch===true&&Number.isSafeInteger(historyRevision)&&historyRevision>=0;
+  const patchOptions={omitExternalHistory:wantsPatch};
+  let current=observed??await snapshot(db,actor,storeId,null,pendingOperation,patchOptions);
+  if(current.storage?.historyOmitted&&(!canHotOrder(current,historyRevision)||autoExtensionDue(current.state,observedAt??Date.now())))current=await snapshot(db,actor,storeId,null,pendingOperation);
+  const hot=current.storage?.historyOmitted===true;
+  const hotOptions={omitExternalHistory:hot};
   enforceAdminMfa(actor,current.role);
   const recorded = Object.hasOwn(current,'recorded') ? current.recorded : await operationLog(db, storeId, operationId);
   // Acknowledging a committed retry uses the operator's current store read access.
@@ -685,7 +742,6 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   }
   const syncExtensions = operation === 'command' && value.type === 'syncAutoExtensions';
   if (scheduled && !syncExtensions) throw new Error('Invalid scheduled store command');
-  const canRebaseOrder = operation === 'command' && allowConcurrentOrder === true && expectedRevision > 0 && isConcurrentOrder(value);
   const now = observedAt ?? Date.now();
   const due = operation === 'command' && current.role !== 'cast' && autoExtensionDue(current.state, now);
   if (syncExtensions && (!due || current.revision !== expectedRevision)) return visibleSnapshot(current, actor.uid);
@@ -712,7 +768,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   // Only already-authorized, online plain orders may use the local hint. A
   // waiter re-reads the authorized database state before applying anything.
   if(canRebaseOrder&&!observed)return withLocalOrderLane(storeId,async waited=>{
-    const latest=waited?await snapshot(db,actor,storeId,null,pendingOperation):current;
+    const latest=waited?await snapshot(db,actor,storeId,null,pendingOperation,hotOptions):current;
     if(waited&&latest.recorded?.actor_uid!==actor.uid)checkAccess(latest.role,latest.profileId);
     return saveOperation(db,actor,storeId,command,latest,undefined,orderRetries);
   });
@@ -757,7 +813,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     event = next.auditLog?.[0];
   }
   delete next.auditLog;
-  const storage = encodeStoreSections(next,{previousStorage:current.storage,compact:operation==='compact-history'});
+  const storage = encodeStoreSections(next,{previousStorage:current.storage,compact:operation==='compact-history',preserveExternalHistory:hot});
   const revision = current.revision + 1;
   const conditionArgs = [storeId, operationId, actor.uid, revision, current.revision];
   const rolePolicyChange = operation === 'command' && value.type === 'saveRolePolicy';
@@ -772,6 +828,8 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
       LEFT JOIN np_member_role_profiles p ON p.store_id = m.store_id AND p.uid = m.uid
       WHERE s.id = ? AND s.revision = ? AND m.uid = ? AND m.role = ? AND p.profile_id IS ?
       AND (? = 0 OR s.owner_uid=m.uid)
+      AND (? = 0 OR (EXISTS (SELECT 1 FROM np_archive_projection a WHERE a.store_id=s.id AND a.source_revision=s.revision AND a.archive_revision=?)
+        AND EXISTS (SELECT 1 FROM np_closed_ledger_projection l WHERE l.store_id=s.id AND l.source_revision=s.revision AND l.ledger_revision=? AND l.format_version=1 AND l.omitted_days=0)))
       AND (? IS NULL OR EXISTS (SELECT 1 FROM np_store_access c WHERE c.store_id = s.id AND c.uid = ? AND c.role = ? AND c.source = 'direct'))
       AND (? IS NULL OR NOT EXISTS (
         SELECT mp.profile_id || '=' || nm.role FROM np_member_role_profiles mp
@@ -782,7 +840,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
       ))
       ON CONFLICT DO NOTHING`,
     operationId, operation === 'migrate' ? 'migrate' : value.type, fingerprint, revision, now, storeId, current.revision, actor.uid, current.role,
-    current.profileId ?? null,operation==='compact-history'?1:0,bindingUid,bindingUid,bindingRole,declaredProfiles,declaredProfiles),
+    current.profileId ?? null,operation==='compact-history'?1:0,hot?1:0,hot?current.storage.archiveRevision:null,hot?historyRevision:null,bindingUid,bindingUid,bindingRole,declaredProfiles,declaredProfiles),
   ];
   if (operation === 'command' && value.type === 'issueGuestOrderSession') {
     const session=getGuestSession(next,value.sessionId);
@@ -806,7 +864,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   // optimization, not authority to write: all retries repeat membership and
   // command guards with the new revision. Missing reads use the normal fallback.
   const captureRetry = canRebaseOrder && orderRetries > 0;
-  if(captureRetry)statements.push(snapshotStatement(db,actor,storeId,null,pendingOperation,true));
+  if(captureRetry)statements.push(snapshotStatement(db,actor,storeId,null,pendingOperation,true,hotOptions));
   const results = await db.batch(statements);
   if (results[0]?.meta?.changes && storeStorageUsage(storage).warning && !storeStorageUsage(current.storage)?.warning) {
     console.warn(JSON.stringify({event:'store_storage_warning',storeId,...storeStorageUsage(storage)}));
@@ -817,7 +875,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
       // One atomic authorized read replaces the previous sequence of operation,
       // membership, state and order-window reads after an optimistic write loses.
       const currentRows = captureRetry ? results.at(-1)?.results : null;
-      const latest = currentRows?.length ? parseSnapshot(currentRows,null,pendingOperation) : await snapshot(db,actor,storeId,null,pendingOperation);
+      const latest = currentRows?.length ? parseSnapshot(currentRows,null,pendingOperation,hotOptions) : await snapshot(db,actor,storeId,null,pendingOperation,hotOptions);
       if (matchingOperation(latest.recorded,actor,fingerprint)) return readVisibleState(db,actor,storeId);
       checkAccess(latest.role,latest.profileId);
       if(latest.revision > current.revision && latest.revision - expectedRevision <= orderConcurrencyWindow)
@@ -837,13 +895,23 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   }
   // Reauthorize at the committed revision as before. If no other write occurred,
   // there is no reason to transfer and decode the snapshot we just encoded.
-  const confirmed=await snapshot(db,actor,storeId,revision);
-  return visibleSnapshot(confirmed.unchanged ? {state:next,storage,revision,role:confirmed.role,...(confirmed.profileId&&{profileId:confirmed.profileId})} : confirmed,actor.uid);
+  const confirmed=await snapshot(db,actor,storeId,revision,null,hotOptions);
+  const committed=confirmed.unchanged?{state:next,storage,revision,role:confirmed.role,historyRevision:confirmed.historyRevision,...(confirmed.profileId&&{profileId:confirmed.profileId})}:confirmed;
+  if(hot){
+    // A successful CAS is not proof that response privileges or archive revision
+    // remained unchanged. Do not return partial or stale projection after role
+    // changes, subsequent non-order updates, or archive edits.
+    if(confirmed.unchanged&&confirmed.role===current.role&&confirmed.profileId===current.profileId&&confirmed.historyRevision===historyRevision)return hotResult(committed,actor.uid,expectedRevision);
+    if(canHotOrder(confirmed,historyRevision)&&confirmed.role===current.role&&confirmed.profileId===current.profileId&&
+      await hasOnlyInterveningOrders(db,storeId,expectedRevision,confirmed.revision))return hotResult(confirmed,actor.uid,expectedRevision);
+    return readVisibleState(db,actor,storeId);
+  }
+  return visibleSnapshot(committed,actor.uid);
 }
 
-export function applyCommand(db, actor, storeId, { operationId, command, expectedRevision, allowConcurrentOrder }) {
+export function applyCommand(db, actor, storeId, { operationId, command, expectedRevision, allowConcurrentOrder,liveOrderPatch,historyRevision }) {
   requireCondition(expectedRevision !== undefined, 400, 'invalid-revision', '保存番号が無効です。');
-  return saveOperation(db, actor, storeId, { operationId, operation: 'command', value: command, expectedRevision, allowConcurrentOrder });
+  return saveOperation(db, actor, storeId, { operationId, operation: 'command', value: command, expectedRevision, allowConcurrentOrder,liveOrderPatch,historyRevision });
 }
 
 export function migrateState(db, actor, storeId, { operationId, snapshot: value }) {
@@ -851,12 +919,15 @@ export function migrateState(db, actor, storeId, { operationId, snapshot: value 
 }
 
 export async function inspectClosedHistory(db,actor,storeId){
-  const current=adminRequired(await snapshot(db,actor,storeId));
+  const current=adminRequired(await snapshot(db,actor,storeId,null,null,{omitExternalHistory:true,allowHistoryReadOnly:true}));
   const membership=adminRequired(memberRequired(await findMembership(db,actor,storeId)));
   requireCondition(membership.revision===current.revision,409,'revision-conflict','最新版を再取得してください。');
-  const closedDays=current.state.closedDays?.length??0,historyBytes=textEncoder.encode(JSON.stringify(current.state.closedDays??[])).byteLength;
-  const owner=membership.owner_uid===actor.uid,normalized=current.storage?.format===3;
-  const base={revision:current.revision,closedDays,historyBytes,owner,normalized,aggregateBytes:current.storage?.totalBytes??0,maxBytes:storeStorageUsage(current.storage)?.maxBytes??null};
+  const usage=current.historyReadOnly?current.storage:storeStorageUsage(current.storage);
+  const owner=membership.owner_uid===actor.uid,normalized=usage?.normalizedHistory===true;
+  const closedDays=current.historyReadOnly?null:(current.storage?.externalEntry?.dates?.length??current.state.closedDays?.length??0);
+  const historyBytes=normalized?usage.normalizedHistoryBytes:textEncoder.encode(JSON.stringify(current.state.closedDays??[])).byteLength;
+  const base={revision:current.revision,closedDays,historyBytes,owner,normalized,aggregateBytes:usage?.bytes??0,maxBytes:usage?.maxBytes??null,
+    ...(normalized&&{liveBytes:usage.liveBytes,liveMaxBytes:usage.liveMaxBytes,historyMaxBytes:usage.historyMaxBytes,fullStateMaxBytes:usage.fullStateMaxBytes,fullStateAvailable:usage.fullStateAvailable})};
   if(normalized)return {...base,eligible:false,reason:'already-normalized'};
   if(!owner)return {...base,eligible:false,reason:'owner-required'};
   if(!current.revision||!closedDays)return {...base,eligible:false,reason:'no-history'};
@@ -882,11 +953,11 @@ export async function guestOrderAccess(db,storeId,sessionId,token,{input,now=Dat
   const actor={uid:'guest-session:'+sessionId};
   await consumeRequestLimit(db,actor,input===undefined?'GET':'POST',{now,readLimit:60,writeLimit:15});
   const read=async()=>{
-    const columns=`a.revision,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days`;
+    const columns=`a.revision,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days,${inventoryColumns}`;
     const rows=await readRows(db,`WITH access AS (
       SELECT s.id,s.revision,h.source_revision AS archive_source_revision,h.archive_revision,l.source_revision AS ledger_source_revision,l.ledger_revision,
-        l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days FROM np_stores s JOIN np_guest_order_tokens t ON t.store_id=s.id
-      LEFT JOIN np_archive_projection h ON h.store_id=s.id LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id
+        l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days,${inventoryMetadata} FROM np_stores s JOIN np_guest_order_tokens t ON t.store_id=s.id
+      LEFT JOIN np_archive_projection h ON h.store_id=s.id LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id LEFT JOIN np_inventory_projection i ON i.store_id=s.id
       WHERE s.id=? AND t.session_id=? AND t.token_hash=? AND t.expires_at>?
     ) SELECT ${columns},NULL AS section,c.position,c.payload,NULL AS row_kind FROM access a
       LEFT JOIN np_state_chunks c ON c.store_id=a.id

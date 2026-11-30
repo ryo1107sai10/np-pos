@@ -1,0 +1,54 @@
+// V3 order-only transport: the server returns every projected live field and
+// explicitly omits a single history-derived field. Never apply a delta to a
+// different actor, tenant, role, revision, or archive generation.
+const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const natural=value=>Number.isSafeInteger(value)&&value>=0;
+const omittedForRole={admin:'closedDays',manager:'closedDays',staff:'floorMonthSales'};
+
+export function storageUsageModel(value){
+  if(!natural(value?.bytes)||!natural(value.maxBytes)||value.maxBytes===0)return null;
+  const result={bytes:value.bytes,maxBytes:value.maxBytes,warning:value.warning===true};
+  if(value.normalizedHistory===true&&natural(value.normalizedHistoryBytes)&&value.normalizedHistoryBytes<=value.bytes){
+    result.normalizedHistory=true;result.normalizedHistoryBytes=value.normalizedHistoryBytes;
+    const {liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable}=value;
+    if(natural(liveBytes)&&natural(liveMaxBytes)&&liveMaxBytes>0&&natural(historyMaxBytes)&&historyMaxBytes>0
+      &&natural(fullStateMaxBytes)&&fullStateMaxBytes>0&&typeof fullStateAvailable==='boolean'
+      &&liveBytes+value.normalizedHistoryBytes===value.bytes){
+      Object.assign(result,{liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable});
+    }
+  }
+  return result;
+}
+
+export function verifiedHistoryRevision(response){
+  return natural(response?.historyRevision)&&natural(response.revision)&&response.historyRevision<=response.revision?response.historyRevision:null;
+}
+
+export function liveOrderBasis(current){
+  const {store,state,revision,historyRevision,restricted,coldOffline,historyReadOnly}=current;
+  const role=store?.role,omitted=omittedForRole[role];
+  if(!store?.id||!current.user?.uid||!omitted||store.profileId!=null||restricted||coldOffline||historyReadOnly
+    ||!object(state)||!natural(revision)||revision===0||!natural(historyRevision)||historyRevision>revision)return null;
+  if(!Object.hasOwn(state,omitted)||(omitted==='closedDays'?!Array.isArray(state.closedDays):!natural(state.floorMonthSales)))return null;
+  if(!object(state.day)||!['tables','tickets','stock','menu','cast'].every(key=>Array.isArray(state[key])))return null;
+  return {uid:current.user.uid,storeId:store.id,role,profileId:store.profileId??null,state,revision,historyRevision,omitted};
+}
+
+export function mergeLiveOrderResponse(current,result,basis){
+  if(!basis||basis.uid!==current.user?.uid||basis.storeId!==current.store?.id||basis.state!==current.state
+    ||basis.role!==current.store?.role||basis.profileId!==(current.store?.profileId??null)||basis.revision!==current.revision
+    ||basis.historyRevision!==current.historyRevision||current.restricted||current.coldOffline||current.historyReadOnly)return null;
+  const patch=result?.liveOrderPatch;
+  if(!object(patch)||Object.hasOwn(result,'state')||result.unchanged||result.restricted||result.historyReadOnly
+    ||result.role!==basis.role||(result.profileId??null)!==basis.profileId||verifiedHistoryRevision(result)!==basis.historyRevision
+    ||!natural(result.revision)||result.revision<=basis.revision||result.revision-basis.revision>65||patch.baseRevision!==basis.revision
+    ||!Array.isArray(patch.omittedFields)||patch.omittedFields.length!==1||patch.omittedFields[0]!==basis.omitted
+    ||!object(patch.state)||Object.hasOwn(patch.state,basis.omitted))return null;
+  // Ordinary order-only revisions cannot change the trading day or close it.
+  // All non-omitted fields are replacements, not a shallow merge with the old
+  // live state; this also discards any fields removed by the current policy.
+  const next=patch.state;
+  if(!object(next.day)||next.day.date!==basis.state.day.date||next.day.status!==basis.state.day.status
+    ||!['tables','tickets','stock','menu','cast'].every(key=>Array.isArray(next[key])))return null;
+  return {...next,[basis.omitted]:basis.state[basis.omitted]};
+}

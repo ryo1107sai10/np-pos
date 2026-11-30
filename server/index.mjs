@@ -1,3 +1,5 @@
+import {readClosedPeriod} from './closed-period.mjs';
+import {readInventoryLedger} from './inventory-ledger.mjs';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, compactClosedHistory, inspectClosedHistory, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,listAudit, listMembers, listStores, migrateState, readState, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
 import { changeGroupMember, createStoreGroup, inviteGroupMember, listStoreGroups, renameStoreGroup, revokeGroupInvite, setGroupStore } from './store-groups.mjs';
@@ -210,7 +212,7 @@ async function route(request, env, url) {
   }
   const overview = method === 'GET' && url.pathname === '/api/stores/overview';
   const groupMatch = /^\/api\/groups(?:\/([^/]+)(?:\/(stores|members|invites|security-audit)(?:\/([^/]+))?)?)?$/.exec(url.pathname);
-  const match = /^\/api\/stores(?:\/([^/]+)\/(state|events|commands|migrate|members|invites|audit|archive|ledger|security-audit|guide|line-notifications|settlement-facts)(?:\/([^/]+))?)?$/.exec(url.pathname);
+  const match = /^\/api\/stores(?:\/([^/]+)\/(state|events|commands|migrate|members|invites|audit|archive|ledger|inventory-ledger|security-audit|guide|line-notifications|settlement-facts)(?:\/([^/]+))?)?$/.exec(url.pathname);
   if (!overview && !match && !groupMatch) throw new ApiError(404, 'not-found', 'ページが見つかりません。');
   const actor = await firebaseActor(request, env);
   const db = env.DB.withSession?.('first-primary') ?? env.DB;
@@ -260,6 +262,13 @@ async function route(request, env, url) {
   }
   if (section === 'settlement-facts' && method === 'GET' && !id) return readSettlementFacts(db,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')});
   if (section === 'archive' && method === 'GET') return listArchiveHistory(db,actor,storeId,archiveQuery(url.searchParams,id));
+  if(section==='inventory-ledger'&&method==='GET'&&!id){
+    const q=url.searchParams,number=key=>q.has(key)&&/^\d+$/.test(q.get(key))?Number(q.get(key)):q.has(key)?NaN:undefined;
+    return readInventoryLedger(db,actor,storeId,{stockId:q.get('stock'),start:q.get('start'),end:q.get('end'),before:number('before')??null,revision:number('revision')??null,limit:number('limit')??30});
+  }
+  if(section==='ledger'&&method==='GET'&&id==='period'){
+    const q=url.searchParams;return readClosedPeriod(db,actor,storeId,{start:q.get('start'),end:q.get('end'),revision:ledgerQuery(q,id).revision??null});
+  }
   if(section==='ledger'&&method==='GET'&&id)return listClosedLedger(db,actor,storeId,ledgerQuery(url.searchParams,id));
   if(section==='ledger'&&method==='GET'&&!id)return inspectClosedHistory(db,actor,storeId);
   if(section==='ledger'&&method==='POST'&&!id)return compactClosedHistory(db,actor,storeId,await jsonBody(request,2048));
@@ -268,7 +277,7 @@ async function route(request, env, url) {
     return wantsRevisionStream(request)?openRevisionStream(env.DB,actor,storeId,query,{signal:request.signal})
       :readRevisionEvents(env.DB,actor,storeId,query,{signal:request.signal});
   }
-  if (section === 'state' && method === 'GET' && !id) return readState(db, actor, storeId, sinceRevision(url.searchParams));
+  if (section === 'state' && method === 'GET' && !id) return readState(db, actor, storeId, sinceRevision(url.searchParams),{liveOrderPatch:url.searchParams.get('liveOrderPatch')==='1',historyRevision:sinceRevision(new URLSearchParams({since:url.searchParams.get('historyRevision')??''}))});
   if (section === 'security-audit' && method === 'GET' && !id) return listSecurityEvents(db,actor,'store',storeId,securityPage(url.searchParams),securityVault);
   if (section === 'audit' && method === 'GET' && !id) return listAudit(db, actor, storeId, auditPage(url.searchParams),{
     binding:env.NP_POS_BACKUP_VAULT,secret:env.NP_POS_AUDIT_KEY ?? env.NP_POS_BACKUP_KEY,

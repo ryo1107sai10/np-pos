@@ -35,7 +35,7 @@ function testOfflineCache() {
   };
 }
 
-function service(t, { verified = true, role = 'admin', command, readState, events, revisionWaitMs=0, pollMs=60_000, project = (value) => value,
+function service(t, { verified = true, role = 'admin', command, readState, events, archive,ledger,revisionWaitMs=0, pollMs=60_000, project = (value) => value,
   queue = testQueue(), identity = account, offlineCache, offlineAccessAllowed, offlineKeyFor, now } = {}) {
   let online = true;
   let revision = 0;
@@ -79,6 +79,8 @@ function service(t, { verified = true, role = 'admin', command, readState, event
       if (path === '/api/stores') {
         return Response.json({ stores: [{ id: 'shop', name: '店', role, hasState: revision > 0 }] });
       }
+      if(path.includes('/archive'))return archive?.({query,revision,role,path})??failure('not-found',404);
+      if(path.includes('/ledger'))return ledger?.({query,revision,role,path})??failure('not-found',404);
       if(path.endsWith('/events'))return events?.({query,signal:options.signal,revision,role,accept:options.headers.Accept})??failure('not-found',404);
       if (path.endsWith('/state')) {
         const override = readState?.({role,revision,state,query});
@@ -866,4 +868,77 @@ test('admin storage warning survives unchanged polling and clears on role downgr
   await client.retrySync();assert.deepEqual(client.snapshot.storage,storage);
   setRole('staff');await client.retrySync();assert.equal(client.snapshot.storage,null);
   await client.leaveStore();assert.equal(client.snapshot.storage,null);
+});
+
+const patchLive={day:{date:'2026-11-30',status:'open'},tables:[],tickets:[],stock:[],menu:[],cast:[]};
+const fullV3=(revision,state,role='admin',historyRevision=3)=>({revision,state,role,historyRevision});
+function partialV3(base,revision,state,{role='admin',historyRevision=3,omitted='closedDays'}={}){
+  const replacement={...state};delete replacement[omitted];return {revision,role,historyRevision,liveOrderPatch:{baseRevision:base,omittedFields:[omitted],state:replacement}};
+}
+const simpleOrder={type:'order',ticketId:'tab',items:[{menuId:'drink',quantity:1}]};
+test('V3 order patch is negotiated only on the known full revision; preserves exact closed history and replaces other state',async t=>{
+ let body;
+ const first={...patchLive,closedDays:[{date:'2026-11-29',sales:1234}],removedField:'old'};
+ const next={...patchLive,closedDays:first.closedDays,tickets:[{id:'ordered'}]};
+ const {client,calls,setRevision}=service(t,{readState({role,revision,state,query}){return Response.json(query.has('since')?{role,revision,unchanged:true}:fullV3(revision,state,role));},command(payload,{setRevision}){
+  body=payload;setRevision(6,next);return Response.json(partialV3(payload.expectedRevision,6,next));
+ }});
+ setRevision(5,first);await client.start();await client.enterStore('shop');assert.equal(client.snapshot.historyRevision,3);
+ const outcome=await client.submit(simpleOrder);
+ assert.equal(body.liveOrderPatch,true);assert.equal(body.historyRevision,3);assert.equal(body.expectedRevision,5);
+ assert.equal(outcome.revision,6);assert.deepEqual(outcome.state.closedDays,first.closedDays);assert.deepEqual(outcome.state.tickets,next.tickets);assert.equal(outcome.state.removedField,undefined);
+ assert.equal(client.snapshot.pending,0);assert.equal(calls.filter(x=>x.path.endsWith('/state')).length,1);
+ await client.retrySync();assert.equal(calls.at(-1).query.get('liveOrderPatch'),'1');assert.equal(calls.at(-1).query.get('historyRevision'),'3');assert.equal(client.snapshot.historyRevision,3);
+});
+test('conditional GET order patch merges only equal history revision and reloads complete store on mismatch',async t=>{
+ let wrong=false;
+ const {client,calls,setRevision,snapshots}=service(t,{readState({role,revision,state,query}){
+   if(query.get('liveOrderPatch')==='1')return Response.json(partialV3(Number(query.get('since')),revision,state,{historyRevision:wrong?4:3}));
+   return Response.json(fullV3(revision,state,role,wrong?4:3));
+ }});
+ const initial={...patchLive,closedDays:[{date:'2026-11-29',sales:1}]};setRevision(5,initial);await client.start();await client.enterStore('shop');
+ setRevision(6,{...initial,tickets:[{id:'other-terminal-order'}]});await client.retrySync();assert.equal(client.snapshot.revision,6);assert.deepEqual(client.snapshot.state.closedDays,initial.closedDays);
+ const next={...initial,closedDays:[{date:'2026-11-29',sales:99}],tickets:[]};wrong=true;setRevision(7,next);await client.retrySync();assert.deepEqual(client.snapshot.state,next);assert.equal(client.snapshot.historyRevision,4);
+ assert.ok(snapshots.some(x=>x.store?.id==='shop'&&x.state===null&&x.status==='connecting'));assert.equal(calls.at(-1).query.has('since'),false);
+ assert.equal(snapshots.some(x=>x.revision===7&&x.state?.closedDays?.[0]?.sales===1),false);
+});
+test('malformed post-commit order patch does not replay a new operation or expose incomplete financial data while full reload is unavailable',async t=>{
+ let blockFull=false;const state={...patchLive,closedDays:[{date:'2026-11-29',sales:100}]};
+ const {client,calls,setRevision}=service(t,{readState({role,revision,state}){return blockFull?failure('temporarily-unavailable',503):Response.json(fullV3(revision,state,role));},command(payload,{setRevision}){
+  setRevision(6,{...state,tickets:[{id:'recorded'}]});blockFull=true;const result=partialV3(payload.expectedRevision,6,state);result.liveOrderPatch.baseRevision=4;return Response.json(result);
+ }});
+ setRevision(5,state);await client.start();await client.enterStore('shop');const outcome=await client.submit(simpleOrder);
+ assert.equal(outcome.queued,true);assert.equal(client.snapshot.pending,1);assert.equal(client.snapshot.state,null);assert.equal(client.snapshot.revision,null);assert.equal(calls.filter(x=>x.path.endsWith('/commands')).length,1);assert.equal(client.snapshot.waiting[0].operationId,outcome.operationId);
+ assert.throws(()=>client.submit(simpleOrder),{code:'store-restricted'});
+});
+test('custom roles, offline replay and unavailable full-state mode never negotiate an order patch or write with incomplete data',async t=>{
+ const source={...patchLive,closedDays:[{date:'2026-11-29',sales:100}]};let readOnly=false;
+ const {client,calls,setRevision,setOnline}=service(t,{readState({role,revision,state}){return Response.json(readOnly?{revision,role,historyReadOnly:true,state:null,storage:{bytes:26*1024*1024,maxBytes:24*1024*1024,warning:true}}:fullV3(revision,state,role));},archive:()=>Response.json({revision:3,source:'indexed',days:[],nextBefore:null,unindexedDays:0})});
+ setRevision(5,source);await client.start();await client.enterStore('shop');setOnline(false);const waiting=await client.submit(simpleOrder);assert.equal(waiting.queued,true);
+ readOnly=true;setRevision(6);setOnline(true);
+ // Revalidation of an existing pending command can begin with a read-only
+ // envelope; hold the queue once that envelope has been accepted.
+ await client.retrySync().catch(()=>{});await client.retrySync();
+ assert.equal(client.snapshot.historyReadOnly,true);assert.equal(client.snapshot.state,null);assert.equal(client.snapshot.historyRevision,null);assert.throws(()=>client.submit(simpleOrder),{code:'store-restricted'});
+ const before=calls.filter(x=>x.path.endsWith('/commands')).length;await client.retrySync();assert.equal(calls.filter(x=>x.path.endsWith('/commands')).length,before);
+ assert.ok(calls.filter(x=>x.path.endsWith('/commands')).every(x=>x.payload.liveOrderPatch===undefined));
+ const archive=await client.listArchiveHistory();assert.deepEqual(archive.days,[]);
+});
+
+test('role change in a delta forces a full authorized refresh and cannot carry former admin history',async t=>{
+ const original={...patchLive,closedDays:[{date:'2026-11-29',sales:55,private:'admin-only'}]};
+ let role='admin';const next={...patchLive,closedDays:[],floorMonthSales:55,tickets:[{id:'new'}]};
+ const {client,calls,snapshots,setRevision}=service(t,{readState({revision,state}){return Response.json(fullV3(revision,state,role));},command(payload,{setRevision}){role='staff';setRevision(6,next);return Response.json(partialV3(payload.expectedRevision,6,next,{role:'staff',omitted:'floorMonthSales'}));}});
+ setRevision(5,original);await client.start();await client.enterStore('shop');await client.submit(simpleOrder);
+ assert.equal(client.snapshot.store.role,'staff');assert.deepEqual(client.snapshot.state,next);assert.equal(client.snapshot.pending,0);assert.equal(client.snapshot.storage,null);
+ assert.ok(snapshots.some(x=>x.store?.role==='staff'&&x.state===null));assert.ok(snapshots.filter(x=>x.store?.role==='staff').every(x=>!JSON.stringify(x.state).includes('admin-only')));assert.equal(calls.at(-1).query.has('since'),false);
+});
+
+test('stale history page cannot return under a demoted actor or mismatched history revision',async t=>{
+ let release;const waiting=new Promise(resolve=>{release=resolve;});let started;
+ const begin=new Promise(resolve=>{started=resolve;});
+ const {client,setRevision,setRole}=service(t,{archive:()=>{started();return waiting;}});
+ setRevision(5,{...patchLive,closedDays:[]});await client.start();await client.enterStore('shop');const pending=client.listArchiveHistory({before:'2026-11-29',revision:3});await begin;
+ setRole('staff');setRevision(6,{...patchLive,closedDays:[]});await client.retrySync();release(Response.json({revision:3,source:'indexed',days:[{date:'2026-11-28',sales:1234}],nextBefore:null}));
+ await assert.rejects(pending,{code:'forbidden'});
 });

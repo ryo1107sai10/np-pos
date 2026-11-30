@@ -6,7 +6,7 @@ import {requireCondition} from './policy.mjs';
 const verifiedEvidence=Symbol('np-pos-verified-auth-evidence');
 const policyModes=new Set(['off','admin','all']);
 const clockTolerance=5;
-const privilegedStoreSections=new Set(['migrate','members','invites','audit','archive','ledger','security-audit','line-notifications','settlement-facts']);
+const privilegedStoreSections=new Set(['migrate','members','invites','audit','archive','ledger','inventory-ledger','security-audit','line-notifications','settlement-facts']);
 // A deliberately small allowlist of routine service operations. New commands
 // default to step-up until reviewed. Ordinary live orders and settlement do not
 // interrupt every customer; corrections, money movements, deletion, settings,

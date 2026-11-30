@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {liveOrderBasis,mergeLiveOrderResponse,storageUsageModel} from '../docs/live-order-response.mjs';
+const live={day:{date:'2026-11-30',status:'open'},tables:[],tickets:[],stock:[],menu:[],cast:[]};
+function current(role='admin'){
+  return {user:{uid:'u1'},store:{id:'shop1',role},state:{...live,...(role==='staff'?{floorMonthSales:100}:{closedDays:[{date:'2026-11-29',sales:500}]}),retired:'remove-me'},revision:8,historyRevision:5};
+}
+function patch(basis){return {revision:basis.revision+1,role:basis.role,historyRevision:basis.historyRevision,liveOrderPatch:{baseRevision:basis.revision,omittedFields:[basis.omitted],state:{...live,tickets:[{id:'new-ticket'}]}}};}
+test('normalized ordinary-order response replaces all projected live fields and preserves exactly one proven historical value',()=>{
+  for(const role of ['admin','manager','staff']){
+    const now=current(role),basis=liveOrderBasis(now),result=patch(basis),merged=mergeLiveOrderResponse(now,result,basis);
+    assert.equal(merged[basis.omitted],now.state[basis.omitted]);
+    assert.equal(merged.retired,undefined);assert.deepEqual(merged.tickets,[{id:'new-ticket'}]);
+    assert.equal(now.state.retired,'remove-me');assert.equal(Object.hasOwn(result.liveOrderPatch.state,basis.omitted),false);
+  }
+});
+test('patch rejects stale, mismatched role, scope, revision, incomplete or unexpected omitted fields',()=>{
+  const now=current(),basis=liveOrderBasis(now);
+  for(const changed of [{user:{uid:'other'}},{store:{id:'other',role:'admin'}},{store:{id:'shop1',role:'manager'}},{store:{...now.store,profileId:'custom'}},{state:{...now.state}},{revision:9},{historyRevision:6},{restricted:true},{coldOffline:true},{historyReadOnly:true}])
+    assert.equal(mergeLiveOrderResponse({...now,...changed},patch(basis),basis),null);
+  for(const mutate of [r=>r.role='manager',r=>r.historyRevision=6,r=>r.profileId='custom',r=>r.revision=8,r=>r.revision=1000,r=>r.liveOrderPatch.baseRevision=7,r=>r.liveOrderPatch.omittedFields=['closedDays','cashAccounts'],r=>r.liveOrderPatch.state.closedDays=[],r=>delete r.liveOrderPatch.state.stock,r=>r.liveOrderPatch.state.day={date:'2026-12-01',status:'open'},r=>r.state={}]){
+    const r=patch(basis);mutate(r);assert.equal(mergeLiveOrderResponse(now,r,basis),null);
+  }
+  assert.equal(liveOrderBasis({...now,historyRevision:null}),null);assert.equal(liveOrderBasis({...now,store:{...now.store,profileId:'custom'}}),null);assert.equal(liveOrderBasis({...current('staff'),state:{...live}}),null);
+});
+test('capacity model retains checked split limits and does not invent normalized values on legacy or malformed responses',()=>{
+  const mib=1048576,split={bytes:20*mib,maxBytes:24*mib,warning:true,normalizedHistory:true,normalizedHistoryBytes:8*mib,liveBytes:12*mib,liveMaxBytes:16*mib,historyMaxBytes:16*mib,fullStateMaxBytes:24*mib,fullStateAvailable:true};
+  assert.deepEqual(storageUsageModel(split),split);assert.deepEqual(storageUsageModel({bytes:1,maxBytes:16*mib}),{bytes:1,maxBytes:16*mib,warning:false});
+  assert.equal(storageUsageModel({...split,liveMaxBytes:-1}).liveBytes,undefined);assert.equal(storageUsageModel({bytes:-1,maxBytes:12}),null);
+});

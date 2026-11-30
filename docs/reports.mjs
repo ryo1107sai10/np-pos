@@ -184,8 +184,6 @@ function renderStock(state, api) {
   const {yen, escape, icon, showHiddenStock = false, canAdjustStock = true} = api;
   const names = byId([...(state.archivedStock ?? []), ...state.stock]);
   const tickets = byId(state.tickets);
-  const archivedTickets = new Map(state.closedDays.flatMap((day) => (day.ticketSnapshots ?? [])
-    .map((ticket) => [ticket.id,{date:day.date,ticket}])));
   const low = state.stock.filter(({quantity, minimum}) => quantity <= minimum);
   const valuation = (item) => item.value ?? item.quantity * asNumber(item.unitCost);
   const shown = state.stock.filter((item) => item.hidden !== true);
@@ -213,7 +211,10 @@ function renderStock(state, api) {
   });
   const movements = (state.movements || []).filter(({stockId}) => !api.stockHistoryId || api.stockHistoryId === stockId)
     .sort((a, b) => asNumber(b.at) - asNumber(a.at));
-  const movementRows = movements.map((entry) => {
+  const visibleMovements=movements.slice(0,api.stockHistoryLimit??50),wanted=new Set(visibleMovements.map(row=>row.ticketId).filter(Boolean));
+  const archivedTickets=new Map();
+  if(wanted.size)for(const day of state.closedDays){for(const ticket of day.ticketSnapshots??[])if(wanted.has(ticket.id)&&!archivedTickets.has(ticket.id))archivedTickets.set(ticket.id,{date:day.date,ticket});if(archivedTickets.size===wanted.size)break;}
+  const movementRows=visibleMovements.map((entry)=>{
     const item = names.get(entry.stockId);
     const labels = {order: '注文出庫', return: '戻し入れ', adjust: '在庫調整', purchase: '仕入れ・入庫',
       loss: '廃棄・破損（ロス）', usage: '店舗消費', stocktake: '棚卸',purchaseCancellation:'入庫取消'};
@@ -258,8 +259,8 @@ function renderStock(state, api) {
     ${stat(api,'box','今月の消費原価',yen(Math.round(costs.consumption)))}
     ${stat(api,'alert','今月のロス原価',yen(Math.round(costs.losses)))}
     </div>${panel('在庫残高', balance, control)}
-    ${panel('在庫の入出庫履歴', movementRows.length ? table(api, ['時刻', '品目', '種別', '増減', '伝票'], movementRows, 'lr-stock-history')
-      : empty(api, 'history', '入出庫の記録はまだありません', '在庫連動のメニューを注文すると、出庫がここに表示されます。'), historyPicker + panelCount(movementRows.length, '件'))}</div>`;
+    ${panel('在庫の入出庫履歴', movementRows.length ? table(api, ['時刻', '品目', '種別', '増減', '伝票'], movementRows, 'lr-stock-history')+(movementRows.length<movements.length?'<div class="actions"><button type="button" class="btn btn-secondary" data-action="stock-history-more">さらに50件表示</button></div>':'')
+      : empty(api, 'history', '入出庫の記録はまだありません', '在庫連動のメニューを注文すると、出庫がここに表示されます。'), historyPicker + panelCount(movements.length, '件'))}</div>`;
 }
 
 function signedYen(amount, yen, showPlus = false) {

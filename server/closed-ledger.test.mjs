@@ -201,7 +201,9 @@ test('owner-controlled V3 compaction rebuilds corrupt V2 projection, removes dup
   assert.ok(storage.objects.has(marker));
   const restored=new DatabaseSync(':memory:');t.after(()=>restored.close());await restoreArchives(restored,secret,day,[storeId],storage.read);
   assert.deepEqual(ledgerRows(restored,storeId),ledgerRows(sqlite,storeId));
-  assert.deepEqual(await readState(databaseAdapter(restored),owner,storeId),await readState(db,owner,storeId));
+  const restoredState=await readState(databaseAdapter(restored),owner,storeId),sourceState=await readState(db,owner,storeId);
+  assert.equal(restoredState.historyRevision,restoredState.revision);
+  assert.deepEqual({...restoredState,historyRevision:sourceState.historyRevision},sourceState);
   const oldRevision=compacted.revision;
   const child=sqlite.prepare('SELECT record_ordinal,ordinal FROM np_closed_ledger_lines WHERE store_id=? LIMIT 1').get(storeId);
   sqlite.prepare('DELETE FROM np_closed_ledger_lines WHERE store_id=? AND business_date=? AND record_ordinal=? AND ordinal=?').run(storeId,date,child.record_ordinal,child.ordinal);

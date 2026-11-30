@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import {databaseAdapter} from './restore-drill.mjs';
+import {applyCommand,createStore,migrateState,compactClosedHistory,readState,listAudit,listClosedLedger,inviteMember,listStores} from './database.mjs';
+import {apply,businessDate,createDemo,quote,summary,previewPartialRefund} from '../docs/engine.mjs';
+const a={uid:'advance-owner',email:'advance@example.test'},staff={uid:'advance-staff',email:'advance-staff@example.test'};
+test('V3 historical single cash advance refund writes normalized deposit row, original receipt, cash and audit atomically',async t=>{
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec(readFileSync(new URL('./schema.sql',import.meta.url),'utf8'));const db=databaseAdapter(sqlite);const {store:{id}}=await createStore(db,a,'現金前受金の検証店');
+ await inviteMember(db,a,id,staff.email,'staff');await listStores(db,staff);
+ const at=Date.now()-86400000,date=businessDate(at);let fixture=createDemo('closed',at);const step=cmd=>{fixture=apply(fixture,cmd,at);};
+ step({type:'open',date,openingCash:20000});step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=fixture.tickets[0].id;step({type:'order',ticketId,items:[{menuId:'highball',quantity:2}]});step({type:'deposit',ticketId,method:'cash',amount:quote(fixture,ticketId).remaining});step({type:'settle',ticketId,payments:[]});step({type:'depart',ticketId});step({type:'close',actualCash:summary(fixture).expectedCash});
+ let saved=await migrateState(db,a,id,{operationId:'advance-refund-migrate',snapshot:fixture});saved=await compactClosedHistory(db,a,id,{operationId:'advance-refund-compact',expectedRevision:saved.revision,reason:'履歴を正規化'});
+ const send=(actor,command,operationId,revision=saved.revision)=>applyCommand(db,actor,id,{expectedRevision:revision,operationId,command});
+ saved=await send(a,{type:'open',date:businessDate(),openingCash:20000},'advance-refund-open');const ticket=saved.state.closedDays[0].ticketSnapshots[0],lineId=ticket.lines.find(row=>row.menuId==='highball').id;
+ const p=previewPartialRefund(saved.state,ticket,lineId,Date.now(),1),cmd={type:'refundSettledLine',ticketId,lineId,method:'advance',refundDepositId:p.advanceDepositId,refundQuantity:1,expectedQuantity:2,expectedAmount:p.amount,expectedTotal:p.totals.total,expectedRevision:ticket.settlementRevision??0,expectedPaymentsCorrectedAt:ticket.paymentsCorrectedAt??0,reason:'現金前受金返金済み'};
+ const before=saved.revision;await assert.rejects(send(staff,cmd,'advance-refund-denied'),{code:'forbidden'});
+ const result=await send(a,cmd,'advance-refund-applied');const replay=await send(a,cmd,'advance-refund-applied',before);assert.equal(result.revision,replay.revision);
+ saved=await readState(db,a,id);assert.equal(saved.state.partialRefunds.length,1);assert.deepEqual(saved.state.partialRefunds[0].depositChange.before,ticket.deposits);assert.equal(saved.state.closedDays[0].ticketSnapshots[0].deposits[0].amount,cmd.expectedTotal);assert.equal(summary(saved.state).expectedCash,20000-cmd.expectedAmount);
+ const header=await listClosedLedger(db,a,id,{date}),tenders=await listClosedLedger(db,a,id,{date,kind:'deposits',record:0,revision:header.revision});assert.equal(tenders.records.length,1);assert.equal(tenders.records[0].tender.amount,cmd.expectedTotal);assert.equal(tenders.records[0].tender.id,cmd.refundDepositId);
+ const audit=(await listAudit(db,a,id)).events.filter(row=>row.action==='refundSettledLine');assert.equal(audit.length,1);assert.equal(audit[0].after.refund.depositReduction.depositId,cmd.refundDepositId);
+});

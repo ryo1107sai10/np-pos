@@ -10,10 +10,27 @@ const tableCount=Number(process.env.NP_POS_PEAK_TABLES??30),terminalCount=Number
 assert(Number.isInteger(tableCount)&&tableCount>=10&&tableCount<=60&&Number.isInteger(terminalCount)&&terminalCount>=2&&terminalCount<=10&&tableCount%terminalCount===0,'Choose 10–60 tables and 2–10 terminals, with an even number of rounds.');
 const historyDays=Number(process.env.NP_POS_PEAK_HISTORY_DAYS??0);
 assert(Number.isInteger(historyDays)&&historyDays>=0&&historyDays<=365,'Choose 0–365 synthetic closed days.');
+const historyLines=Number(process.env.NP_POS_PEAK_HISTORY_LINES??0);
+assert(Number.isInteger(historyLines)&&historyLines>=0&&historyLines<=100,'Choose 0–100 extra synthetic archived order lines per day.');
+const hotOrder=historyDays>0&&process.env.NP_POS_PEAK_HOT_ORDER!=='0';
 const configPath = fileURLToPath(new URL('../wrangler.jsonc',import.meta.url));
 // Optional HTTP mode runs *independent* workerd request contexts, testing the
 // advisory lane as well as D1 contention. The inline fixture is never part of
 // the application Worker or any deployed route. Only synthetic users are used.
+// Build the isolated archive before starting the local Worker. Retain only the
+// previous closed day during synthetic fixture generation to avoid quadratic
+// setup work; each actual day is still produced by the ordinary engine.
+const time=Date.now(),archive=[];
+let historyFixture=createDemo('closed',time-historyDays*86_400_000);
+for(let day=historyDays;day>0;day--){
+  const at=time-day*86_400_000,step=command=>{historyFixture=apply(historyFixture,command,at);};
+  step({type:'open',date:businessDate(at),openingCash:20000});step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+  const ticketId=historyFixture.tickets.at(-1).id;
+  if(historyLines)step({type:'order',ticketId,items:Array.from({length:historyLines},()=>({menuId:'nomination',quantity:1,castIds:['cast1']}))});
+  step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(historyFixture,ticketId).remaining}]});step({type:'depart',ticketId});step({type:'close',actualCash:summary(historyFixture).expectedCash});delete historyFixture.auditLog;
+  archive.push(historyFixture.closedDays[0]);historyFixture.closedDays=[historyFixture.closedDays[0]];
+}
+if(historyDays)historyFixture.closedDays=archive.reverse();
 const httpMode=process.env.NP_POS_PEAK_WORKER==='1';
 let proxy,db,sendOrder;
 if(httpMode){
@@ -63,19 +80,12 @@ try {
     await inviteMember(db,owner,storeId,actor.email,'staff');
     await listStores(db,actor);
   }
-  const time = Date.now();
-  let state=createDemo('closed',time-historyDays*86_400_000);
-  for(let day=historyDays;day>0;day--){
-    const at=time-day*86_400_000;
-    const step=command=>{state=apply(state,command,at);};
-    step({type:'open',date:businessDate(at),openingCash:20000});step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
-    const ticketId=state.tickets.at(-1).id;step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]});step({type:'depart',ticketId});step({type:'close',actualCash:summary(state).expectedCash});delete state.auditLog;
-  }
+  let state=historyFixture;
   const oldTables=state.tables;
   state.layoutAreas = Array.from({length:Math.ceil(tableCount/10)},(_,i)=>`フロア${i+1}`);
   state.tables = Array.from({length:tableCount},(_,index) => ({id:`table-${crypto.randomUUID()}`,name:`卓${index + 1}`,
     area:state.layoutAreas[Math.floor(index / 10)],capacity:4,x:index % 10 % 4 * 3,y:Math.floor(index % 10 / 4) * 2}));
-  let start;
+  let start,historyRevision;
   if(historyDays){
     state.archivedTables=[...(state.archivedTables??[]),...oldTables];
     const original=state.closedDays;
@@ -84,7 +94,7 @@ try {
     assert.equal(result.storage.normalizedHistory,true);assert.equal(result.state.closedDays.length,historyDays);assert.deepEqual(result.state.closedDays,migrated.state.closedDays);
     const next=async command=>{result=await applyCommand(db,owner,storeId,{operationId:crypto.randomUUID(),expectedRevision:result.revision,command});};
     await next({type:'open',date:businessDate(time),openingCash:0});for(const table of state.tables)await next({type:'seat',tableIds:[table.id],guests:1,setId:'set60'});
-    state=result.state;start=result.revision;assert.equal(original.length,state.closedDays.length);
+    state=result.state;start=result.revision;historyRevision=result.historyRevision;assert.equal(original.length,state.closedDays.length);if(hotOrder)assert.ok(Number.isSafeInteger(historyRevision));
   }else{
     state=apply(state,{type:'open',openingCash:0},time);
     for (const table of state.tables) state = apply(state,{type:'seat',tableIds:[table.id],guests:1,setId:'set60'},time);
@@ -101,8 +111,9 @@ try {
       const began = performance.now();
       const currentTicket = round === 0 ? ticketId : state.tickets[round * terminalCount + index].id;
       const result = await sendOrder(actor,storeId,{operationId:`peak-round-${round}-actor-${index}`,
-        expectedRevision,allowConcurrentOrder:true,command:{type:'order',ticketId:currentTicket,items:[{menuId:'highball',quantity:1,castIds:[]}]}});
+        expectedRevision,allowConcurrentOrder:true,...(hotOrder&&{liveOrderPatch:true,historyRevision}),command:{type:'order',ticketId:currentTicket,items:[{menuId:'highball',quantity:1,castIds:[]}]}});
       durations.push(performance.now() - began);
+      if(hotOrder){assert.ok(result.liveOrderPatch);assert.equal(result.liveOrderPatch.baseRevision,expectedRevision);assert.equal(result.historyRevision,historyRevision);assert.equal(result.state,undefined);}
       return result.revision;
     }));
     assert.equal(new Set(results).size,operators.length);
@@ -128,7 +139,7 @@ try {
     assert.ok(operators.some(actor=>actor.uid===row.actor_uid));
   }
   durations.sort((a,b) => a-b);
-  console.log(JSON.stringify({environment:httpMode?'local workerd HTTP + D1':'local workerd D1',tables:saved.tickets.length,terminals:operators.length,historyDays,normalizedHistory:Boolean(historyDays),aggregateBytes:Buffer.byteLength(JSON.stringify(state)),
+  console.log(JSON.stringify({environment:httpMode?'local workerd HTTP + D1':'local workerd D1',tables:saved.tickets.length,terminals:operators.length,historyDays,historyLines,normalizedHistory:Boolean(historyDays),hotOrder,aggregateBytes:Buffer.byteLength(JSON.stringify(state)),
     committedOrders:lines.length,duplicateOrders:0,auditEvents:orderAudits.length,p50Ms:Math.round(durations[Math.ceil(durations.length * 0.5)-1]),
     p95Ms:Math.round(durations[Math.ceil(durations.length * 0.95)-1]),maxMs:Math.round(durations.at(-1))}));
 } finally {

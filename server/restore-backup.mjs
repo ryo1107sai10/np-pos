@@ -13,6 +13,7 @@ import { d1RestoreStatements } from './restore-drill.mjs';
 import { decodeStoreSections,isNormalizedManifest,normalizedHistorySqliteRows } from './state-storage.mjs';
 import { rebuildArchiveIndex } from './archive-history.mjs';
 import { rebuildClosedLedger } from './closed-ledger.mjs';
+import {rebuildInventoryLedger} from './inventory-ledger.mjs';
 
 const schemaPath = new URL('./schema.sql',import.meta.url);
 const groupTables = new Set(['np_groups','np_group_members','np_group_invites']);
@@ -122,6 +123,7 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     // Preserve the rows exactly and invalidate old history cursors on recovery.
     if(normalized)sqlite.prepare('UPDATE np_closed_ledger_projection SET ledger_revision=source_revision WHERE store_id=?').run(storeId);
     else rebuildClosedLedger(sqlite,storeId,state,manifest.revision);
+    rebuildInventoryLedger(sqlite,storeId,state,manifest.revision);
   }
   // Fence instructions captured before recovery without modifying canonical state, revision, or audit history.
   sqlite.prepare('UPDATE np_stores SET refund_approval_not_before=? WHERE id=?').run(Math.max(Date.now(),manifest.capturedAt),storeId);

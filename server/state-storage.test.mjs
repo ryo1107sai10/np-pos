@@ -5,7 +5,7 @@ import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
 import { applyCommand, compactClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
-import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
+import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
 import { restoreArchives } from './restore-backup.mjs';
 import { backupPrefix } from './backup-format.mjs';
@@ -275,6 +275,144 @@ test('real local D1 compacts eight MiB and 365 days, restores exact archived sta
   assert.equal(current.storage.normalizedHistory,true);
   const fresh=await readState(db,owner,storeId);assert.deepEqual(fresh,current);
   assert.deepEqual(fresh.state.closedDays,migrated.state.closedDays);
-  const restored=await restoreFixture(t,db,storeId);assert.deepEqual(await readState(restored,owner,storeId),current);
+  const restored=await restoreFixture(t,db,storeId);
+  assert.deepEqual(await readState(restored,owner,storeId),{...current,historyRevision:current.revision});
   t.diagnostic(`V3: ${fresh.storage.bytes} logical bytes, ${before.bytes} redundant bytes removed, 365 days, conversion ${elapsed}ms, local backup exact`);
+});
+
+async function capacityProxy(t){
+  // The same local D1 binding is exercised from an actual Workerd HTTP
+  // context as well as Node; this synthetic authenticated fixture is not a
+  // route or bundle of the deployable application Worker.
+  const {Miniflare}=await import('miniflare'),{build}=await import('esbuild'),{fileURLToPath}=await import('node:url');
+  const {outputFiles}=await build({stdin:{contents:`
+    import {readState} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
+    export default {async fetch(request,env){
+      try{return Response.json(await readState(env.DB,${JSON.stringify(owner)},new URL(request.url).searchParams.get('storeId')));}
+      catch(error){return Response.json({name:error.name,code:error.code,message:error.message},{status:500});}
+    }};`,resolveDir:fileURLToPath(new URL('.',import.meta.url)),sourcefile:'capacity-local-fixture.mjs'},bundle:true,format:'esm',platform:'browser',target:'es2022',write:false});
+  const proxy=new Miniflare({host:'127.0.0.1',workers:[{config:{name:'np-pos-capacity-synthetic',compatibilityDate:'2026-11-16',
+    manifest:{mainModule:'fixture.mjs',modulesRoot:fileURLToPath(new URL('.',import.meta.url)),modules:{'fixture.mjs':{type:'esm',contents:outputFiles[0].text}}},
+    env:{DB:{type:'d1',id:'np-pos-capacity-synthetic',dev:{remote:false}}}}}]});t.after(()=>proxy.dispose());
+  const db=await proxy.getD1Database('DB'),parser=new DatabaseSync(':memory:');
+  try{parser.exec(schema);await db.batch(parser.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid').all().map(({sql})=>db.prepare(sql)));}finally{parser.close();}
+  return {proxy,db};
+}
+
+// Local-only crossing of the former aggregate limit through actual supported
+// writes. Build a real year of closed days, then exercise ordinary customer
+// import while retaining the authoritative year, exact backup and page reads.
+test('real local V3 D1 continues beyond the old sixteen MiB aggregate ceiling and restores every row',{skip:process.env.NP_POS_TEST_CAPACITY_D1!=='1'},async t=>{
+  const {proxy,db}=await capacityProxy(t);
+  const storeId=(await createStore(db,owner,'実D1 新容量境界')).store.id;
+  const state=yearFixture({active:false});
+  state.customers=[];
+  const emptyBytes=Buffer.byteLength(JSON.stringify(state));
+  const sample=syntheticCustomers(state,1)[0];
+  // Build inside the old V2 limit; let a real, bounded import take the
+  // normalized store beyond it. Leave room for identifier length differences.
+  const count=Math.floor((maxStoreSnapshotBytes-emptyBytes-100_000)/(Buffer.byteLength(JSON.stringify(sample))+30));
+  state.customers=syntheticCustomers(state,count);
+  assert.ok(Buffer.byteLength(JSON.stringify(state))<maxStoreSnapshotBytes);
+  const migration=await migrateState(db,owner,storeId,{operationId:'capacity-v2-fixture',snapshot:state});
+  assert.ok(migration.storage.bytes<maxStoreSnapshotBytes);
+  assert.ok(migration.storage.bytes>maxStoreSnapshotBytes-300_000);
+  const compacted=await compactClosedHistory(db,owner,storeId,{operationId:'capacity-v3-compaction',expectedRevision:migration.revision,reason:'大容量履歴の隔離検証'});
+  assert.equal(compacted.storage.normalizedHistory,true);
+  const customers=Array.from({length:34},(_,index)=>({name:`追加合成顧客 ${index}`,photo,memo:'容量境界検証'}));
+  const added=await command(db,owner,storeId,compacted.revision,{type:'importCustomers',customers});
+  assert.ok(added.storage.bytes>maxStoreSnapshotBytes);
+  assert.ok(added.storage.liveBytes<=added.storage.liveMaxBytes);
+  assert.ok(added.storage.normalizedHistoryBytes>0&&added.storage.normalizedHistoryBytes<added.storage.historyMaxBytes);
+  assert.equal(added.storage.fullStateAvailable,true);
+  assert.equal(added.state.customers.length,count+customers.length);
+  let next=await command(db,owner,storeId,added.revision,{type:'open',date:businessDate(),openingCash:1000});
+  next=await command(db,owner,storeId,next.revision,{type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+  next=await command(db,owner,storeId,next.revision,{type:'order',ticketId:next.state.tickets[0].id,items:[{menuId:'highball',quantity:1,castIds:[]}]});
+  assert.deepEqual(next.state.closedDays,compacted.state.closedDays);
+  assert.deepEqual(next.state.customers,added.state.customers);
+  const page=await listArchiveHistory(db,owner,storeId,{limit:30});
+  assert.equal(page.source,'indexed');assert.equal(page.days.length,30);
+  assert.ok(Buffer.byteLength(JSON.stringify(page))<12_000);
+  const latest=await readState(db,owner,storeId);
+  assert.deepEqual(latest,next);
+  const start=performance.now(),response=await proxy.dispatchFetch('http://localhost/?storeId='+encodeURIComponent(storeId));
+  assert.equal(response.ok,true,`Workerd complete state ${response.status}`);
+  const json=await response.json(),httpMs=Math.round(performance.now()-start);assert.deepEqual(json,latest);
+  const restored=await restoreFixture(t,db,storeId);
+  assert.deepEqual(await readState(restored,owner,storeId),{...latest,historyRevision:latest.revision});
+  t.diagnostic(`V3 crossed 16 MiB: ${latest.storage.bytes} total, ${latest.storage.liveBytes} live, ${latest.storage.normalizedHistoryBytes} history, ${latest.state.customers.length} customers, 365 days, exact Workerd HTTP ${httpMs}ms and independent restore`);
+});
+
+// Construct a dense but economical synthetic history: the template is a
+// genuine engine-calculated day with 101 line records; historical copies
+// retain all calculations while assigning unique dates, IDs and timestamps.
+// This avoids quadratic engine fixture-generation work without manufacturing
+// opaque oversized fields or relying on media alone for the archive volume.
+function denseCapacityFixture(dayCount=250){
+  const at=Date.now()-86_400_000;
+  let state=createDemo('closed',at);
+  state.menu.find(item=>item.id==='highball').recipe=[];
+  const step=(action,offset=0)=>{state=apply(state,action,at+offset);};
+  step({type:'open',date:businessDate(at),openingCash:1000});
+  step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'},100);
+  const ticketId=state.tickets.at(-1).id;
+  step({type:'order',ticketId,items:Array.from({length:100},()=>({menuId:'highball',quantity:1,castIds:[]}))},200);
+  step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]},300);
+  step({type:'depart',ticketId},400);step({type:'close',actualCash:summary(state).expectedCash},500);
+  delete state.auditLog;
+  const day=state.closedDays[0];state.tickets[0].number=1000;day.ticketSnapshots[0].number=1000;state.nextTicket=1001;
+  state.closedDays.push(...Array.from({length:dayCount-1},(_,index)=>{
+    const i=index+1,delta=-i*86_400_000,copy=structuredClone(day),ticket=copy.ticketSnapshots[0];
+    copy.date=businessDate(at+delta);copy.openedAt+=delta;copy.closedAt+=delta;copy.closeEvidence.closedAt+=delta;
+    ticket.id+='-past-'+i;ticket.number-=i;
+    for(const field of ['createdAt','endsAt','settledAt','departedAt'])ticket[field]+=delta;
+    for(const row of ticket.tableHistory){row.attachedAt+=delta;row.releasedAt+=delta;}
+    for(const line of ticket.lines){line.id+='-past-'+i;line.createdAt+=delta;}
+    for(const payment of ticket.payments){payment.id+='-past-'+i;payment.at+=delta;}
+    return copy;
+  }));
+  state.customers=[];
+  return state;
+}
+
+// Separate opt-in boundary stress: significant normalized history (>9 MB,
+// 25,250 ticket line rows) plus regular live data, near the deliberate
+// full-state compatibility maximum. The large customer imports here call
+// the local DB business function directly for fixture setup, not a relaxed
+// production HTTP body limit. The other capacity test uses a <=512KB import.
+test('real local V3 near twenty-four MiB compatibility limit validates closed lines, order and full HTTP state',{skip:process.env.NP_POS_TEST_CAPACITY_BOUNDARY_D1!=='1'},async t=>{
+  const {proxy,db}=await capacityProxy(t);
+  const storeId=(await createStore(db,owner,'実D1 正規化上限')).store.id;
+  const fixture=denseCapacityFixture(),historyBytes=Buffer.byteLength(JSON.stringify(fixture.closedDays));
+  assert.ok(historyBytes>9_000_000);
+  const rowBudget=12_500;
+  const baseBytes=Buffer.byteLength(JSON.stringify(fixture));
+  fixture.customers=syntheticCustomers(fixture,Math.floor((maxStoreSnapshotBytes-baseBytes-100_000)/rowBudget));
+  let result=await migrateState(db,owner,storeId,{operationId:'boundary-v2-fixture',snapshot:fixture});
+  assert.ok(result.storage.bytes<maxStoreSnapshotBytes);
+  result=await compactClosedHistory(db,owner,storeId,{operationId:'boundary-v3-compaction',expectedRevision:result.revision,reason:'上限付近の隔離検証'});
+  const originalHistory=result.state.closedDays,originalHistoryBytes=result.storage.normalizedHistoryBytes;
+  for(let batch=0;batch<4;batch++){
+    const count=Math.min(500,Math.floor((maxFullStateBytes-result.storage.bytes-120_000)/rowBudget));
+    if(count<=0)break;
+    result=await command(db,owner,storeId,result.revision,{type:'importCustomers',customers:Array.from({length:count},(_,i)=>({name:`合成境界顧客 ${batch}-${i}`,photo,memo:'容量境界'}))});
+  }
+  assert.ok(result.storage.bytes>23*1024*1024&&result.storage.bytes<maxFullStateBytes);
+  assert.ok(result.storage.liveBytes<result.storage.liveMaxBytes);
+  assert.equal(result.storage.normalizedHistoryBytes,originalHistoryBytes);assert.ok(originalHistoryBytes>8_500_000);
+  result=await command(db,owner,storeId,result.revision,{type:'open',date:businessDate(),openingCash:1000});
+  result=await command(db,owner,storeId,result.revision,{type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+  const beforeOrder=structuredClone(result.state.closedDays);
+  result=await command(db,owner,storeId,result.revision,{type:'order',ticketId:result.state.tickets[0].id,items:[{menuId:'highball',quantity:1,castIds:[]}]});
+  assert.deepEqual(result.state.closedDays,originalHistory);assert.deepEqual(result.state.closedDays,beforeOrder);
+  const page=await listArchiveHistory(db,owner,storeId,{limit:30});
+  assert.equal(page.source,'indexed');assert.equal(page.days.length,30);assert.ok(Buffer.byteLength(JSON.stringify(page))<12_000);
+  const start=performance.now(),response=await proxy.dispatchFetch('http://localhost/?storeId='+encodeURIComponent(storeId));
+  assert.equal(response.ok,true,`Workerd near-limit complete state ${response.status}`);
+  const complete=await response.json(),elapsed=Math.round(performance.now()-start);assert.deepEqual(complete,result);
+  const beforeRevision=result.revision;
+  await assert.rejects(command(db,owner,storeId,beforeRevision,{type:'importCustomers',customers:Array.from({length:100},(_,i)=>({name:`上限超過合成 ${i}`,photo}))}),{code:'store-size'});
+  const latest=await readState(db,owner,storeId);assert.equal(latest.revision,beforeRevision);assert.deepEqual(latest,complete);
+  t.diagnostic(`V3 near 24 MiB: ${latest.storage.bytes} total, ${latest.storage.liveBytes} live, ${latest.storage.normalizedHistoryBytes} history, 250 days, 25,250 lines; Workerd complete response ${elapsed}ms; excessive write rejected intact`);
 });

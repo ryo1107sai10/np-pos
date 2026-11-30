@@ -1,9 +1,14 @@
 import { ApiError } from './policy.mjs';
+import {isReportDate} from '../docs/report-period.mjs';
 import {closedHistoryCancellationsMatch,closedLedgerTables,normalizableClosedHistory,reconstructClosedHistory} from './closed-ledger.mjs';
 
-// The public state contract is unchanged. Limit the amount assembled per request until
-// historical queries and media have dedicated, paginated interfaces.
+// The legacy/full-live request limit remains unchanged. V3 keeps closed history
+// in independently paginated rows, so its own allowance no longer comes out of
+// the live section's allowance. The complete-state compatibility view still
+// has a deliberately conservative ceiling until all workflows are paged.
 export const maxStoreSnapshotBytes = 16 * 1024 * 1024;
+export const maxNormalizedHistoryBytes = 16 * 1024 * 1024;
+export const maxFullStateBytes = 24 * 1024 * 1024;
 const warningBytes = 12 * 1024 * 1024;
 export const stateChunkLength = 200_000;
 const encoder = new TextEncoder();
@@ -40,36 +45,68 @@ function chunks(value) {
   return result;
 }
 
-export function encodeStoreSections(state,{previousStorage,compact=false}={}) {
+const samePieces=(left,right)=>left?.length===right?.length&&(left??[]).every((value,index)=>value===right?.[index]);
+const sectionCost=(entry,index)=>bytes(JSON.stringify(entry.name))+1+entry.bytes+(index?1:0);
+const sizeError=()=>new ApiError(413,'store-size','店舗データの保存容量を超えています。データを消さず、管理者に連絡してください。');
+function limits(totalBytes,historyBytes,normalized){
+  if(!normalized){if(totalBytes>maxStoreSnapshotBytes)throw sizeError();return;}
+  if(totalBytes>maxFullStateBytes||totalBytes-historyBytes>maxStoreSnapshotBytes||historyBytes>maxNormalizedHistoryBytes)throw sizeError();
+}
+function validExternalEntry(entry){
+  return entry?.name==='closedDays'&&entry.external==='closed-ledger'&&entry.count===0&&entry.reversed===true&&
+    Number.isSafeInteger(entry.bytes)&&entry.bytes>=2&&Array.isArray(entry.dates)&&entry.dates.length>0&&
+    new Set(entry.dates).size===entry.dates.length&&entry.dates.every(isReportDate);
+}
+function normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,historyOmitted=false){
+  return {manifest,fields,totalBytes,format:3,compareFields,normalizedHistoryBytes:externalEntry.bytes,
+    externalEntry:{...externalEntry,dates:[...externalEntry.dates]},...(historyOmitted&&{historyOmitted:true})};
+}
+
+export function encodeStoreSections(state,{previousStorage,compact=false,preserveExternalHistory=false}={}) {
+  const preserve=preserveExternalHistory===true;
+  // Never treat an intentionally omitted history array as an actual empty
+  // canonical history. Only the opt-in, history-independent command path may
+  // copy the exact external manifest entry without loading it.
+  if((previousStorage?.historyOmitted===true)!==preserve||preserve&&(compact||previousStorage?.format!==3||
+    !validExternalEntry(previousStorage.externalEntry)||!Array.isArray(state.closedDays)||state.closedDays.length!==0))
+    throw new ApiError(409,'history-scope','締め履歴の全量確認が必要です。最新のデータを開き直してください。');
   const fields = new Map();
   const entries = [];
   let totalBytes = 2; // object braces
   for (const [name,value] of Object.entries(state)) {
+    if(preserve&&name==='closedDays'){
+      const entry={...previousStorage.externalEntry,dates:[...previousStorage.externalEntry.dates]};
+      totalBytes+=sectionCost(entry,entries.length);entries.push(entry);continue;
+    }
     const reversed = newestFirst.has(name) && Array.isArray(value);
     const json = JSON.stringify(reversed ? [...value].reverse() : value);
     if (json === undefined) continue;
     const sectionBytes = bytes(json);
-    totalBytes += bytes(JSON.stringify(name)) + 1 + sectionBytes + (entries.length ? 1 : 0);
-    if (totalBytes > maxStoreSnapshotBytes) throw new ApiError(413,'store-size',
-      '店舗データの保存容量を超えています。データを消さず、管理者に連絡してください。');
-    const pieces = chunks(json);
-    fields.set(name,pieces);
-    entries.push({name,count:pieces.length,bytes:sectionBytes,reversed});
+    const entry={name,count:0,bytes:sectionBytes,reversed};
+    totalBytes += sectionCost(entry,entries.length);
+    // Bound work even when a huge input will eventually fall back to V2.
+    if (totalBytes > (compact||previousStorage?.format===3?maxFullStateBytes:maxStoreSnapshotBytes)) throw sizeError();
+    const pieces = chunks(json);entry.count=pieces.length;
+    fields.set(name,pieces);entries.push(entry);
   }
   const wantsNormalized=compact||previousStorage?.format===3;
   const compareFields=new Map(fields);
-  const same=(left,right)=>left?.length===right?.length&&(left??[]).every((value,index)=>value===right?.[index]);
-  const unchanged=previousStorage?.format===3&&['closedDays','cancelledSettlements'].every(name=>same(compareFields.get(name),previousStorage.compareFields?.get(name)));
-  const normalized=wantsNormalized&&(unchanged||normalizableClosedHistory(state));
+  if(preserve&&!samePieces(compareFields.get('cancelledSettlements'),previousStorage.compareFields?.get('cancelledSettlements')))
+    throw new ApiError(409,'history-scope','締め履歴に関係する取消が変更されました。最新のデータを開き直してください。');
+  const unchanged=previousStorage?.format===3&&['closedDays','cancelledSettlements'].every(name=>samePieces(compareFields.get(name),previousStorage.compareFields?.get(name)));
+  const normalized=preserve||wantsNormalized&&(unchanged||normalizableClosedHistory(state));
   if(compact&&!normalized)throw new ApiError(422,'history-compaction-unavailable','分割保存できない旧営業日があるか、締め済み営業日がありません。元データは保持されています。');
+  let externalEntry;
   if(normalized){
-    const entry=entries.find(({name})=>name==='closedDays');
-    entry.external='closed-ledger';entry.count=0;entry.dates=state.closedDays.map(({date})=>date);fields.delete('closedDays');
+    externalEntry=entries.find(({name})=>name==='closedDays');
+    if(!externalEntry)invalidState();
+    if(!preserve){externalEntry.external='closed-ledger';externalEntry.count=0;externalEntry.dates=state.closedDays.map(({date})=>date);fields.delete('closedDays');}
   }
+  limits(totalBytes,externalEntry?.bytes??0,normalized);
   const manifest = (normalized?normalizedSectionManifestPrefix:sectionManifestPrefix) + JSON.stringify({entries,totalBytes});
   // The table row limit is 2 MB; cap metadata independently even for unusual imported keys.
   if (bytes(manifest) > 600_000) throw new ApiError(413,'store-size','店舗データの項目数が保存容量を超えています。');
-  return {manifest,fields,totalBytes,format:normalized?3:2,...(normalized&&{compareFields,normalizedHistoryBytes:entries.find(({name})=>name==='closedDays').bytes})};
+  return normalized?normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,preserve):{manifest,fields,totalBytes,format:2};
 }
 
 function invalidState() {
@@ -81,9 +118,39 @@ function contiguous(rows) {
   return rows.map(({payload})=>payload);
 }
 
+function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledgerOmittedDays}={}){
+  if(typeof manifest!=='string'||bytes(manifest)>600_000)invalidState();
+  const normalized=isNormalizedManifest(manifest);
+  if(!normalized&&!manifest.startsWith(sectionManifestPrefix))invalidState();
+  const {entries,totalBytes}=JSON.parse(manifest.slice((normalized?normalizedSectionManifestPrefix:sectionManifestPrefix).length));
+  if(!Array.isArray(entries)||!Number.isSafeInteger(totalBytes)||totalBytes<2)invalidState();
+  const names=new Set();let measured=2;const external=[];
+  for(const [index,entry] of entries.entries()){
+    if(!entry||typeof entry.name!=='string'||names.has(entry.name)||!Number.isSafeInteger(entry.bytes)||entry.bytes<1||
+      !Number.isSafeInteger(entry.count)||typeof entry.reversed!=='boolean'||(entry.reversed&&!newestFirst.has(entry.name)))invalidState();
+    if(entry.external!==undefined){if(!validExternalEntry(entry))invalidState();external.push(entry);}
+    else if(entry.count<1)invalidState();
+    names.add(entry.name);measured+=sectionCost(entry,index);
+    if(!Number.isSafeInteger(measured))invalidState();
+  }
+  if(measured!==totalBytes||!names.has('day')||!names.has('tickets')||
+    (normalized?(external.length!==1||!Number.isSafeInteger(revision)||revision<1||ledgerSourceRevision!==revision||ledgerFormat!==1||ledgerOmittedDays!==0):external.length!==0))invalidState();
+  return {entries,totalBytes,normalized,externalEntry:external[0]};
+}
+
+// Read-only guard metadata from the manifest. It makes no assertion that the
+// omitted live or history rows themselves are intact. Page and full reads
+// continue validating their own payloads.
+export function storageUsageFromManifest(manifest,metadata){
+  try{
+    const {totalBytes,normalized,externalEntry}=parseManifest(manifest,metadata);
+    return storeStorageUsage({totalBytes,format:normalized?3:2,normalizedHistoryBytes:externalEntry?.bytes});
+  }catch(error){if(error instanceof ApiError)throw error;invalidState();}
+}
+
 // rows from both tables must originate in the same database snapshot. The legacy marker
 // deliberately is NOT JSON: an older Worker fails closed rather than opening an empty demo.
-export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows=[],ledgerSourceRevision,ledgerFormat,ledgerOmittedDays}={}) {
+export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows=[],ledgerSourceRevision,ledgerFormat,ledgerOmittedDays,omitExternalHistory=false}={}) {
   try {
     const legacy = contiguous(legacyRows);
     if (!legacy.length && !sectionRows.length && revision === 0) return null;
@@ -98,41 +165,43 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
     }
     if (legacy.length !== 1) invalidState();
     const manifest = legacy[0];
-    const {entries,totalBytes} = JSON.parse(manifest.slice((normalized?normalizedSectionManifestPrefix:sectionManifestPrefix).length));
-    if (!Array.isArray(entries) || !Number.isSafeInteger(totalBytes) || totalBytes < 2) invalidState();
+    const {entries,totalBytes,externalEntry}=parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledgerOmittedDays});
+    const partial=normalized&&omitExternalHistory===true;
+    if(!partial&&totalBytes>maxFullStateBytes)throw new ApiError(413,'full-state-size','店舗データの全量表示上限を超えています。履歴は個別に確認してください。');
+    if((partial||!normalized)&&historyRows.length)invalidState();
     const grouped = new Map();
     for (const row of sectionRows) {
       if (typeof row.section !== 'string') invalidState();
       if (!grouped.has(row.section)) grouped.set(row.section,[]);
       grouped.get(row.section).push(row);
     }
-    const external=entries.filter(entry=>entry?.external!==undefined);
-    if(normalized&&(external.length!==1||external[0].external!=='closed-ledger'||external[0].name!=='closedDays'||external[0].count!==0
-      ||ledgerSourceRevision!==revision||ledgerFormat!==1||ledgerOmittedDays!==0)||!normalized&&(external.length||historyRows.length))invalidState();
-    if (grouped.size !== entries.length-external.length) invalidState();
+    if (grouped.size !== entries.length-(normalized?1:0)) invalidState();
     const fields = new Map(),compareFields=new Map();
-    const archived=normalized?reconstructClosedHistory(historyRows,external[0].dates):null;
+    const archived=normalized&&!partial?reconstructClosedHistory(historyRows,externalEntry.dates):null;
     const values = [];
-    let measuredBytes = 2;
     for (const entry of entries) {
-      if (!entry || typeof entry.name !== 'string' || compareFields.has(entry.name)
-        || !Number.isSafeInteger(entry.bytes) || !Number.isSafeInteger(entry.count)
-        || typeof entry.reversed !== 'boolean' || (entry.external?entry.count!==0||grouped.has(entry.name)||entry.reversed!==true:entry.count<1||!grouped.has(entry.name))) invalidState();
-      const pieces = entry.external?chunks(JSON.stringify([...archived.closedDays].reverse())):contiguous(grouped.get(entry.name));
-      if (!entry.external&&pieces.length !== entry.count) invalidState();
+      if(entry.external){
+        if(grouped.has(entry.name))invalidState();
+        if(partial){values.push([entry.name,[]]);continue;}
+        const json=JSON.stringify([...archived.closedDays].reverse());
+        if(bytes(json)!==entry.bytes)invalidState();
+        // The validated reconstruction is already the desired array. Avoid
+        // parsing a second copy of the complete normalized history.
+        values.push([entry.name,archived.closedDays]);compareFields.set(entry.name,chunks(json));continue;
+      }
+      if(!grouped.has(entry.name))invalidState();
+      const pieces=contiguous(grouped.get(entry.name));
+      if (pieces.length !== entry.count) invalidState();
       const json = pieces.join('');
       if (bytes(json) !== entry.bytes) invalidState();
-      const parsed = JSON.parse(json);
-      if (entry.reversed && (!newestFirst.has(entry.name) || !Array.isArray(parsed))) invalidState();
+      const parsed=JSON.parse(json);
+      if (entry.reversed && !Array.isArray(parsed)) invalidState();
       values.push([entry.name,entry.reversed ? parsed.reverse() : parsed]);
-      measuredBytes += bytes(JSON.stringify(entry.name)) + 1 + entry.bytes + (values.length > 1 ? 1 : 0);
-      if(!entry.external)fields.set(entry.name,pieces);
-      compareFields.set(entry.name,pieces);
+      fields.set(entry.name,pieces);compareFields.set(entry.name,pieces);
     }
-    if (totalBytes !== measuredBytes) invalidState();
     const state = Object.fromEntries(values);
-    if (!state?.day || !Array.isArray(state?.tickets)||normalized&&!closedHistoryCancellationsMatch(state,archived.cancellations)) invalidState();
-    return {state,storage:{format:normalized?3:2,manifest,fields,totalBytes,...(normalized&&{compareFields,normalizedHistoryBytes:external[0].bytes})}};
+    if (!state?.day || !Array.isArray(state?.tickets)||normalized&&!partial&&!closedHistoryCancellationsMatch(state,archived.cancellations)) invalidState();
+    return {state,storage:normalized?normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,partial):{format:2,manifest,fields,totalBytes}};
   } catch (error) {
     if (error instanceof ApiError) throw error;
     invalidState();
@@ -141,5 +210,11 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
 
 export function storeStorageUsage(storage) {
   if (!storage) return null;
-  return {bytes:storage.totalBytes,maxBytes:maxStoreSnapshotBytes,warning:storage.totalBytes >= warningBytes,...(storage.format===3&&{normalizedHistory:true,normalizedHistoryBytes:storage.normalizedHistoryBytes})};
+  const normalized=storage.format===3;
+  const historyBytes=normalized?storage.normalizedHistoryBytes:0;
+  const liveBytes=storage.totalBytes-historyBytes;
+  return {bytes:storage.totalBytes,maxBytes:normalized?maxFullStateBytes:maxStoreSnapshotBytes,
+    warning:normalized?(liveBytes>=warningBytes||historyBytes>=warningBytes||storage.totalBytes>=maxFullStateBytes*0.75):storage.totalBytes>=warningBytes,
+    ...(normalized&&{normalizedHistory:true,normalizedHistoryBytes:historyBytes,liveBytes,liveMaxBytes:maxStoreSnapshotBytes,historyMaxBytes:maxNormalizedHistoryBytes,
+      fullStateMaxBytes:maxFullStateBytes,fullStateAvailable:storage.totalBytes<=maxFullStateBytes})};
 }
