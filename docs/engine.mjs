@@ -1,4 +1,7 @@
+import { couponActions, applyCouponAction, reconcileCoupons } from './coupons.mjs';
 import {guestActions,applyGuestStaffAction,invalidateGuestSessions} from './guest-orders.mjs';
+import { captureHelpIntervals, isHelpCompensationCommand, applyHelpCompensationCommand } from './help-compensation.mjs';
+import { getCustomerRankSettings, normalizeCustomerRankSettings, saveCustomerRankSettings } from './customer-rank-settings.mjs';
 import { saveAlertThresholds } from './operational-alerts.mjs';
 import { saveProfitInputs } from './profit-analysis.mjs';
 import {isMenuSoldOut,applyMenuSoldOut,reconcileMenuSoldOut} from './menu-availability.mjs';
@@ -36,6 +39,7 @@ import { replayPurchaseCancellation, stockMovementValuation, weightedStockUnitCo
 import { businessDate, normalizeRegisterSettings, openingCashSuggestion, operationBusinessDate, registerCutoff } from './register-config.mjs';
 import { applyShiftCommand } from './shifts.mjs';
 import { applySetSchedule, isValidInitialSetSchedule } from './set-schedule.mjs';
+import { normalizeSeatPricing, resolveSeatPricing, validateSeatPricingTargets } from './seat-pricing.mjs';
 import { applyCastSelfCommand, bindCastAccount, isCastAttendanceReview, isCastSelfCommand, isManagedAttendanceCommand } from './cast-self.mjs';
 import { getLinkedTablesAutoExtensionEnabled, pauseVisitAutoExtension, resumeVisitAutoExtension, saveAutoExtensionSettings,
   setTableAutoExtension, syncAutomaticExtensions } from './auto-extension.mjs';
@@ -144,8 +148,10 @@ export function exportStoreConfiguration(state) {
     layout: exportLayout(state), settings: getStoreSettings(state),
     ...(state.commissionCampaigns && {commissionCampaigns:exportCommissionCampaigns(state)}),
     ...(state.initialSetSchedule && {initialSetSchedule:state.initialSetSchedule.map(({start,end,setId})=>({start,end,setId}))}),
+    ...(state.seatPricing !== undefined && {seatPricing:normalizeSeatPricing(state.seatPricing,{areas:getLayoutAreas(state),menu:state.menu})}),
     ...(state.bulkExtensionEnabled !== undefined && {bulkExtensionEnabled:state.bulkExtensionEnabled}),
     ...(state.calculationSettings && {calculationSettings:getCalculationSettings(state)}),
+    ...(state.customerRankSettings !== undefined && {customerRankSettings:getCustomerRankSettings(state)}),
   };
 }
 
@@ -160,10 +166,13 @@ export function parseStoreConfiguration(text) {
   const rules = file.initialSetSchedule;
   assert(isValidInitialSetSchedule(rules), '時間帯別セットの設定を確認してください。');
   assert(file.bulkExtensionEnabled === undefined || typeof file.bulkExtensionEnabled === 'boolean', '一括延長の設定を確認してください。');
-  return { layout: normalizeLayoutFile(file.layout), settings,
+  const layout = normalizeLayoutFile(file.layout);
+  return { layout, settings,
+    ...(file.seatPricing !== undefined && {seatPricing:normalizeSeatPricing(file.seatPricing,{areas:layout.areas,menu:settings.menu})}),
     ...(file.commissionCampaigns!==undefined&&{commissionCampaigns:parseCommissionCampaigns(file.commissionCampaigns,settings.menu,settings.cast)}),
     ...(file.bulkExtensionEnabled !== undefined && {bulkExtensionEnabled:file.bulkExtensionEnabled}),
     ...(file.calculationSettings !== undefined && {calculationSettings:normalizeCalculationSettings(file.calculationSettings)}),
+    ...(file.customerRankSettings !== undefined && {customerRankSettings:normalizeCustomerRankSettings(file.customerRankSettings)}),
     ...(rules && {initialSetSchedule:rules.map(({start,end,setId})=>({start,end,setId}))}) };
 }
 
@@ -546,6 +555,7 @@ function addLine(state, ticket, menu, quantity, castIds, now,
 export function editTicketLineSnapshot(state, line, { quantity, castIds = line.castIds, price = line.price }, assignmentAt = line.createdAt) {
   positiveInteger(quantity, '数量');
   money(price, '単価');
+  assert(!line.seatPricing || price===line.price,'来店時の料金設定を保存したセット単価は変更できません。値引きで訂正してください。');
   assert(!(line.optionSnapshot||line.bundleSnapshot) || price===line.price,'オプション付き・セット商品の単価は変更できません。取消・再注文、または値引きで訂正してください。');
   const currentMenu = state.menu.find(({ id }) => id === line.menuId);
   const requiresCast = line.requiresCast ?? currentMenu?.requiresCast ?? line.category === '指名';
@@ -827,17 +837,19 @@ function doSeat(state, action, now, actor) {
   const arrivedAt = action.arrivedAt ?? now;
   assert(Number.isSafeInteger(arrivedAt) && arrivedAt <= now && arrivedAt >= now - 24 * 60 * minute,
     '来店時刻は現在から24時間以内の過去を指定してください。');
-  assertReservationAvailability(state,tableIds,Math.min(arrivedAt,now),Math.max(now + minute,arrivedAt + set.duration * minute),booking?.id);
+  const {endsAt,pricing} = resolveSeatPricing(state,tableIds,set,arrivedAt,action.expectedSeatPricing);
+  assertReservationAvailability(state,tableIds,Math.min(arrivedAt,now),Math.max(now + minute,endsAt),booking?.id);
   const ticket = {
     id: createId(state, 'ticket'), number: state.nextTicket++, tableIds, guests,
     tableHistory: tableIds.map((tableId) => ({ tableId, attachedAt: now, releasedAt: null })),
     ...customer, ...(customer.customerId ? { seatedByUid: actor.id } : {}), createdAt: arrivedAt, status: 'open',
     ...(arrivedAt !== now && { seatRecordedAt: now, autoExtensionResumedAt: now }),
-    endsAt: arrivedAt + set.duration * minute, lines: [], discount: 0, deposits: [], payments: [], settledAt: null,
+    endsAt, lines: [], discount: 0, deposits: [], payments: [], settledAt: null,
     departedAt: null, serviceRate: calculationSettings.serviceRateBps, calculationSettings, settlement: null,
   };
   state.tickets.push(ticket);
-  addLine(state, ticket, set, guests, [], now);
+  const initialLine = addLine(state, ticket, set, guests, [], now);
+  if (pricing) initialLine.seatPricing = pricing;
   completeBookingSeat(booking,ticket,now);
 }
 
@@ -1020,6 +1032,7 @@ function correctSettledTicketPayments(state, action, now, actor) {
 }
 
 export function previewSettledContents(state, ticket, action) {
+  assert(!ticket.coupon||action.discount===undefined||action.discount===ticket.discount,'利用済みクーポンの金額は変更できません。');
   const old = ticket.settlement ?? calculateQuote(ticket);
   const revised = {...ticket,lines:ticket.lines.slice(),discount:action.discount ?? ticket.discount,payments:[]};
   if (action.lineId) {
@@ -1404,10 +1417,10 @@ function reopenArchivedTicket(state,record,action,now) {
     ...(receipt.admittedGuests !== undefined && {admittedGuests:receipt.admittedGuests}),
     ...(receipt.customer && {customer:receipt.customer}),...(receipt.customerId && {customerId:receipt.customerId}),
     ...(receipt.companionCustomerIds?.length && {companionCustomerIds:structuredClone(receipt.companionCustomerIds)}),
-    ...(receipt.note && {note:receipt.note}),...(receipt.discountDetails && {discountDetails:structuredClone(receipt.discountDetails)}),
+    ...(receipt.note && {note:receipt.note}),...(!receipt.coupon&&receipt.discountDetails && {discountDetails:structuredClone(receipt.discountDetails)}),
     ...(receipt.personalSalesAdjustments && {personalSalesAdjustments:receipt.personalSalesAdjustments.map((row) =>
       ({...row,id:createId(state,'personal-sales')}))}),
-    createdAt:now,endsAt:now,lines,status:'open',discount:receipt.discount,deposits:[],payments:[],settledAt:null,departedAt:null,
+    createdAt:now,endsAt:now,lines,status:'open',discount:receipt.coupon?0:receipt.discount,deposits:[],payments:[],settledAt:null,departedAt:null,
     settlement:null,serviceRate:receipt.serviceRate,calculationSettings:getTicketCalculationSettings(receipt),
     autoExtensionPausedAt:now,autoExtensionPauseSource:'manual',
     tableHistory:tableIds.map((tableId) => ({tableId,attachedAt:now,releasedAt:null})),
@@ -1726,6 +1739,7 @@ function validateDiscountAmount(ticket, amount, subtotal) {
 }
 
 function doDiscount(state, ticket, action, now, actor) {
+  assert(!ticket.coupon,'クーポン適用中の値引きは変更できません。未会計の場合は先にクーポンを解除してください。');
   assert(['admin', 'manager'].includes(actor.role), '値引きの操作にはマネージャー以上の権限が必要です。');
   assert(typeof action.reasonCode === 'string' && Object.hasOwn(discountReasonCodes, action.reasonCode),
     '値引きの理由区分を選択してください。');
@@ -1783,6 +1797,7 @@ export function apply(state, action, now = Date.now(), actor = demoActor) {
     ? '時給を変更する権限がありません。' : '店舗設定でこの役職には操作が許可されていません。');
   const authenticatedActor = {id:actor.id,label:actor.label,role:actor.role,...(actor.profileId && {profileId:actor.profileId})};
   const next = reduce(state, action, now, authenticatedActor);
+  reconcileCoupons(next,action,now,authenticatedActor);
   invalidateGuestSessions(next,now);
   if (['saveStoreSettings','importStoreConfiguration'].includes(action.type)) {endUnavailableCastRotations(next,now);reconcileMenuSoldOut(next);}
   const addedMovements = next.movements.length - state.movements.length;
@@ -1790,6 +1805,7 @@ export function apply(state, action, now = Date.now(), actor = demoActor) {
     movement.actorLabel = authenticatedActor.label;
     if (!movement.ticketId) movement.date = operationBusinessDate(next,now);
   }
+  captureHelpIntervals(state,next,now);
   const audit = buildOperationAudit(state, next, action, now, authenticatedActor);
   if (audit) next.auditLog = [audit, ...(next.auditLog ?? [])];
   return next;
@@ -1813,8 +1829,11 @@ export function previewTicketTransfer(state,action,now=Date.now(),actor=demoActo
 
 function reduce(state, action, now, actor) {
   const next = structuredClone(state);
+  if(isHelpCompensationCommand(action.type)){applyHelpCompensationCommand(next,action,now,actor,prefix=>createId(next,prefix));return next;}
   if (guestActions.includes(action.type)) return applyGuestStaffAction(next,action,now,actor,(source,order)=>reduce(source,order,now,actor));
+  if(action.type==='saveCustomerRankSettings'){saveCustomerRankSettings(next,action,actor);return next;}
   if(action.type==='saveAlertThresholds'){saveAlertThresholds(next,action,actor);return next;}
+  if(couponActions.includes(action.type)){applyCouponAction(next,action,now,actor,{createId:prefix=>createId(next,prefix),applyDiscount:(ticket,amount,reason)=>doDiscount(next,ticket,{type:'discount',mode:'amount',value:amount,reasonCode:'coupon',reason},now,actor)});return next;}
   if(action.type==='saveProfitInputs'){saveProfitInputs(next,action,now,actor);return next;}
   if (isCommissionCampaignCommand(action.type)) {
     applyCommissionCampaign(next,action,now,actor);return next;
@@ -1860,7 +1879,9 @@ function reduce(state, action, now, actor) {
     return next;
   }
   if (action.type === 'saveInitialSetSchedule') {
+    const pricing = action.seatPricing === undefined ? undefined : normalizeSeatPricing(action.seatPricing,{areas:getLayoutAreas(next),menu:next.menu});
     applySetSchedule(next, action, actor);
+    if(pricing!==undefined)next.seatPricing=pricing;
     return next;
   }
   if (action.type === 'saveShift' || action.type === 'removeShift') {
@@ -1941,31 +1962,43 @@ function reduce(state, action, now, actor) {
   }
   if (action.type === 'saveLayout') {
     doSaveLayout(next, action);
+    validateSeatPricingTargets(next,getLayoutAreas(next));
     return next;
   }
   if (action.type === 'importLayout') {
     doImportLayout(next, action.layout);
+    validateSeatPricingTargets(next,getLayoutAreas(next));
     return next;
   }
   if (action.type === 'saveStoreSettings') {
     const { removeMenuIds, removeCastIds, removeStockIds } = action;
     replaceStoreSettings(next, validatedStoreSettings(action.settings, next), removeStockIds, { removeMenuIds, removeCastIds });
     assertCommissionCampaignTargets(next);
+    validateSeatPricingTargets(next,getLayoutAreas(next));
     return next;
   }
   if (action.type === 'importStoreConfiguration') {
-    const { layout, settings, initialSetSchedule, calculationSettings, bulkExtensionEnabled,commissionCampaigns } = action.configuration ?? {};
+    const { layout, settings, initialSetSchedule, calculationSettings, bulkExtensionEnabled,commissionCampaigns,seatPricing } = action.configuration ?? {};
     const validated = settings === null ? null : validatedStoreSettings(settings, next);
     const calculation = calculationSettings === undefined ? null : normalizeCalculationSettings(calculationSettings);
     assert(isValidInitialSetSchedule(initialSetSchedule), '時間帯別セットの設定を確認してください。');
     assert(bulkExtensionEnabled === undefined || typeof bulkExtensionEnabled === 'boolean','一括延長の設定を確認してください。');
     doImportLayout(next, layout);
     if (validated) replaceStoreSettings(next, validated);
+    if(seatPricing!==undefined){
+      assert(validated,'エリア別料金とフリータイムの読み込みには店舗設定が必要です。');
+      next.seatPricing=normalizeSeatPricing(seatPricing,{areas:getLayoutAreas(next),menu:next.menu});
+    }
+    validateSeatPricingTargets(next,getLayoutAreas(next));
     if (commissionCampaigns!==undefined) {
       assert(validated,'歩合キャンペーンの読み込みには店舗設定が必要です。');
       importCommissionCampaigns(next,commissionCampaigns,now);
     }
     assertCommissionCampaignTargets(next);
+    if (action.configuration?.customerRankSettings !== undefined) {
+      assert(validated,'顧客ランク基準の読み込みには店舗設定が必要です。');
+      next.customerRankSettings=normalizeCustomerRankSettings(action.configuration.customerRankSettings);
+    }
     if (calculation) next.calculationSettings = calculation;
     if (bulkExtensionEnabled !== undefined) next.bulkExtensionEnabled = bulkExtensionEnabled;
     if (initialSetSchedule) next.initialSetSchedule = initialSetSchedule.map(({start,end,setId})=>({start,end,setId}));

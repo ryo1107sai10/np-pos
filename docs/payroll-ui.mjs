@@ -1,3 +1,4 @@
+import { renderHelpCompensation } from './help-compensation-ui.mjs';
 import { getDailyPayLimit, getPayrollDailyPays, getPayrollDraft, getPayrollRates, getPayrollSettings,
   getPayrollTemplateAssignment, getPayrollTemplates, isPayrollMonth, MissingPayrollRateError, previewPayroll } from './payroll.mjs';
 import { advancedPayrollBases, getPayrollVariables, PayrollFormulaError } from './payroll-formula.mjs';
@@ -109,12 +110,12 @@ export function renderPayroll(state, api) {
       ${panel(`${escape(name)}の時給を確認`,`<p class="ops-highlight" role="status">適用できる時給が未登録の営業日があります。時給を登録すると給与の試算を表示します。</p>
       <p class="field-help">対象の営業日　${error.dates.map(escape).join('・')}</p>${rateHistory}
       ${record ? `<div class="ops-actions">${button('下書きを編集','payroll-draft',icon,'ticket','btn-secondary')}</div>` : ''}`)}
-      ${panel('日払い',dailyPayRows(state,selection,api,{finalized,missingRate:true}))}</div>`;
+      ${renderHelpCompensation(state,selection,api)}${panel('日払い',dailyPayRows(state,selection,api,{finalized,missingRate:true}))}</div>`;
   }
   const displayStatus = finalized ? '確定明細' : record ? '下書き' : '試算';
   const actions = finalized ? button('支給明細を印刷・PDF保存','payroll-print',icon,'printer','btn-secondary')
     : button(record ? '下書きを編集' : '下書きを作成','payroll-draft',icon,'ticket','btn-secondary')
-      + (record ? button('給与を確定','payroll-finalize',icon,'check') : '');
+      + (record && !pay.helpCompensation?.pendingCount ? button('給与を確定','payroll-finalize',icon,'check') : '');
   return `<div class="lr-view payroll-view">${filters}
     <section class="lr-panel payroll-total"><div><span class="lr-badge">${displayStatus}</span><h2>${escape(pay.castName)}</h2>${pay.templateName ? `<p>計算テンプレート　${escape(pay.templateName)}</p>` : ''}<p>支給合計</p><strong>${yen(pay.net)}</strong></div>
       <div class="ops-actions">${actions}</div></section>
@@ -125,6 +126,8 @@ export function renderPayroll(state, api) {
     ${pay.statementItems?.length ? panel('計算テンプレートの内訳',ruleAmounts(pay,api)) : ''}
     ${pay.formulaContext?.actuals ? panel('給与の計算に使用した実績',actualAmounts(pay.formulaContext,api)) : ''}
     ${pay.attendanceItems?.length ? panel('勤怠項目の内訳',attendanceAmounts(pay.attendanceItems,api)) : ''}
+    ${!finalized&&pay.helpCompensation?.pendingCount?`<p class="ops-highlight">未確認または接客中のヘルプ ${pay.helpCompensation.pendingCount}件。確認後に給与を確定できます。</p>`:''}
+    ${renderHelpCompensation(state,selection,api)}
     ${panel('日払い',dailyPayRows(state,selection,api,{finalized}))}
     <p class="field-help">店舗で登録した手当と控除を集計します。源泉徴収・社会保険料の自動計算は対象外です。</p></div>`;
 }
@@ -376,7 +379,7 @@ function payrollRangeExport(result,api) {
   if (result.unavailableDates.length) return '';
   const active = result.rows.filter(({hasActivity}) => hasActivity);
   if (!active.length) return '';
-  const canExport = ({missingDates,pendingDates}) => !missingDates.length && !pendingDates.length;
+  const canExport = ({missingDates,pendingDates,helpPendingCount}) => !missingDates.length && !pendingDates.length&&!helpPendingCount;
   const eligible = active.filter(canExport);
   return `<fieldset class="choices payroll-range-export"><legend>参考明細を出力するキャスト</legend>
     <div class="choice-grid">${active.map((row) => {
@@ -402,11 +405,11 @@ export function renderPayrollRange(state,{range,result},api) {
       `<option value="${escape(id)}"${id === range.castId ? ' selected' : ''}>${escape(name)}</option>`).join('')}</select>`)}</div>
     <p class="field-help">勤怠・確定歩合は営業日、日払いは実際の支給日で集計します。月次テンプレートと日付のない手当・控除・日払い調整は月次明細で確認できます。</p>`;
   if (!result) return filters;
-  const columns = ['勤務時間','時給分','確定歩合','ポイント換金','勤怠手当','勤怠控除','日払い済み','差引額'];
+  const columns = ['勤務時間','時給分','確定歩合','ポイント換金','ヘルプ手当','その他の勤怠手当','勤怠控除','日払い済み','差引額'];
   const unavailable = result.unavailableDates.length > 0;
   const cells = (row,missing) => {
     const values = [hours(row.minutes),missing ? '未集計' : yen(row.hourlyPay),unavailable ? '一部欠損' : yen(row.commission),
-      unavailable ? '一部欠損' : yen(row.pointPay),yen(row.allowanceTotal),yen(0 - row.deductionTotal),yen(0 - row.advance),
+      unavailable ? '一部欠損' : yen(row.pointPay),yen(row.helpPay??0),yen(row.allowanceTotal-(row.helpPay??0)),yen(0 - row.deductionTotal),yen(0 - row.advance),
       row.net === null ? '未集計' : yen(row.net)];
     return columns.map((label,index)=>`<td><span class="payroll-range-caption" aria-hidden="true">${label}</span>${values[index]}</td>`).join('');
   };
@@ -423,6 +426,7 @@ export function renderPayrollRange(state,{range,result},api) {
       `<p class="ops-highlight">${escape(row.castName)}の時給未登録日　${row.missingDates.map(escape).join('・')}</p>`).join('')}
     ${result.rows.filter((row) => row.pendingDates.length).map((row) =>
       `<p class="ops-highlight">${escape(row.castName)}は勤怠を確認してから参考明細を出力できます。${row.pendingDates.map(escape).join('・')}</p>`).join('')}
+    ${result.rows.filter(row=>row.helpPendingCount).map(row=>`<p class="ops-highlight">${escape(row.castName)}の未確認または旧明細に含まれないヘルプ接客 ${row.helpPendingCount}件。支給額は未集計です。</p>`).join('')}
     ${payrollRangeExport(result,api)}
     ${result.rows.filter((row) => row.work.length || row.advances.length).map((row) =>
       `<details class="payroll-rate-history"><summary>${escape(row.castName)}の勤怠・日払いの内訳</summary>

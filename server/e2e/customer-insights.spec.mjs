@@ -1,0 +1,33 @@
+import {test,expect} from '@playwright/test';
+
+test('admin demo customer rank and cohort, audited criteria, CSV, mobile table and manager restriction',async({page})=>{
+  await page.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:8120/')?route.continue():route.abort());
+  await page.goto('/#customer-insights');
+  await expect(page.getByRole('heading',{name:'顧客分析・ランク',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'サンプル操作',exact:true}).click();
+  await page.getByRole('button',{name:'顧客分析・ランクを試す',exact:true}).click();
+  const row=page.getByRole('row').filter({hasText:'サンプル 花子'});
+  await expect(row).toContainText('VIP');await expect(row).toContainText('4日');
+  await expect(page.getByRole('row').filter({hasText:'サンプル 同席者'})).toContainText('対象会計なし');
+  await expect(page.getByRole('heading',{name:'継続来店コホート（直近12か月）'})).toBeVisible();
+  await page.getByRole('button',{name:'ランク基準を設定'}).click();
+  await page.locator('[name=vipMinSales]').fill('100000');
+  await page.locator('[name=reason]').fill('店舗基準を変更');
+  await page.getByRole('button',{name:'保存する',exact:true}).click();
+  await expect(page.getByText('顧客ランク基準を保存しました。',{exact:true})).toBeVisible();
+  await expect(row).toContainText('常連');
+  await page.locator('[data-customer-insight-rank]').selectOption('vip');
+  await expect(page.getByText('条件に該当する顧客はありません。')).toBeVisible();
+  await page.locator('[data-customer-insight-rank]').selectOption('');
+  const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'コホートCSV出力（集計のみ）'}).click()]);
+  expect(download.suggestedFilename()).toBe('np-pos-customer-cohorts.csv');
+  await page.reload();await expect(row).toContainText('常連');
+  await page.setViewportSize({width:390,height:844});
+  await expect(page.getByRole('heading',{name:'自動ランク・売上寄与'})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
+  await page.setViewportSize({width:1280,height:720});
+  await page.getByRole('button',{name:'サンプル操作',exact:true}).click();
+  await page.getByRole('button',{name:'マネージャーで試す',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'顧客分析・ランク',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'ランク基準を設定'})).toHaveCount(0);
+});

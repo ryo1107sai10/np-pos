@@ -1,4 +1,4 @@
-function previewConfiguration({ layout, settings }, fileName, escape, icon) {
+function previewConfiguration({ layout, settings, seatPricing, customerRankSettings }, fileName, escape, icon) {
   const counts = new Map(layout.areas.map((area) => [area, 0]));
   for (const table of layout.tables) counts.set(table.area, counts.get(table.area) + 1);
   const totals = [['エリア', layout.areas.length], ['卓', layout.tables.length]];
@@ -8,6 +8,8 @@ function previewConfiguration({ layout, settings }, fileName, escape, icon) {
     totals.push(['メニュー', settings.menu.length - sets - extensions], ['キャスト', settings.cast.length],
       ['セット', sets], ['延長料金', extensions]);
     if (settings.stock) totals.push(['在庫品目', settings.stock.length]);
+    if(seatPricing)totals.push(['専用料金エリア',seatPricing.areaRules.length],['フリータイム',seatPricing.freeTimeRules.length]);
+    if(customerRankSettings)totals.push(['顧客ランク基準',customerRankSettings.enabled?'判定オン':'判定オフ']);
   }
 
   return `<section class="layout-transfer-preview" aria-labelledby="layout-transfer-preview-heading" aria-live="polite">
@@ -35,7 +37,7 @@ export function renderLayoutTransfer({ fileName, configuration, error, loading, 
     <section class="layout-transfer-export" aria-labelledby="layout-transfer-export-heading">
       <span class="layout-transfer-icon layout-transfer-icon-download">${icon('arrow-right', 18)}</span>
       <div class="layout-transfer-export-copy"><h3 id="layout-transfer-export-heading">書き出し</h3>
-      <p>メニュー・料金・歩合・在庫品目と卓レイアウトを一つのファイルに保存します。</p></div>
+      <p>メニュー・料金（エリア別・フリータイムを含む）・歩合・在庫品目と卓レイアウトを一つのファイルに保存します。</p></div>
       <button type="button" class="btn btn-secondary layout-transfer-export-button" data-action="layout-export">設定を書き出す</button>
     </section>
     <section class="layout-transfer-import" aria-labelledby="layout-transfer-import-heading">

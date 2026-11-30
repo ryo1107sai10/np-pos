@@ -1,6 +1,9 @@
+import { couponActions, validCouponCommand, validCouponMarker, validCouponsSnapshot, sanitizeImportedCoupons } from '../docs/coupons.mjs';
 import {validBundlePayload,validBundleSnapshot,redactBundleSnapshot} from '../docs/menu-bundles.mjs';
 import {validateGuestOrdersSnapshot} from '../docs/guest-orders.mjs';
+import { validCustomerRankSettings } from '../docs/customer-rank-settings.mjs';
 import { validAlertThresholds } from '../docs/operational-alerts.mjs';
+import { isHelpCompensationCommand,validHelpCompensationCommand,validHelpCompensationSnapshot } from '../docs/help-compensation.mjs';
 import { validProfitInputs, validProfitSnapshot } from '../docs/profit-analysis.mjs';
 import {isMenuSoldOut,validMenuSoldOutCommand,validMenuSoldOutSnapshot} from '../docs/menu-availability.mjs';
 import {validOperationalAlertReviews} from '../docs/operational-alerts.mjs';
@@ -23,6 +26,7 @@ import { normalizeRegisterSettings } from '../docs/register-config.mjs';
 import { validateShiftsSnapshot } from '../docs/shifts.mjs';
 import { getCastDutyProjection, normalizeCastDutyMode } from '../docs/cast-duty.mjs';
 import { isValidInitialSetSchedule } from '../docs/set-schedule.mjs';
+import { isValidSeatPricing, validSeatPricingLine, validSeatQuote } from '../docs/seat-pricing.mjs';
 import { getDailyPayByDate, isDailyPayCommand, isPayrollCommand, isPayrollMonth, normalizeAttendanceSnapshot, normalizePayrollSnapshot } from '../docs/payroll.mjs';
 import { getCastWorkspace, isCastSelfCommand, listCastAttendance, validateCastAttendanceSnapshot } from '../docs/cast-self.mjs';
 import { canApplyOrderLineDiscount, canExcludeOrderService, canOverrideOrderTax, isValidCalculationSettings, normalizeCalculationSettings, roundCalculationRate } from '../docs/calculation-settings.mjs';
@@ -51,7 +55,7 @@ const roleCommands = {
   cast: new Set(['castClockIn','castClockOut','castRequestShift','castRequestDailyPay']),
   staff: new Set(staffCommands),
   manager: new Set(managerCommands),
-  admin: new Set([...managerCommands, ...procurementAdminCommands, ...commissionCampaignCommands, 'saveProfitInputs', 'saveAlertThresholds', 'reviewOperationalAlert', 'saveLayout', 'importLayout', 'saveStoreSettings', 'importStoreConfiguration',
+  admin: new Set([...managerCommands, ...procurementAdminCommands, ...commissionCampaignCommands, ...couponActions, 'saveHelpRate','reviewHelpInterval','saveProfitInputs', 'saveAlertThresholds', 'saveCustomerRankSettings', 'reviewOperationalAlert', 'saveLayout', 'importLayout', 'saveStoreSettings', 'importStoreConfiguration',
     'approveDiscount', 'rejectDiscount', 'saveControls', 'cancelSettlement', 'reopenTicket', 'correctSettledTicketPayments','correctSettledContents','refundSettledLine',
     'mergeCustomers', 'linkCustomer', 'correctSettledTicketCustomer', 'correctSettledTicketCompanion', 'importCustomers', 'savePrintSettings', 'saveAccountingCsv','correctRegisterCount',
     'saveAutoExtensionSettings', 'saveCardFeeSettings', 'savePayrollDraft', 'finalizePayroll', 'savePayrollSettings',
@@ -90,8 +94,12 @@ export function verifyCommand(role, command, state, profileId) {
   requireCondition(isRecord(command) && typeof command.type === 'string', 400, 'invalid-command', '操作を確認してください。');
   requireCondition(canOperate(role) && roleCommands[role].has(command.type), 403, 'forbidden', 'この操作には権限が必要です。');
   requireCondition(roleAllowsCommand(state,role,command,profileId),403,'forbidden','店舗設定でこの役職には操作が許可されていません。');
+  if(command.type==='saveCustomerRankSettings')requireCondition(command.settings&&validCustomerRankSettings(command.settings)&&typeof command.reason==='string'&&command.reason.trim().length>0&&command.reason.length<=120,400,'invalid-command','顧客ランク基準と変更理由を確認してください。');
   if(command.type==='saveAlertThresholds')requireCondition(command.thresholds&&validAlertThresholds(command.thresholds)&&typeof command.reason==='string'&&command.reason.trim().length>0&&command.reason.length<=120,400,'invalid-command','確認基準と変更理由を確認してください。');
+  if(isHelpCompensationCommand(command.type))requireCondition(validHelpCompensationCommand(command),400,'invalid-command','ヘルプ手当の設定・承認を確認してください。');
+  if(couponActions.includes(command.type))requireCondition(validCouponCommand(command),400,'invalid-command','クーポンの内容を確認してください。');
   if(command.type==='saveProfitInputs')requireCondition(validProfitInputs(command),400,'invalid-command','月次費用の入力内容を確認してください。');
+  if(command.type==='saveInitialSetSchedule')requireCondition(isValidInitialSetSchedule(command.rules)&&Array.isArray(command.rules)&&isValidSeatPricing(command.seatPricing),400,'invalid-command','時間帯別セット・エリア別料金・フリータイムの設定を確認してください。');
   if (isCommissionCampaignCommand(command.type)) requireCondition(isValidCommissionCampaignCommand(command),
     400,'invalid-command','歩合キャンペーンの入力内容を確認してください。');
   if (isFloorBookingCommand(command.type)) requireCondition(isValidFloorBookingCommand(command),
@@ -183,6 +191,7 @@ export function verifyCommand(role, command, state, profileId) {
       409,'payroll-preview-required','給与を確定する前に画面を再読み込みし、最新の試算額を確認してください。');
   }
   if (command.type === 'seat') {
+    requireCondition(validSeatQuote(command.expectedSeatPricing),400,'invalid-command','来店時の価格設定を確認してください。');
     requireCondition(command.newCustomer == null, 400, 'invalid-command',
       '顧客の新規登録は顧客管理から行ってください。来店登録では登録済みの顧客を選べます。');
     requireCondition(isSeatCompanionSelection(command),400,'invalid-command','代表のお客様と同席者を来店人数の範囲で選択してください。');
@@ -499,8 +508,11 @@ export function projectState(state, role, actorUid, profileId) {
   delete next.auditLog;
   delete next.operationalAlertReviews;
   delete next.profitInputs;
+  delete next.coupons;
   delete next.alertThresholds;
+  delete next.customerRankSettings;
   delete next.payroll;
+  delete next.helpCompensation;
   delete next.staffPayroll;
   delete next.staffPayrollSelf;
   delete next.staffPayrollDelegation;
@@ -720,7 +732,7 @@ function validTransferLink(link,id) {
 
 function validTicket(ticket) {
   return ticketStatuses.has(ticket.status) && Array.isArray(ticket.tableIds)
-    && isValidPersonalSalesHistory(ticket)
+    && validCouponMarker(ticket) && isValidPersonalSalesHistory(ticket)
     && (ticket.admittedGuests === undefined || (Number.isInteger(ticket.guests) && ticket.guests > 0 && ticket.guests <= 100
       && Number.isSafeInteger(ticket.admittedGuests) && ticket.admittedGuests >= ticket.guests))
     && (ticket.calculationSettings === undefined || isValidCalculationSettings(ticket.calculationSettings))
@@ -741,7 +753,7 @@ function validTicket(ticket) {
       && (line.originalTaxRate === undefined || (Number.isSafeInteger(line.originalTaxRate) && line.originalTaxRate >= 0
         && line.originalTaxRate <= 10_000 && line.originalTaxRate !== line.taxRate && isOrderTaxRateOverride(line.taxRate)))
       && (line.serviceExcluded === undefined || (typeof line.serviceExcluded === 'boolean' && (!line.serviceExcluded || line.serviceEligible === true)))
-      && isValidOrderLineDiscountSnapshot(line) && validKitchenLine(line) && validLineCampaignSnapshot(line) && validMenuOptionSnapshot(line) && validBundleSnapshot(line)
+      && isValidOrderLineDiscountSnapshot(line) && validKitchenLine(line) && validLineCampaignSnapshot(line) && validMenuOptionSnapshot(line) && validBundleSnapshot(line) && validSeatPricingLine(line)
       && (line.autoExtension === undefined || typeof line.autoExtension === 'boolean')
       && Array.isArray(line.castIds) && Array.isArray(line.stockUses)
       && (line.castIds.length === 0 || isRecord(line.commission)))
@@ -922,7 +934,9 @@ export function validateSnapshot(state) {
     && (state.cancelledSettlements === undefined || (uniqueRecords(state.cancelledSettlements)
       && state.cancelledSettlements.every(validCancelledSettlement)))
     && validAlertThresholds(state.alertThresholds)
-    && validProfitSnapshot(state)
+    && validCustomerRankSettings(state.customerRankSettings)
+    && validHelpCompensationSnapshot(state)
+    && validCouponsSnapshot(state) && validProfitSnapshot(state)
     && validOperationalAlertReviews(state.operationalAlertReviews)
     && validControls(state.controls)
     && (state.autoExtensionSettings === undefined || isValidAutoExtensionSettings(state.autoExtensionSettings))
@@ -995,6 +1009,8 @@ export function validateSnapshot(state) {
   }
   const migrated = structuredClone(state);
   sanitizeImportedProcurement(migrated);
+  if(migrated.helpCompensation)for(const row of [...migrated.helpCompensation.rates,...migrated.helpCompensation.reviews])row.actor={id:'imported-browser',label:'ブラウザー移行記録',role:'admin'};
+  sanitizeImportedCoupons(migrated);
   if(migrated.profitInputs)migrated.profitInputs=migrated.profitInputs.map(row=>({...row,actorId:'imported-browser',actorLabel:'ブラウザー移行記録'}));
   if(migrated.operationalAlertReviews)migrated.operationalAlertReviews=migrated.operationalAlertReviews.map(row=>({...row,actorId:'imported-browser',actorLabel:'ブラウザー移行記録'}));
   if (migrated.rolePolicy !== undefined) migrated.rolePolicy = normalizeRolePolicy(migrated.rolePolicy);

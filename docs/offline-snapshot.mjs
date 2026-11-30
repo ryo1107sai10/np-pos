@@ -84,7 +84,7 @@ function projectLine(line) {
   return {
     ...pick(line, ['id', 'menuId', 'name', 'category', 'quantity', 'price', 'total', 'castIds', 'castNames', 'createdAt',
       'cancelledAt', 'providedAt', 'taxRate', 'originalTaxRate', 'serviceEligible', 'serviceExcluded', 'requiresCast',
-      'autoExtension', 'extensionGroupId', 'lineDiscount', 'hideReceiptLine', 'printName']),
+      'autoExtension', 'extensionGroupId', 'lineDiscount', 'hideReceiptLine', 'printName','seatPricing']),
     ...(line.optionSnapshot && {optionSnapshot:redactMenuOptionSnapshot(line.optionSnapshot)}),
     ...(line.bundleSnapshot && {bundleSnapshot:redactBundleSnapshot(line.bundleSnapshot)}),
     stockUses: [], commission: emptyCommission,
@@ -130,7 +130,7 @@ export function createOfflineWorkspace({ uid, store, revision, state, savedAt })
     uid, store: { ...pick(store, ['id', 'name', 'role', 'profileId']), hasState: true }, revision, savedAt,
     state: {
       ...pick(state, ['layoutAreas', 'nextId', 'nextTicket', 'calculationSettings', 'cardFeeSettings', 'registerSettings',
-        'autoExtensionSettings', 'tableAutoExtension', 'initialSetSchedule', 'bulkExtensionEnabled', 'rolePolicy','menuSoldOut']),
+        'autoExtensionSettings', 'tableAutoExtension', 'initialSetSchedule','seatPricing', 'bulkExtensionEnabled', 'rolePolicy','menuSoldOut']),
       controls: pick(state.controls, ['castDutyMode']),
       day: { ...pick(state.day, ['status', 'date', 'openedAt', 'closedAt']), openingCash: 0, closingCash: null },
       tables: state.tables.map(table),

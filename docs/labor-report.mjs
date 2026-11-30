@@ -32,12 +32,12 @@ function castWork(state,start,end) {
     hourlyRate:missingDates.includes(date) ? null : hourlyRate,source,
     ...(source === 'attendance' && punches.get(JSON.stringify([castId,date]))),
   })));
-  const costs = pay.rows.filter((row) => row.work.length || row.commissionDetails.length || row.attendanceDetails.length || row.pendingDates.length).map((row) => ({
+  const costs = pay.rows.filter((row) => row.work.length || row.commissionDetails.length || row.attendanceDetails.length || row.pendingDates.length || row.helpDetails?.length || row.helpPendingCount).map((row) => ({
     personId:row.castId,personName:row.castName,roleKey:'cast',roleName:'キャスト',dates:new Set(row.work.map(({date})=>date)),minutes:row.minutes,
     hourlyPay:row.hourlyPay,extras:row.commission + row.pointPay + row.allowanceTotal,
     hasKnownBase:row.work.some(({date})=>!row.missingDates.includes(date)) || (!row.missingDates.length && !row.pendingDates.length),
     issues:[...(row.missingDates.length ? ['時給未登録'] : []),...(row.pendingDates.length ? ['勤怠の確認待ち'] : []),
-      ...(pay.unavailableDates.length ? ['過去の歩合データ不足'] : [])],
+      ...(pay.unavailableDates.length ? ['過去の歩合データ不足'] : []),...(row.helpPendingCount ? ['ヘルプ手当の確認待ち'] : [])],
   }));
   return {details,costs,unavailableDates:pay.unavailableDates};
 }

@@ -1,0 +1,71 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {apply,createDemo,quote,summary} from '../docs/engine.mjs';
+import {createHelpCompensationDemo} from '../docs/phase-two-demo.mjs';
+import {getHelpIntervals,helpPayFor,validHelpCompensationSnapshot} from '../docs/help-compensation.mjs';
+import {previewPayroll,previewPayrollRange} from '../docs/payroll.mjs';
+import {getLaborReport} from '../docs/labor-report.mjs';
+import {projectState,validateSnapshot,verifyCommand} from '../server/policy.mjs';
+const now=Date.parse('2026-11-30T22:00:00+09:00'),admin={id:'owner',label:'管理者',role:'admin'},staff={id:'staff',label:'スタッフ',role:'staff'};
+const run=(s,a,at=now,actor=admin)=>apply(s,a,at,actor);
+const select=s=>({month:s.day.date.slice(0,7),castId:s.cast[0].id});
+const review=(row,fields={})=>({type:'reviewHelpInterval',assignmentId:row.assignmentId,expectedRevision:row.review?.revision??0,decision:'approve',rateId:row.initialRateId,reason:'接客実績確認',...fields});
+const demo=()=>createHelpCompensationDemo(now);
+
+test('help compensation only approved actual intervals, freezes rate versions and final statement',()=>{
+ let s=demo();const input=select(s),row=getHelpIntervals(s,input)[0],original=row.initialRateId;
+ assert.equal(row.endedAt-row.startedAt,30*60000);assert.equal(previewPayroll(s,input).helpCompensation.pendingCount,1);
+ assert.throws(()=>run(s,{type:'finalizePayroll',...input,expectedNet:0}),/ヘルプ記録/);
+ s=run(s,{type:'saveHelpRate',effectiveDate:s.day.date,hourlyRate:2400,reason:'翌接客から変更'});
+ assert.equal(getHelpIntervals(s,input)[0].initialRateId,original);
+ assert.throws(()=>verifyCommand('staff',review(row),s),/権限/);
+ s=run(s,review(row));assert.equal(s.auditLog[0].action,'reviewHelpInterval');
+ assert.equal(previewPayroll(s,input).helpPay,900);assert.equal(previewPayroll(s,input).allowanceTotal,900);
+ assert.equal(previewPayroll(s,input).net,900);assert.equal(previewPayrollRange(s,{start:s.day.date,end:s.day.date,castId:input.castId}).totals.helpPay,900);
+ assert.equal(getLaborReport(s,{start:s.day.date,end:s.day.date}).knownCost,900);
+ assert.throws(()=>run(s,review(row)),/更新されました/);
+ assert.equal(projectState(s,'manager','manager').helpCompensation,undefined);
+ assert.equal(projectState(s,'staff',staff.id).helpCompensation,undefined);
+ s=run(s,{type:'finalizePayroll',...input,expectedNet:900},now+1000);
+ assert.equal(s.payroll.records[0].snapshot.helpPay,900);
+ assert.equal(validateSnapshot(s).payroll.records[0].snapshot.helpPay,900);
+ assert.throws(()=>run(s,review(getHelpIntervals(s,input)[0],{decision:'exclude',rateId:null}),now+2000),/確定済み/);
+ const tampered=structuredClone(s);tampered.helpCompensation.reviews[0].amount=901;
+ assert.equal(validHelpCompensationSnapshot(tampered),false);assert.throws(()=>validateSnapshot(tampered));
+ s=run(s,{type:'seat',tableIds:['a2'],guests:2,setId:'set60'},now+2000);
+ const ticket=s.tickets.at(-1);s=run(s,{type:'changeCastRotation',ticketId:ticket.id,mode:'enqueue',castId:input.castId,assignmentKind:'help'},now+2100,staff);
+ assert.throws(()=>run(s,{type:'changeCastRotation',ticketId:ticket.id,mode:'start',assignmentId:s.tickets.at(-1).castRotation.at(-1).id},now+2200,staff),/確定給与/);
+});
+
+test('legacy actual rotation is visible, unresolved until exclusive approval and preserved through archive',()=>{
+ let s=demo();delete s.helpCompensation;const input=select(s);
+ assert.equal(previewPayroll(s,input).helpCompensation.pendingCount,1);
+ s=run(s,{type:'saveHelpRate',effectiveDate:s.day.date,hourlyRate:2000,reason:'過去の記録を個別確認'});
+ const row=getHelpIntervals(s,input)[0];assert.equal(row.initialRateId,null);
+ s=run(s,review(row,{rateId:s.helpCompensation.rates[0].id}),now+1000);
+ assert.equal(previewPayroll(s,input).helpPay,1000);
+ s=run(s,review(getHelpIntervals(s,input)[0],{decision:'exclude',rateId:null,reason:'支給対象外と確認'}),now+2000);assert.equal(previewPayroll(s,input).helpPay,0);assert.equal(s.helpCompensation.reviews.length,2);
+ s=run(s,{type:'close',actualCash:summary(s).expectedCash},now+3000);
+ s=run(s,{type:'open',date:'2026-12-01',openingCash:10000},now+86_400_000);
+ assert.equal(getHelpIntervals(s,input).length,1);assert.ok(validHelpCompensationSnapshot(s));
+ assert.equal(helpPayFor(s,input.month,input.castId).pendingCount,0);
+});
+
+test('waiting is not payable, active help is unresolved, transfer closes source and void retains actual service',()=>{
+ let s=run(createDemo('closed',now),{type:'open',date:'2026-11-30',openingCash:20000},now-6000);
+ s=run(s,{type:'saveHelpRate',effectiveDate:s.day.date,hourlyRate:3600,reason:'テスト接客'},now-5000);
+ for(const t of ['a1','a2'])s=run(s,{type:'seat',tableIds:[t],guests:2,setId:'set60'},now-4000);
+ const input=select(s),[a,b]=s.tickets;
+ s=run(s,{type:'changeCastRotation',ticketId:a.id,mode:'enqueue',castId:input.castId,assignmentKind:'help'},now-3000,staff);
+ assert.equal(getHelpIntervals(s,input).length,0);
+ const first=s.tickets[0].castRotation[0].id;
+ s=run(s,{type:'changeCastRotation',ticketId:a.id,mode:'start',assignmentId:first},now,staff);
+ assert.equal(previewPayroll(s,input).helpCompensation.pendingCount,1);
+ s=run(s,{type:'changeCastRotation',ticketId:b.id,mode:'enqueue',castId:input.castId,assignmentKind:'help'},now+1000,staff);
+ const second=s.tickets[1].castRotation[0].id;
+ s=run(s,{type:'changeCastRotation',ticketId:b.id,mode:'start',assignmentId:second,sourceId:first},now+60_000,staff);
+ s=run(s,{type:'void',ticketId:b.id,reason:'テスト取消'},now+120_000);
+ const rows=getHelpIntervals(s,input);assert.equal(rows.length,2);assert.equal(rows[0].endedAt,rows[1].startedAt);
+ s=run(s,review(rows[0]),now+121_000);s=run(s,review(rows[1]),now+122_000);
+ assert.equal(previewPayroll(s,input).helpPay,120);assert.equal(previewPayroll(s,input).helpCompensation.pendingCount,0);
+ assert.ok(validHelpCompensationSnapshot(s));
+});

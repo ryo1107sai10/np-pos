@@ -128,7 +128,7 @@ export function renderCustomers(state, api) {
     ${bottleExpiry ? `<small>ボトル期限 ${escape(bottleExpiry)}</small>` : ''}</span>
     ${icon('chevron-right', 17)}</button></li>`).join('');
   return `<div class="np-directory"><div class="np-directory-actions np-directory-page-actions">
-    ${api.role === 'admin' ? action(api, 'CSV一括登録', 'customer-import', '', 'plus') : ''}
+    ${api.role === 'admin' ? action(api, '顧客分析・ランク', 'navigate', 'customer-insights', 'chart') + action(api, 'CSV一括登録', 'customer-import', '', 'plus') : ''}
     ${api.canEdit !== false ? action(api, '顧客を登録', 'customer-new', '', 'plus', true) : ''}</div>
     <details class="np-directory-panel np-directory-notice-more"${notices.length ? ' open' : ''}>
     <summary>誕生日・記念日・ボトル期限${notices.length ? `（${notices.length}件）` : ''}</summary>${customerNotices(notices,api)}</details>

@@ -17,7 +17,7 @@ export function renderWorkspaceMenu({pages, page, ready, isOpen, hasTables, stor
     {group:'店舗設定', title:'卓とフロアの配置', glyph:'table', action:'edit-layout'},
     {group:'店舗設定', title:'メニュー設定', glyph:'store', action:'store-settings', id:'menu'},
     {group:'店舗設定', title:'セット・延長料金', glyph:'clock', action:'store-settings', id:'plans'},
-    {group:'店舗設定', title:'時間帯別セット', glyph:'calendar', action:'set-schedule'},
+    {group:'店舗設定', title:'セット料金・フリータイム', glyph:'calendar', action:'set-schedule'},
     {group:'店舗設定', title:'キャスト歩合設定', glyph:'users', action:'store-settings', id:'cast'},
     {group:'店舗設定', title:'在庫品目設定', glyph:'box', action:'stock-settings'},
     {group:'店舗設定', title:'発注・仕入先', glyph:'box', action:'procurement'},

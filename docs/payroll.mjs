@@ -1,3 +1,4 @@
+import { helpPayFor } from './help-compensation.mjs';
 import { normalizeEmployeeProfiles, payrollAttendanceItems, replaceAttendanceItems, saveEmployeeProfile } from './payroll-records.mjs';
 import { advancedPayrollBases, calculateAdvancedPayrollRule, ensurePayrollVariableReferences, getPayrollVariables, getPayrollVariableValues,
   normalizeAdvancedPayrollRule, normalizeFormulaContext, normalizePayrollVariables, savePayrollVariables,
@@ -358,7 +359,11 @@ export function previewPayroll(state, input) {
   const formulaContext = hasFormula ? {variables:getPayrollVariableValues(state,castId),
     ...getPayrollActualContext(state,{month,castId,work,tickets,unavailableDates,rules:settings.statementRules})} : null;
   const statementItems = calculateStatementItems(settings,hourlyPay,commission,pointPay,{...formulaContext,minutes,points});
-  const {allowanceTotal,deductionTotal} = adjustmentTotals(allowances,deductions,[...statementItems,...attendanceItems]);
+  const helpCompensation=helpPayFor(state,month,castId);
+  const helpPay=helpCompensation.amount;
+  const {allowanceTotal:otherAllowances,deductionTotal} = adjustmentTotals(allowances,deductions,[...statementItems,...attendanceItems]);
+  const allowanceTotal=otherAllowances+helpPay;
+  check(Number.isSafeInteger(allowanceTotal),'給与の計算範囲を超えています。');
   const paidDailyPay = getPayrollDailyPays(state,{month,castId}).filter(({status}) => status === 'paid')
     .reduce((sum,row) => sum + row.amount, 0);
   const advance = manualAdvance + paidDailyPay;
@@ -366,6 +371,7 @@ export function previewPayroll(state, input) {
   return { month, castId, calculationVersion:currentPayrollCalculationVersion, castName:castById(state, castId).name, work, minutes, hourlyPay, rawCommission, commission,
     commissionDetails, points, pointPay, allowances, deductions, statementItems, allowanceTotal, deductionTotal, manualAdvance,
     paidDailyPay, advance, net, settings, ...(formulaContext && {formulaContext}),
+    ...(helpCompensation.details.length||helpCompensation.pendingCount?{helpPay,helpCompensation}:{}),
     ...(attendanceItems.length && {attendanceItems}), ...(template && {templateName:template.name}),
     ...(template?.columns !== undefined && {templateColumns:template.columns}) };
 }
@@ -382,12 +388,13 @@ export function previewPayrollRange(state, {start,end,castId}) {
   const unavailableDates = [];
   const ticketsByMonth = new Map(months.map((month) => [month,settledTickets(state,month,includes,unavailableDates)]));
   const settings = getPayrollSettings(state);
-  const fields = ['minutes','hourlyPay','rawCommission','commission','points','pointPay','allowanceTotal','deductionTotal'];
+  const fields = ['minutes','hourlyPay','rawCommission','commission','points','pointPay','allowanceTotal','deductionTotal','helpPay'];
   const rows = people.map(({id,name}) => {
     const work = [];
     const missingDates = [];
     const commissionDetails = [];
     const attendanceDetails = [];
+    const helpDetails=[];let helpPendingCount=0;
     const pendingDates = [...new Set([...(state.castAttendance ?? []),...(state.attendances ?? [])].filter(({castId,date,status}) =>
       castId === id && includes(date) && ['open','pending'].includes(status)).map(({date}) => date))].sort();
     let hasActivity = false;
@@ -399,9 +406,12 @@ export function previewPayrollRange(state, {start,end,castId}) {
         : ratedWork(state,month,id,record?.work ?? [],includes);
       const commissionData = confirmedCommission(ticketsByMonth.get(month),id);
       const attendanceItems = payrollAttendanceItems(state,month,id,includes);
-      hasActivity ||= Boolean(part.work.length || commissionData.commissionDetails.length || attendanceItems.length);
+      const help=helpPayFor(state,month,id,includes,record?.snapshot);
+      helpDetails.push(...help.details);helpPendingCount+=help.pendingCount;
+      hasActivity ||= Boolean(part.work.length || commissionData.commissionDetails.length || attendanceItems.length || help.details.length || help.pendingCount);
       const pay = {...calculateDatedPay(part.work,commissionData,attendanceItems,record?.snapshot?.settings ?? settings),
         ...adjustmentTotals([],[],attendanceItems),rawCommission:commissionData.rawCommission};
+      pay.helpPay=help.amount;pay.allowanceTotal+=help.amount;
       for (const key of fields) totals[key] += pay[key];
       work.push(...part.work);
       missingDates.push(...part.missingDates);
@@ -411,9 +421,9 @@ export function previewPayrollRange(state, {start,end,castId}) {
     const advances = payouts.filter((row) => row.castId === id).sort((a,b) => a.paidDate.localeCompare(b.paidDate) || a.paidAt - b.paidAt);
     const advance = advances.reduce((sum,{amount}) => sum + amount,0);
     const {hourlyPay,commission,pointPay,allowanceTotal,deductionTotal} = totals;
-    const net = missingDates.length || unavailableDates.length ? null
+    const net = missingDates.length || unavailableDates.length || helpPendingCount ? null
       : netPay(hourlyPay,commission,pointPay,allowanceTotal,deductionTotal,advance);
-    return {castId:id,castName:name,work,missingDates,pendingDates,commissionDetails,attendanceDetails,...totals,advances,advance,net,
+    return {castId:id,castName:name,work,missingDates,pendingDates,commissionDetails,attendanceDetails,helpDetails,helpPendingCount,...totals,advances,advance,net,
       hasActivity:hasActivity || Boolean(advances.length || pendingDates.length)};
   });
   const summed = [...fields,'advance','net'];
@@ -433,6 +443,7 @@ export function getPayrollRangeStatements(state,range,castIds) {
     check(snapshot?.hasActivity,'この期間に集計データのあるキャストを選択してください。');
     check(!snapshot.missingDates.length,`${snapshot.castName}の時給を登録してから参考明細を出力してください。`);
     check(!snapshot.pendingDates.length,`${snapshot.castName}の勤怠を確認してから参考明細を出力してください。`);
+    check(!snapshot.helpPendingCount,`${snapshot.castName}のヘルプ手当を確認してから参考明細を出力してください。`);
     return {start:result.start,end:result.end,snapshot};
   });
 }
@@ -543,6 +554,7 @@ export function applyPayrollCommand(state, action, now, actor, services) {
     check(!getPayrollDailyPays(state,{month,castId}).some(({status}) => ['requested','approved'].includes(status)),
       'この給与期間に未処理の日払いがあります。支給または却下を記録してください。');
     const snapshot = previewPayroll(state, previous);
+    check(!snapshot.helpCompensation?.pendingCount,'未確認または接客中のヘルプ記録があります。ヘルプ手当の審査を済ませてください。');
     check(snapshot.net >= 0, '支給額がマイナスです。手当・控除・日払い済み額を確認してください。');
     check(Number.isSafeInteger(action.expectedNet),'給与を確定する前に画面を再読み込みし、最新の試算額を確認してください。');
     check(action.expectedNet === snapshot.net,'支給合計が更新されました。最新の試算を確認してください。');
@@ -581,7 +593,16 @@ function normalizeFinalSnapshot(state, record, snapshot) {
     check(isRecord(row) && ['allowance','deduction','points'].includes(row.kind),'確定済みの勤怠項目を確認してください。');
     return {kind:row.kind,label:text(row.label,60,'勤怠項目'),amount:integer(row.amount,0,Number.MAX_SAFE_INTEGER,'勤怠項目')};
   });
-  const {allowanceTotal,deductionTotal} = adjustmentTotals(record.allowances,record.deductions,[...statementItems,...normalizedAttendanceItems]);
+  let helpCompensation;
+  const helpPay=snapshot.helpPay??0;
+  if(snapshot.helpCompensation!==undefined){
+    const actual=helpPayFor(state,record.month,record.castId);
+    check(actual.pendingCount===0&&JSON.stringify(actual)===JSON.stringify(snapshot.helpCompensation)&&helpPay===actual.amount,'確定済みのヘルプ手当の内訳を確認してください。');
+    helpCompensation=actual;
+  }else check(helpPay===0,'確定済みのヘルプ手当の内訳を確認してください。');
+  const {allowanceTotal:otherAllowances,deductionTotal} = adjustmentTotals(record.allowances,record.deductions,[...statementItems,...normalizedAttendanceItems]);
+  const allowanceTotal=otherAllowances+helpPay;
+  check(Number.isSafeInteger(allowanceTotal),'給与の計算範囲を超えています。');
   const savedItems = snapshot.statementItems === undefined ? [] : snapshot.statementItems;
   check(Array.isArray(savedItems) && savedItems.length === statementItems.length
     && statementItems.every((expected,index) => isRecord(savedItems[index])
@@ -602,6 +623,7 @@ function normalizeFinalSnapshot(state, record, snapshot) {
     castName, work:normalizedWork, minutes, hourlyPay, rawCommission, commission,
     commissionDetails:detail, points, pointPay, allowances:record.allowances, deductions:record.deductions, statementItems,
     allowanceTotal, deductionTotal, manualAdvance:record.manualAdvance, paidDailyPay, advance, net, settings,
+    ...(helpCompensation&&{helpPay,helpCompensation}),
     ...(normalizedAttendanceItems.length && {attendanceItems:normalizedAttendanceItems}),
     ...(formulaContext && {formulaContext}),
     ...(templateName !== undefined && {templateName}), ...(templateColumns !== undefined && {templateColumns}) };

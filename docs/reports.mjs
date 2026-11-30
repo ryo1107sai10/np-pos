@@ -534,6 +534,7 @@ function renderReportControls(state, interval, period, api) {
     <div class="lr-period-exports">
       <div class="lr-period-freee" role="group" aria-label="日報と閉店のCSV">
         ${exportButton('report','日報CSV',canExportReport)}
+        ${exportButton('xlsx','日報・レジ締めExcel',canExportReport)}
         ${exportButton('register','レジ締めCSV',canExportRegister)}
       </div>
       ${exportButton('print','A4で印刷',canExportReport,'printer')}

@@ -1,0 +1,20 @@
+import {test,expect} from '@playwright/test';
+test('admin approves 30 minutes of actual help, then finalizes frozen payroll on mobile without signing in',async({page,baseURL})=>{
+  await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());
+  await page.setViewportSize({width:390,height:844});await page.goto('/#floor');
+  await page.getByRole('button',{name:'サンプル操作',exact:true}).click();
+  await page.getByRole('button',{name:'ヘルプ接客手当を試す'}).click();
+  await expect(page.getByRole('heading',{name:'ヘルプ接客手当'})).toBeVisible();
+  await expect(page.getByText(/未確認または接客中のヘルプ 1件/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'給与を確定',exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'確認・審査',exact:true}).click();
+  await page.locator('textarea[name=reason]').fill('ヘルプ接客30分を確認');
+  await page.getByRole('button',{name:'審査結果を保存',exact:true}).click();
+  await expect(page.getByText('¥900（承認）',{exact:false})).toBeVisible();
+  await page.getByRole('button',{name:'給与を確定',exact:true}).click();
+  await page.getByRole('button',{name:'確定して明細を保存',exact:true}).click();
+  await expect(page.getByText('確定明細',{exact:true}).first()).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+  await page.reload();await expect(page.getByText('¥900（承認）',{exact:false})).toBeVisible();
+  await expect(page.getByRole('button',{name:'訂正する',exact:true})).toHaveCount(0);
+});

@@ -35,7 +35,7 @@ const auditLabels = {
   saveAutoExtensionSettings: '自動延長設定の変更', setTableAutoExtension: '卓別の自動延長設定', syncAutoExtensions: '自動延長',
   pauseVisitAutoExtension: '来店単位の自動延長停止', resumeVisitAutoExtension: '来店単位の自動延長再開', saveCardFeeSettings: 'カード会計加算設定の変更',
   importLayout: '卓レイアウトの読み込み', saveControls: '運用設定の変更', migrate: '営業データの移行',
-  savePayrollDraft: '給与の下書き保存', finalizePayroll: '給与の確定', savePayrollRate: '時給の変更', savePayrollSettings: '給与設定の変更',
+  savePayrollDraft: '給与の下書き保存', finalizePayroll: '給与の確定', savePayrollRate: '時給の変更', saveHelpRate:'ヘルプ手当の時給版の追加', reviewHelpInterval:'ヘルプ手当の承認・訂正', savePayrollSettings: '給与設定の変更',
   savePayrollTemplate: '給与テンプレートの保存', assignPayrollTemplate: '給与テンプレートの割り当て', removePayrollTemplate: '給与テンプレートの削除',
   savePayrollVariables:'給与の個人別変数の更新',
   saveEmployeeProfile:'従業員台帳の変更', saveAttendanceItems:'勤怠項目の変更', saveManagedAttendance:'勤怠の代理登録・訂正',
@@ -45,7 +45,7 @@ const auditLabels = {
   requestDailyPay: '日払いの申請', reviewDailyPay: '日払いの審査', payDailyPay: '日払いの支給',
   saveTicketNote: '伝票メモの変更', adjustTicketEnd: '終了時刻の調整', adjustTicketGuests: '利用人数の変更',
   extendOverdue:'一括延長', seat:'来店登録', order:'注文登録', move:'卓移動・連結', extend:'延長登録',
-  depart:'退店', serve:'提供済み', kitchenStage:'厨房の提供状況',reviewOperationalAlert:'営業確認候補の確認記録',saveProfitInputs:'月次費用の変更',saveAlertThresholds:'営業確認基準の変更', editTicketLine:'注文訂正', cancelTicketExtension:'延長の取消',
+  depart:'退店', serve:'提供済み', kitchenStage:'厨房の提供状況',reviewOperationalAlert:'営業確認候補の確認記録',saveProfitInputs:'月次費用の変更',saveAlertThresholds:'営業確認基準の変更',saveCustomerRankSettings:'顧客ランク基準の変更',issueCoupon:'クーポン発行',revokeCoupon:'クーポン無効化',applyCoupon:'クーポン適用',removeCoupon:'クーポン解除', editTicketLine:'注文訂正', cancelTicketExtension:'延長の取消',
   issueGuestOrderSession:'QR注文リンク発行',revokeGuestOrderSession:'QR注文リンク無効化',reviewGuestOrderRequest:'QR注文依頼の確認',submitGuestOrder:'ゲスト注文依頼',
   changeCastRotation:'付け回しの変更',
   saveFloorBooking:'予約・待機の保存',markFloorBookingArrival:'予約来店の受付',closeFloorBooking:'予約・待機の終了',
@@ -54,7 +54,7 @@ const auditLabels = {
   castRequestShift:'勤務希望の申請', castRequestDailyPay:'本人の日払い申請',
   saveCalculationSettings:'税とサービス料の計算設定',
   saveShift: 'シフトの登録・更新', removeShift: 'シフトの削除',
-  saveInitialSetSchedule: '時間帯別セットの変更',
+  saveInitialSetSchedule: 'セット料金・フリータイムの変更',
 };
 
 const valueLabels = {

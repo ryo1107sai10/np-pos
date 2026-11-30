@@ -1,5 +1,9 @@
+import { validCouponsSnapshot } from './coupons.mjs';
 import {validBundleSnapshot} from './menu-bundles.mjs';
+import {validSeatPricingLine} from './seat-pricing.mjs';
+import { validCustomerRankSettings } from './customer-rank-settings.mjs';
 import { validAlertThresholds } from './operational-alerts.mjs';
+import { validHelpCompensationSnapshot } from './help-compensation.mjs';
 import { validProfitSnapshot } from './profit-analysis.mjs';
 import {validMenuOptionSnapshot} from './menu-options.mjs';
 import {validMenuSoldOutSnapshot} from './menu-availability.mjs';
@@ -44,16 +48,17 @@ function validateDemoSnapshot(state) {
     if (state.staffLabor !== undefined) normalizeStaffLabor(state.staffLabor);
     validateShiftsSnapshot(state);
     validateProcurementSnapshot(state);
-    if(!validProfitSnapshot(state)||!validAlertThresholds(state.alertThresholds))throw new Error(invalid);
+    if(!validCouponsSnapshot(state)||!validProfitSnapshot(state)||!validAlertThresholds(state.alertThresholds)||!validCustomerRankSettings(state.customerRankSettings))throw new Error(invalid);
     if(!validMenuSoldOutSnapshot(state))throw new Error(invalid);
     validateCastAttendanceSnapshot(state);
     normalizeAttendanceSnapshot(state);
+    if(!validHelpCompensationSnapshot(state))throw new Error(invalid);
     normalizePayrollSnapshot(state);
     const tickets = [...state.tickets,...state.closedDays.flatMap(({ticketSnapshots})=>ticketSnapshots ?? []),
       ...(state.cancelledSettlements ?? []).map(({receipt})=>receipt)];
     if(!validOperationalAlertReviews(state.operationalAlertReviews)||tickets.some(ticket=>(ticket.lines??[]).some(line=>!validKitchenLine(line))))throw new Error(invalid);
     if (!validPartialRefundLedger(state,recalculatedPartialReceipt)||!isValidFloorBookingsSnapshot(state,tickets)||!validCommissionCampaignsSnapshot(state)||!validCampaignLineSources(state,tickets)
-      ||tickets.some(ticket=>(ticket?.lines??[]).some(line=>!validLineCampaignSnapshot(line)||!validMenuOptionSnapshot(line)||!validBundleSnapshot(line)))) throw new Error(invalid);
+      ||tickets.some(ticket=>(ticket?.lines??[]).some(line=>!validLineCampaignSnapshot(line)||!validMenuOptionSnapshot(line)||!validBundleSnapshot(line)||!validSeatPricingLine(line)))) throw new Error(invalid);
     if (tickets.some((ticket)=>(ticket?.lines ?? []).some((line)=>!isValidOrderLineDiscountSnapshot(line)))) {
       throw new Error(invalid);
     }

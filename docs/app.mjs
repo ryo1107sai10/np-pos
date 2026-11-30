@@ -1,3 +1,6 @@
+import { buildCouponCsv,getCoupon } from './coupons.mjs';
+import { renderCoupons,renderCouponNew,renderCouponApply,renderCouponReason,renderCouponHistory,renderCouponTicket } from './coupons-ui.mjs';
+import { renderHelpRateForm,renderHelpReviewForm } from './help-compensation-ui.mjs';
 import {createGuestCredentials,guestStoreKey,guestSessionIsActive,getGuestSession} from './guest-orders.mjs';
 import {renderGuestOrderDialog,pendingGuestRequests} from './guest-order-ui.mjs';
 import {renderBundleOrder} from './menu-bundles-ui.mjs';
@@ -65,8 +68,10 @@ import { findPrintableTicket, getPrintAutoKind, getPrintDocuments, getPrintSetti
 import { printDocumentTitles, renderDailyPayReceipt, renderExtensionQuote, renderPrintOptions, renderPrintPreview, renderPrintSettings, renderPrintTest } from './print-ui.mjs';
 import { eposReceiptDocuments, epsonAssistantLink, makeEposReceipt, readReceiptPrinter, receiptPrinterFromForm,
   renderReceiptPrinterFields, saveReceiptPrinter, sendEposLan } from './receipt-printer.mjs';
-import { createOperationalReviewDemo, createBillingDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createVisitAnalyticsDemo } from './phase-two-demo.mjs';
+import { createHelpCompensationDemo, createCustomerInsightsDemo, createOperationalReviewDemo, createBillingDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createVisitAnalyticsDemo } from './phase-two-demo.mjs';
 import * as customerUI from './customer-ui.mjs';
+import { buildCustomerCohortCsv, customerRankLabels, getCustomerInsights } from './customer-insights.mjs';
+import { renderCustomerInsights, renderCustomerRankSettings, readCustomerRankSettings } from './customer-insights-ui.mjs';
 import { operationReason, renderAuditLog, renderDiscountForm, renderPersonalSalesAdjustment } from './operations-ui.mjs';
 import { getAdjustablePersonalSalesPeople, personalSalesDiscountModes } from './personal-sales.mjs';
 import { getOperationsGuideTopic, getPracticeStatus, renderGuideResults, renderPracticeProgress } from './practice-guide.mjs';
@@ -97,11 +102,12 @@ import { buildLaborCsv, getLaborReport } from './labor-report.mjs';
 import { renderLaborHighlights, renderLaborReport, renderStaffAttendance, renderStaffAttendanceForm,
   renderStaffPersonForm, renderStaffRateForm } from './labor-ui.mjs';
 import { getAvailableInitialSets, initialSetForSeat } from './set-schedule.mjs';
+import { requiredSeatSet, freeTimeCutoff, nextFreeTimeEnd, seatQuote } from './seat-pricing.mjs';
 import { getCastWorkspace, listCastAttendance } from './cast-self.mjs';
 import { readManagedAttendance, renderCastAttendance, renderCastShiftRequest, renderCastWorkspace, renderManagedAttendance, renderManagedBreakRow } from './cast-self-ui.mjs';
 import { canApplyOrderLineDiscount, canExcludeOrderService, canOverrideOrderTax, castAllocationUnits, defaultItemTaxRateBps, getCalculationSettings, serviceRoundingUnits } from './calculation-settings.mjs';
 import { getOrderLineDiscountAmount, getTicketDiscountableSubtotal } from './order-line-discount.mjs';
-import { handleInitialSetScheduleClick, readInitialSetSchedule, renderInitialSetSchedule } from './set-schedule-ui.mjs';
+import { handleInitialSetScheduleClick, readInitialSetSchedule, readSeatPricing, renderInitialSetSchedule } from './set-schedule-ui.mjs';
 
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -123,6 +129,8 @@ const pages = {
   reports: { title: '日報', icon: 'chart', group:'分析・レポート', help: '営業日ごとの売上、入出金、レジ締めを確認できます。' },
   tickets: { title: '伝票履歴', icon: 'ticket', group:'分析・レポート', help: '決済方法や期間で会計済み伝票・取消履歴を確認できます。' },
   analytics: { title: '経営分析', icon: 'trend', group:'分析・レポート', help: '期間ごとの売上、来店、決済、歩合を確認できます。' },
+  coupons:{title:'クーポン管理',icon:'ticket',group:'営業',roles:['admin'],help:'1回限りの割引クーポンを発行し、利用状況と履歴を管理できます。'},
+  'customer-insights':{title:'顧客分析・ランク',icon:'chart',group:'分析・レポート',roles:['admin'],help:'記録上の来店日数・売上で自動ランクを判定し、継続来店や売上寄与を分析します。'},
   profit:{title:'月次損益',icon:'trend',group:'分析・レポート',roles:['admin'],help:'経費・人件費・原価を含む月次損益と損益分岐点を確認できます。'},
   'operational-alerts':{title:'営業確認・異常候補',icon:'alert',group:'分析・レポート',roles:['admin'],help:'会計・値引き・現金差額の確認候補と対応履歴を確認できます。'},
   kitchen:{title:'厨房・提供管理',icon:'box',group:'営業',roles:['admin','manager','staff'],help:'注文の受付・準備・提供状況を管理します。'},
@@ -146,7 +154,7 @@ const orderCategoryNames = () => ['よく使う',...getOrderCategories(state)];
 const dateTime = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const prettyDate = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', month: 'long', day: 'numeric', weekday: 'short' });
 const number = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 6 });
-const ownerActions = new Set(['alert-thresholds','profit-inputs','profit-csv','settlement-facts-export','store-settings', 'stock-settings', 'edit-layout', 'layout-transfer', 'layout-export',
+const ownerActions = new Set(['coupon-new','coupon-apply','coupon-revoke','coupon-remove','coupon-history','coupon-csv','alert-thresholds','profit-inputs','profit-csv','settlement-facts-export','store-settings', 'stock-settings', 'edit-layout', 'layout-transfer', 'layout-export',
   'discount-review', 'discount-reject', 'cancel-settlement', 'partial-refund', 'partial-refund-line', 'reopen-ticket', 'audit-log', 'audit-more', 'ops-settings', 'print-settings', 'billing-settings', 'billing-settings-tab', 'calculation-settings', 'customer-merge', 'customer-link', 'customer-import', 'settled-ticket-customer', 'settled-ticket-payment', 'set-schedule',
   'accounting-settings', 'accounting-add-column', 'accounting-remove-column','correct-register-count','role-policy',
   'cash-accounts','cash-account-add','cash-account-remove-new','settled-ticket-companions','demo-backup','demo-backup-download']);
@@ -178,6 +186,7 @@ let reportInterval = {mode:'day'};
 let cashReportInterval = {mode:'day'};
 let analyticsRange = {};
 let profitMonth = '';
+let couponSearch='',couponFilter='all';
 let payrollMonth = '';
 let payrollCastId = '';
 let staffPayrollMonth = '';
@@ -192,6 +201,7 @@ let commissionCast = '';
 let commissionPeriod = {mode:'day'};
 let customersQuery = '';
 let customerFilters = {};
+let customerInsightView = {rank:'',page:0};
 let mobileDetails = false;
 let workspaceMenuContent = '';
 let modal = null;
@@ -927,9 +937,9 @@ function renderDetail(notices, now) {
     ${!settled && selectedTable && permittedAction('table-auto-extension')
       ? renderTableAutoExtensionControl(selectedTable,autoModel,{escape,icon,tableName}) : ''}
     <div class="detail-aux"><h3>注文明細 <small>${lines.length}</small></h3>${settled ? '' : button('卓移動・連結','move',{glyph:'move',id:ticket.id})}</div>
-    <ul class="ticket-lines">${lines.length ? lines.map((line) => `<li class="ticket-line"><span class="line-desc">${escape(line.name)} <em>×${line.quantity}</em>${line.castIds.length ? `<small>${lineStaffNames(line)}</small>` : ''}${line.autoExtension ? '<small>自動延長</small>' : ''}${orderLineAdjustments(line)}</span><span class="money">${yen(line.total - getOrderLineDiscountAmount(line))}</span>${renderTicketLineControls(ticket,line)}</li>`).join('') : '<li class="lines-empty">注文明細はありません。</li>'}</ul>
+    <ul class="ticket-lines">${lines.length ? lines.map((line) => `<li class="ticket-line"><span class="line-desc">${escape(line.name)} <em>×${line.quantity}</em>${line.castIds.length ? `<small>${lineStaffNames(line)}</small>` : ''}${line.autoExtension ? '<small>自動延長</small>' : ''}${line.seatPricing?.requiredSetId?`<small>来店時エリア料金：${escape(line.seatPricing.areas.join('・'))}</small>`:''}${line.seatPricing?.freeTimeEnd?`<small>フリータイム：${escape(line.seatPricing.freeTimeEnd)}まで</small>`:''}${orderLineAdjustments(line)}</span><span class="money">${yen(line.total - getOrderLineDiscountAmount(line))}</span>${renderTicketLineControls(ticket,line)}</li>`).join('') : '<li class="lines-empty">注文明細はありません。</li>'}</ul>
     ${totalRows(q,{settlement:settled})}${pending}
-    <div class="mini-tools">${!settled ? `${button('前受金','deposit',{glyph:'wallet',tone:'quiet',id:ticket.id})}${button('値引き','discount',{glyph:'minus',tone:'quiet',id:ticket.id})}${button('個人売上を調整','personal-sales-adjustment',{glyph:'users',tone:'quiet',id:ticket.id})}${quickItem ? button(escape(quickItem.name),'order',{glyph:'plus',tone:'quiet',id:ticket.id,data:'data-product="highball"'}) : ''}${button('QR注文'+(pendingGuestRequests(state,ticket.id).length?` (${pendingGuestRequests(state,ticket.id).length}件待ち)`:''),'guest-orders',{glyph:'plus',tone:pendingGuestRequests(state,ticket.id).length?'primary':'quiet',id:ticket.id})}${button('卓履歴','seat-history',{glyph:'history',tone:'quiet',id:ticket.id})}${printButton(ticket,state.day.date,'check','確認伝票を印刷',{tone:'quiet'})}` : ''}${ticketAuditButton(ticket,state.day.date)}</div>
+    <div class="mini-tools">${!settled ? `${button('前受金','deposit',{glyph:'wallet',tone:'quiet',id:ticket.id})}${ticket.coupon?'':button('値引き','discount',{glyph:'minus',tone:'quiet',id:ticket.id})}${renderCouponTicket(state,ticket,{escape,button,yen})}${button('個人売上を調整','personal-sales-adjustment',{glyph:'users',tone:'quiet',id:ticket.id})}${quickItem ? button(escape(quickItem.name),'order',{glyph:'plus',tone:'quiet',id:ticket.id,data:'data-product="highball"'}) : ''}${button('QR注文'+(pendingGuestRequests(state,ticket.id).length?` (${pendingGuestRequests(state,ticket.id).length}件待ち)`:''),'guest-orders',{glyph:'plus',tone:pendingGuestRequests(state,ticket.id).length?'primary':'quiet',id:ticket.id})}${button('卓履歴','seat-history',{glyph:'history',tone:'quiet',id:ticket.id})}${printButton(ticket,state.day.date,'check','確認伝票を印刷',{tone:'quiet'})}` : ''}${ticketAuditButton(ticket,state.day.date)}</div>
     <div class="detail-actions">${!settled ? `${button('注文','order',{glyph:'plus',tone:'secondary',id:ticket.id})}${button('延長','extend',{glyph:'clock',id:ticket.id,disabled:!extensionPlans().length})}${button('会計へ進む','settle',{glyph:'arrow-right',tone:'primary',id:ticket.id,cls:'btn-block',disabled:Boolean(requested)})}` : `${button('会計内訳','receipt',{glyph:'ticket',id:ticket.id,cls:'btn-block'})}${button('退店・卓を解放','depart',{glyph:'checkout',tone:'primary',id:ticket.id,cls:'btn-block'})}`}</div>
     ${!settled && (permittedAction('ticket-split') || permittedAction('ticket-merge')) ? `<div class="ops-actions">${button('伝票分割','ticket-split',{id:ticket.id,tone:'quiet'})}${button('伝票統合','ticket-merge',{id:ticket.id,tone:'quiet'})}</div>` : ''}
     ${!settled && permittedAction('void') ? `<div class="ops-actions">${button('未会計伝票を取消','void',{glyph:'x',tone:'quiet',id:ticket.id})}</div>` : ''}</div></aside>`;
@@ -1012,6 +1022,8 @@ function render({ preserveFocus = false } = {}) {
     }
     else if (page === 'customers') view = customerUI.renderCustomers(customerWorkspaceState(),
       {...customerUIApi(),query:customersQuery,filter:customerFilters});
+    else if(page==='coupons')view=renderCoupons(state,{escape,yen,button,search:couponSearch,filter:couponFilter});
+    else if(page==='customer-insights')view=renderCustomerInsights(state,customerInsightView,{escape,yen,button,role:currentRole()});
     else if(page==='profit')view=renderProfitAnalysis(state,profitMonth||state.day.date.slice(0,7),{escape,yen,button});
     else if(page==='operational-alerts')view=renderOperationalAlerts(state,{escape,button});
     else if (page === 'kitchen') view=renderKitchenBoard(state,{escape,button,canEdit:permittedAction('kitchen-stage'),now});
@@ -1174,6 +1186,7 @@ function cloudUpdated(next) {
     cloudMembers = {members: [], invites: []};
     customersQuery = '';
     customerFilters = {};
+    customerInsightView = {rank:'',page:0};
     if (!canOpenPage(page)) {
       page = defaultPage();
       history.replaceState(null,'',`#${page}`);
@@ -1182,6 +1195,7 @@ function cloudUpdated(next) {
     pendingStorage = false;
     selected = null; mobileDetails = false; area = null; filter = 'all'; reportDate = ''; commissionCast = '';
     reportInterval = {mode:'day'}; cashReportInterval = {mode:'day'}; commissionPeriod = {mode:'day'}; reportExportError = '';
+    couponSearch='';couponFilter='all';
     analyticsRange = {}; payrollMonth = ''; payrollCastId = ''; staffPayrollMonth = ''; staffPayrollPersonKey = '';
     laborRange = {};
     const view = next.store ? {view: 'list', area: null} : loadFloorView();
@@ -1853,8 +1867,8 @@ function currentReportInterval() {
   return {date:reportDate,month,start:`${month}-01`,end:state.day.date,...reportInterval};
 }
 
-function exportReport(kind) {
-  if (page !== 'reports' || !canOpenPage('reports') || !['report','register','daily','tickets','expenses','custom-daily','custom-tickets','print'].includes(kind)) return;
+async function exportReport(kind) {
+  if (page !== 'reports' || !canOpenPage('reports') || !['report','register','xlsx','daily','tickets','expenses','custom-daily','custom-tickets','print'].includes(kind)) return;
   const period = getReportPeriod(state,currentReportInterval());
   if (!period.valid || !period.days.length) return;
   if (kind === 'register' && !period.days.some(({closed}) => closed)) return;
@@ -1867,6 +1881,7 @@ function exportReport(kind) {
   let csv;
   let encoding = 'utf-8';
   try {
+    if(kind==='xlsx'){const storeId=cloudState.store?.id,role=currentRole(),uid=cloudState.user?.uid;const {buildReportWorkbook,workbookMime}=await import('./report-workbook.mjs');const workbook=await buildReportWorkbook(period,storeName);if(isDeviceLocked()||cloudState.store?.id!==storeId||currentRole()!==role||cloudState.user?.uid!==uid||!canOpenPage('reports'))return;downloadFile(`np-pos-daily-report-${suffix}.xlsx`,workbook,workbookMime);toast('Excelを書き出しました。');return;}
     if (kind === 'expenses') {
       const expenses = getFreeeExpenses(period);
       if (expenses.length) openDialog('freee-expenses',{expenses,interval:currentReportInterval(),suffix});
@@ -2053,8 +2068,18 @@ function paintDialog(layoutFileInput) {
     return;
   }
   switch (modal.type) {
+    case 'customer-rank-settings':
+      present('顧客ランクの判定基準',renderCustomerRankSettings(state,{escape}),'保存する');break;
     case 'alert-thresholds':
       present('営業確認の基準設定',renderAlertThresholds(state,{escape}),'保存する');break;
+    case 'coupon-new':
+      present('クーポンを発行',renderCouponNew(state,modal.code,{escape}),'発行する');break;
+    case 'coupon-apply':
+      if(ticket)present('クーポンを適用',renderCouponApply(state,ticket,{escape,yen}),'適用する');break;
+    case 'coupon-revoke':case 'coupon-remove':
+      present(modal.type==='coupon-revoke'?'クーポンを無効化':'クーポンを解除',renderCouponReason(getCoupon(state,modal.couponId),modal.type,{escape,yen}),'確定する');break;
+    case 'coupon-history':
+      present('クーポン利用履歴',renderCouponHistory(getCoupon(state,modal.couponId),{escape,yen}),null);break;
     case 'profit-inputs':
       present('月次費用の設定',renderProfitInputs(state,modal.month,{escape,yen}),'保存する');
       break;
@@ -2397,7 +2422,7 @@ function paintDialog(layoutFileInput) {
       present('営業のお知らせ',renderOperationalNotices(),null,{style:'ops-modal'});
       return;
     case 'set-schedule':
-      present('時間帯別セット',renderInitialSetSchedule(state,{escape,yen}),'時間帯別セットを保存',{style:'ops-modal modal-wide'});
+      present('セット料金・フリータイム',renderInitialSetSchedule(state,{escape,yen}),'セット料金設定を保存',{style:'ops-modal modal-wide'});
       return;
     case 'ops-guide':
       present('操作ガイド',`${label('操作を検索','<input type="search" name="guideSearch" placeholder="例　レシートを印刷したい" autocomplete="off" maxlength="80">')}
@@ -2542,6 +2567,13 @@ function paintDialog(layoutFileInput) {
     case 'shift-remove':
       present('シフトを削除','<p class="form-copy">選択したシフトを予定表から削除します。</p>','削除する',{style:'ops-modal'});
       return;
+    case 'payroll-help-rate':
+      present('ヘルプ手当の時給版を登録',renderHelpRateForm(state,{escape}),'時給版を保存',{style:'ops-modal'});return;
+    case 'payroll-help-review': {
+      const view=renderHelpReviewForm(state,modal.assignmentId,{escape,yen});
+      if(!view){present('ヘルプ接客の確認','<p class="form-copy">終了済みで未確定の接客を選択してください。</p>',null,{style:'ops-modal'});return;}
+      modal.expectedRevision??=view.revision;present('ヘルプ接客の確認・審査',view.body,'審査結果を保存',{style:'ops-modal'});return;
+    }
     case 'payroll-rate':
       present('時給を登録',payrollUI.renderPayrollRate(state,modal.selection,{escape}),'時給を保存',{style:'ops-modal'});
       return;
@@ -2597,7 +2629,7 @@ function paintDialog(layoutFileInput) {
         present('体験クエスト','<p class="form-copy">体験クエストの練習中です。</p>' + button('練習を終了','practice-stop'),null,{style:'ops-modal'});
         return;
       }
-      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}</div>
+      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
         <section aria-labelledby="demo-role-label"><h3 id="demo-role-label">デモの権限</h3><p class="form-copy">現在の権限は${escape(currentRoleLabel())}です。同じデモデータで役割を切り替えて確認できます。</p><div class="ops-actions">${['admin','manager','staff','cast'].map((role) =>
           button(`${cloudLabels[role]}で試す`,'demo-role',{id:role,tone:!currentProfileId()&&role===demoRole?'primary':'secondary'})).join('')}
           ${Object.entries(state.rolePolicy?.custom ?? {}).map(([id,{label}]) => button(`${escape(label)}で試す`,'demo-role',
@@ -2620,7 +2652,10 @@ function paintDialog(layoutFileInput) {
       }
       const first = modal.tableId ? [modal.tableId] : booking?.tableIds.filter(id=>state.tables.some(t=>t.id===id)&&!getTicketForTable(state,id)) ?? [];
       const {id:initialSetId} = initialSetForSeat(state,modal.tableId);
-      const options = getAvailableInitialSets(state).map((item)=>`<option value="${escape(item.id)}" ${item.id===initialSetId ? 'selected' : ''}>${escape(item.name)}${item.name.includes(`${item.duration}分`) ? '' : ` · ${item.duration}分`} · ${yen(item.price)}/人</option>`).join('');
+      const options = getAvailableInitialSets(state).map((item)=>{
+        const cutoff=freeTimeCutoff(state,item.id);
+        return `<option value="${escape(item.id)}" ${item.id===initialSetId?'selected':''}>${escape(item.name)}${cutoff?` · フリータイム ${cutoff}まで`:item.name.includes(`${item.duration}分`)?'':` · ${item.duration}分`} · ${yen(item.price)}/人</option>`;
+      }).join('');
       const customerChoice = currentRoleAllows('customers') ? customerUI.renderSeatCustomer(
         customerWorkspaceState(),customerUIApi(),{query:modal.seatCustomerQuery ?? '',selected:modal.seatGuestIds ?? []})
         + (cloudState.coldOffline ? '<p class="field-help">端末に保存した顧客を表示します。表示名・ふりがなで検索できます。</p>' : '') : '';
@@ -2886,7 +2921,7 @@ function paintDialog(layoutFileInput) {
       present('注文を訂正',`${headline}<p class="form-copy">${escape(line.name)}${(line.stockUses.length || menu?.recipe?.length) && line.providedAt
         ? '。提供済みの在庫は、請求数量を減らしても戻りません。' : ''}</p><div class="form-grid">
         ${label('数量',`<input type="number" name="quantity" min="1" max="100" required inputmode="numeric" value="${line.quantity}">`)}
-        ${label('単価（円）',`<input type="number" name="linePrice" min="0" max="100000000" required inputmode="numeric" value="${line.price}"${line.optionSnapshot||line.bundleSnapshot?' readonly':''}>`)}
+        ${label('単価（円）',`<input type="number" name="linePrice" min="0" max="100000000" required inputmode="numeric" value="${line.price}"${line.optionSnapshot||line.bundleSnapshot||line.seatPricing?' readonly':''}>`)}
         </div>${options}${serviceControl}${priceControls}${serviceControl || priceControls ? '<div id="order-service-preview" role="status"></div>' : ''}
         ${operationReason({title:'注文の訂正理由'})}`,'注文の訂正を保存',{style:'ops-modal'});
       updateOrderServicePreview();
@@ -4099,7 +4134,15 @@ function clickAction(target) {
   }
   if (action.startsWith('practice-')) { updatePractice(action); return; }
   if (action.startsWith('cloud-')) { void cloudAction(action, target); return; }
+  if(action==='customer-rank-settings'){if(currentRole()==='admin')openDialog(action);return;}
+  if(action==='customer-cohort-csv'&&page==='customer-insights'&&canOpenPage(page)){const model=getCustomerInsights(state,{role:currentRole()});if(model)downloadFile('np-pos-customer-cohorts.csv',buildCustomerCohortCsv(model),'text/csv;charset=utf-8');return;}
+  if(['customer-insights-prev','customer-insights-next'].includes(action)&&page==='customer-insights'&&canOpenPage(page)){customerInsightView.page=Math.max(0,customerInsightView.page+(action==='customer-insights-next'?1:-1));render();return;}
   if(action==='alert-thresholds'){openDialog(action);return;}
+  if(action==='coupon-new'){openDialog(action,{code:'C-'+crypto.randomUUID().slice(0,8).toUpperCase()});return;}
+  if(action==='coupon-apply'){openDialog(action,{ticketId:id});return;}
+  if(action==='coupon-remove'){const ticket=state.tickets.find(row=>row.id===id);if(ticket?.coupon)openDialog(action,{ticketId:id,couponId:ticket.coupon.couponId});return;}
+  if(action==='coupon-revoke'||action==='coupon-history'){openDialog(action,{couponId:id});return;}
+  if(action==='coupon-csv'){downloadFile(`np-pos-coupons-${state.day.date}.csv`,buildCouponCsv(state),'text/csv;charset=utf-8');return;}
   if(action==='profit-inputs'){openDialog(action,{month:profitMonth||state.day.date.slice(0,7)});return;}
   if(action==='profit-csv'){const month=profitMonth||state.day.date.slice(0,7);downloadFile(`np-pos-profit-${month}.csv`,buildProfitCsv(getProfitAnalysis(state,month)),'text/csv;charset=utf-8');return;}
   if (action === 'security-audit' || action === 'security-audit-group') {
@@ -4633,6 +4676,8 @@ function clickAction(target) {
       if (paid) printDailyPayReceipt(state,paid);
     } else if (action === 'payroll-print' && record?.status === 'final') {
       printWorkspace(payrollUI.renderPayrollPrint(record,{escape,yen,storeName:cloudState.store?.name ?? '銀座店'}));
+    } else if(action==='payroll-help-rate'||action==='payroll-help-review'){
+      openDialog(action,{selection,assignmentId:id});
     } else if (action === 'payroll-range') {
       openDialog(action,{range:payrollUI.payrollRangeDefaults(month)});
     } else if (['payroll-settings','payroll-templates','payroll-attendance-items','payroll-variables','payroll-batch'].includes(action)
@@ -4775,20 +4820,22 @@ function clickAction(target) {
     return;
   }
   if (['demo','open','seat','close','record-cash'].includes(action)) {openDialog(action); return;}
-  if (['demo-start','demo-live','demo-cash','demo-reports','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-labor','demo-cast-duty','demo-customer-notices'].includes(action)) {
+  if (['demo-start','demo-live','demo-cash','demo-reports','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-labor','demo-cast-duty','demo-customer-notices','demo-customer-insights'].includes(action)) {
     const fromOpening = action === 'demo-start';
     const cashSample = action === 'demo-cash';
     const reportSample = action === 'demo-reports';
     const analyticsSample = action === 'demo-analytics';
     const alertSample=action==='demo-alerts';
     const billingSample = action === 'demo-billing';
+    const helpSample = action === 'demo-help-pay';
     const payrollSample = action === 'demo-payroll';
     const laborSample = action === 'demo-labor';
     const dutySample = action === 'demo-cast-duty';
     const customerNoticeSample = action === 'demo-customer-notices';
-    let sample = alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample ? createPeriodReportDemo()
+    const customerInsightsSample = action === 'demo-customer-insights';
+    let sample = customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample ? createPeriodReportDemo()
       : cashSample ? createCashDemo() : createPhaseTwoDemo(fromOpening ? 'closed' : 'live');
-    if (alertSample || cashSample || reportSample || analyticsSample || billingSample || payrollSample || laborSample || dutySample || customerNoticeSample) demoRole = 'admin';
+    if (helpSample || alertSample || cashSample || reportSample || analyticsSample || billingSample || payrollSample || laborSample || dutySample || customerNoticeSample || customerInsightsSample) demoRole = 'admin';
     if (fromOpening) {
       sample.tables = structuredClone(state.tables);
       sample.layoutAreas = getLayoutAreas(state);
@@ -4799,17 +4846,20 @@ function clickAction(target) {
       if (state.tableAutoExtension) sample.tableAutoExtension = structuredClone(state.tableAutoExtension);
       if (state.cardFeeSettings) sample.cardFeeSettings = structuredClone(state.cardFeeSettings);
       if (state.initialSetSchedule) sample.initialSetSchedule = structuredClone(state.initialSetSchedule);
+      delete sample.seatPricing;
       if (state.calculationSettings) sample.calculationSettings = structuredClone(state.calculationSettings);
+      if (state.customerRankSettings) sample.customerRankSettings=structuredClone(state.customerRankSettings);
       const retainedStock = new Set(state.stock.map(({ id }) => id));
       sample.stock = sample.stock.filter(({ id }) => retainedStock.has(id));
       sample = apply(sample, { type: 'saveStoreSettings', settings: getStoreSettings(state) });
+      if(state.seatPricing)sample.seatPricing=structuredClone(state.seatPricing);
     }
     saveState(sample);
     announcedAutoExtensions.clear();
     announcedVisitEnds.clear();
-    selected = fromOpening || cashSample || reportSample || analyticsSample ? null : 'a1';
+    selected = fromOpening || cashSample || reportSample || analyticsSample || customerInsightsSample ? null : 'a1';
     area=null; filter='all'; showHiddenStock=false; mobileDetails=false;
-    reportDate = ''; cashReportInterval = {mode:'day'}; commissionCast = ''; commissionPeriod = {mode:'day'}; customersQuery = ''; customerFilters = {};
+    reportDate = ''; cashReportInterval = {mode:'day'}; commissionCast = ''; commissionPeriod = {mode:'day'}; customersQuery = ''; customerFilters = {}; customerInsightView = {rank:'',page:0};
     analyticsRange = analyticsSample ? {start:getReportDates(sample)[0],end:sample.day.date} : {};
     payrollMonth = ''; payrollCastId = ''; staffPayrollMonth = ''; staffPayrollPersonKey = '';
     teamRange = {}; teamRole = 'all'; shiftDate = ''; shiftMode = 'week';
@@ -4817,11 +4867,11 @@ function clickAction(target) {
     reportInterval = reportSample ? {mode:'range',start:getReportDates(sample)[0],end:sample.day.date} : {mode:'day'};
     reportExportError = '';
     if (!fromOpening) setFloorView('list',getLayoutAreas(state)[0]);
-    go(alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? 'labor' : payrollSample ? 'payroll' : reportSample ? 'reports' : cashSample ? 'cash' : 'floor');
+    go(customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? 'labor' : helpSample || payrollSample ? 'payroll' : reportSample ? 'reports' : cashSample ? 'cash' : 'floor');
     if (fromOpening) openDialog('open');
     else {
       dialog.close();
-      toast(alertSample?'営業確認のサンプルを読み込みました。':analyticsSample ? '滞在・指名分析のサンプルを読み込みました。' : customerNoticeSample ? '顧客のお知らせのサンプルを読み込みました。' : laborSample ? '役職別の勤怠と人件費のサンプルを読み込みました。' : dutySample ? 'A-01の注文では、勤務中の美月を担当に選べます。' : payrollSample ? '給与と日払いのサンプルを読み込みました。' : billingSample ? 'A-01は約30秒後に自動延長。A-02の自動延長はオフです。'
+      toast(customerInsightsSample?'顧客分析・ランクのサンプルを読み込みました。':helpSample?'ヘルプ接客30分の承認待ちサンプルを読み込みました。':alertSample?'営業確認のサンプルを読み込みました。':analyticsSample ? '滞在・指名分析のサンプルを読み込みました。' : customerNoticeSample ? '顧客のお知らせのサンプルを読み込みました。' : laborSample ? '役職別の勤怠と人件費のサンプルを読み込みました。' : dutySample ? 'A-01の注文では、勤務中の美月を担当に選べます。' : payrollSample ? '給与と日払いのサンプルを読み込みました。' : billingSample ? 'A-01は約30秒後に自動延長。A-02の自動延長はオフです。'
         : reportSample ? '期間集計のサンプルを読み込みました。'
         : cashSample ? '入出金と日報のサンプルを読み込みました。' : '営業中のサンプルを読み込みました。');
     }
@@ -4997,8 +5047,16 @@ function submitDialog(form) {
     case 'commission-campaign-cancel':
       if(permittedAction(modal.type))void commitCommissionCampaign({type:'cancelCommissionCampaign',ruleId:modal.ruleId,reason:value('campaignReason')},'期間別歩合を取り消しました。');
       break;
+    case 'customer-rank-settings':
+      if(permittedAction(modal.type))void commit(readCustomerRankSettings(data),'顧客ランク基準を保存しました。');break;
     case 'alert-thresholds':
       if(permittedAction(modal.type))void commit(readAlertThresholds(data),'営業確認基準を保存しました。');break;
+    case 'coupon-new':
+      if(permittedAction(modal.type))void commit({type:'issueCoupon',code:String(value('couponCode')),label:String(value('couponLabel')),amount:numeric('couponAmount'),validFrom:String(value('couponFrom')),validThrough:String(value('couponThrough')),reason:String(value('reason'))},'クーポンを発行しました。');break;
+    case 'coupon-apply':
+      if(permittedAction(modal.type))void commit({type:'applyCoupon',ticketId:id,code:String(value('couponCode')),reason:String(value('reason'))},'クーポンを適用しました。');break;
+    case 'coupon-revoke':case 'coupon-remove':
+      if(permittedAction(modal.type))void commit({type:modal.type==='coupon-revoke'?'revokeCoupon':'removeCoupon',couponId:modal.couponId,...(id&&{ticketId:id}),reason:String(value('reason'))},modal.type==='coupon-revoke'?'クーポンを無効化しました。':'クーポンを解除しました。');break;
     case 'profit-inputs':
       if(permittedAction(modal.type))void commit(readProfitInputs(modal.month,data),'月次費用を保存しました。');
       break;
@@ -5138,7 +5196,7 @@ function submitDialog(form) {
       commit({type:'saveAttendanceItems',items:payrollUI.readAttendanceItems(data)},'勤怠項目を保存しました。');
       break;
     case 'set-schedule':
-      commit({type:'saveInitialSetSchedule',rules:readInitialSetSchedule(data)},'時間帯別セットを保存しました。');
+      commit({type:'saveInitialSetSchedule',rules:readInitialSetSchedule(data),seatPricing:readSeatPricing(data)},'セット料金設定を保存しました。');
       break;
     case 'shift-editor': {
       const fields = readShiftForm(data);
@@ -5192,6 +5250,10 @@ function submitDialog(form) {
     case 'payroll-template-remove':
       commit({type:'removePayrollTemplate',templateId:modal.templateId},'給与の計算テンプレートを削除しました。');
       break;
+    case 'payroll-help-rate':
+      commit({type:'saveHelpRate',effectiveDate:value('helpRateDate'),hourlyRate:numeric('helpHourlyRate'),reason:value('reason')},'ヘルプ時給の版を登録しました。');break;
+    case 'payroll-help-review':
+      commit({type:'reviewHelpInterval',assignmentId:modal.assignmentId,expectedRevision:modal.expectedRevision,decision:value('helpDecision'),rateId:value('helpDecision')==='approve'?value('helpRateId'):null,reason:value('reason')},'ヘルプ手当の審査を保存しました。');break;
     case 'payroll-rate':
       commit({type:'savePayrollRate',castId:modal.selection.castId,effectiveDate:value('payrollRateDate'),hourlyRate:numeric('payrollHourlyRate')},'時給を保存しました。');
       break;
@@ -5332,7 +5394,7 @@ function submitDialog(form) {
       const arrangedTime = value('arrivedAt');
       const arrivedAt = arrangedTime ? parseTokyoDateTime(arrangedTime) : undefined;
       if (arrangedTime && !Number.isFinite(arrivedAt)) throw new Error('日本時間の来店日時を確認してください。');
-      commit({type:'seat',tableIds,guests,customerId,setId:value('setId'),...(modal.floorBookingId&&{floorBookingId:modal.floorBookingId}),
+      commit({type:'seat',tableIds,guests,customerId,setId:value('setId'),expectedSeatPricing:modal.expectedSeatPricing,...(modal.floorBookingId&&{floorBookingId:modal.floorBookingId}),
         ...(companionCustomerIds.length && {companionCustomerIds}),...(arrangedTime && {arrivedAt})},
         '来店を登録しました。',()=>{revealTable(tableIds[0]); area=null;filter='all';mobileDetails=true;});
       break;
@@ -5678,7 +5740,9 @@ app.addEventListener('change',(event)=> {
     app.querySelector(`[name=${name}]`)?.focus({preventScroll:true});
     return;
   }
+  if(page==='coupons'&&event.target.matches('[data-coupon-search],[data-coupon-filter]')){if(event.target.matches('[data-coupon-search]'))couponSearch=event.target.value;else couponFilter=event.target.value;render();return;}
   if(page==='profit'&&event.target.matches('[data-profit-month]')){if(isProfitMonth(event.target.value))profitMonth=event.target.value;render();return;}
+  if(page==='customer-insights'&&event.target.matches('[data-customer-insight-rank]')){const rank=event.target.value;customerInsightView={rank:Object.hasOwn(customerRankLabels,rank)?rank:'',page:0};render();app.querySelector('[data-customer-insight-rank]')?.focus({preventScroll:true});return;}
   const customerFilter = event.target.dataset.customerFilter;
   if (page === 'customers' && customerFilter) {
     customerFilters[customerFilter] = event.target.value;
@@ -5765,7 +5829,7 @@ dialog.addEventListener('change', (event) => {
     modal.manualSeatSet = value;
     refreshSeatSet();
   }
-  if (modal?.type === 'seat' && name === 'arrivedAt') refreshSeatSet();
+  if (modal?.type === 'seat' && ['arrivedAt','tableIds'].includes(name)) refreshSeatSet();
   if (modal?.type === 'seat' && name === 'seatGuestChoice' && currentRoleAllows('customers')) {
     const previous = modal.seatGuestIds ?? [];
     if (!checked) modal.seatGuestIds = previous.filter((id) => id !== value);
@@ -5959,19 +6023,37 @@ function renderSeatCustomerSelection() {
 
 function refreshSeatSet() {
   if (modal?.type !== 'seat') return;
-  const arrivedAt = dialog.querySelector('[name=arrivedAt]').value;
-  const at = arrivedAt ? parseTokyoDateTime(arrivedAt) : Date.now();
-  const select = dialog.querySelector('[name=setId]');
-  const hint = dialog.querySelector('#seat-set-hint');
-  if (modal.manualSeatSet) {
-    select.value = modal.manualSeatSet;
-    hint.textContent = '手動で選択したセットを使います。';
-    return;
+  const arrivedAt=dialog.querySelector('[name=arrivedAt]').value;
+  const at=arrivedAt?parseTokyoDateTime(arrivedAt):Date.now();
+  const select=dialog.querySelector('[name=setId]');
+  const hint=dialog.querySelector('#seat-set-hint');
+  const tableIds=[...dialog.querySelectorAll('[name=tableIds]:checked')].map(row=>row.value);
+  let required;
+  select.setCustomValidity('');
+  delete modal.expectedSeatPricing;
+  for(const option of select.options)option.disabled=false;
+  try{required=requiredSeatSet(state,tableIds);}
+  catch(error){select.setCustomValidity(error.message);hint.textContent=error.message;return;}
+  if(required){
+    select.value=required;
+    for(const option of select.options)option.disabled=option.value!==required;
+    hint.textContent='このエリアの専用料金が適用されます。';
+    if(select.value!==required){select.setCustomValidity('このエリアの専用セットを設定し直してください。');return;}
+  }else if(modal.manualSeatSet&&[...select.options].some(option=>option.value===modal.manualSeatSet)){
+    select.value=modal.manualSeatSet;
+    hint.textContent='手動で選択したセットを使います。';
+  }else if(Number.isFinite(at)){
+    const recommendation=initialSetForSeat(state,modal.tableId??tableIds[0],at);
+    if(recommendation.id)select.value=recommendation.id;
+    hint.textContent=recommendation.suggested?(arrivedAt?'指定した来店時刻に合うセットです。':'現在の時間帯に合うセットです。'):'';
   }
-  if (!Number.isFinite(at)) return;
-  const recommendation = initialSetForSeat(state,modal.tableId,at);
-  if (recommendation.id) select.value = recommendation.id;
-  hint.textContent = recommendation.suggested ? (arrivedAt ? '指定した来店時刻に合うセットです。' : '現在の時間帯に合うセットです。') : '';
+  const chosen=getAvailableInitialSets(state).find(row=>row.id===select.value);
+  if(chosen&&Number.isFinite(at))modal.expectedSeatPricing=seatQuote(state,tableIds,chosen,at);
+  const cutoff=freeTimeCutoff(state,select.value);
+  if(cutoff&&Number.isFinite(at)){
+    const end=new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(nextFreeTimeEnd(at,cutoff));
+    hint.textContent=(hint.textContent+' フリータイム終了：'+end+'（日本時間）').trim();
+  }
 }
 
 function updateSeatCustomerSearch(event) {

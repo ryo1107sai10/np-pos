@@ -1,3 +1,4 @@
+import {requiredSeatSet} from './seat-pricing.mjs';
 const clockTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const setIdPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 const minutesPerDay = 24 * 60;
@@ -67,6 +68,8 @@ export function suggestInitialSet(state, at = Date.now()) {
 }
 
 export function initialSetForSeat(state, tableId, at) {
+  const required=tableId&&requiredSeatSet(state,[tableId]);
+  if(required)return {id:required,suggested:false,required:true};
   const suggestion = suggestInitialSet(state,at);
   if (suggestion) return {id:suggestion.id, suggested:true};
   const available = getAvailableInitialSets(state);

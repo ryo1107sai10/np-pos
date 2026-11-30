@@ -253,7 +253,7 @@ export function getStaffPayrollDelegation(state,role,profileId) {
     .map(({month,castId,finalizedAt,snapshot}) => {
       const {castName,work,minutes,hourlyPay,commission,commissionDetails,points,pointPay,allowances,deductions,allowanceTotal,deductionTotal,advance,net} = snapshot;
       return {month,castId,finalizedAt,snapshot:visibleStatement({castName,work,minutes,hourlyPay,commission,pointPay,
-        commissionDetails,points,allowances,deductions,allowanceTotal,deductionTotal,advance,net},canReadRates)};
+        commissionDetails,points,allowances,deductions,allowanceTotal,deductionTotal,advance,net,...(snapshot.helpPay!==undefined&&{helpPay:snapshot.helpPay})},canReadRates)};
     }) : [];
   return {people:people.map(({id,name,role,profileId,enabled}) => ({id,name,role,profileId,enabled})),
     cast:cast.map(({id,name}) => ({id,name})),records,castRecords,

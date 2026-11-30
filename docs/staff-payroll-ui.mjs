@@ -14,7 +14,7 @@ export function staffPayrollPrintRecord(record) {
 
 function payResult(pay,api) {
   const {escape,yen} = api;
-  const lines = [['実働時間',hours(pay.minutes)],['時給分',yen(pay.hourlyPay)],['手当',yen(pay.allowanceTotal)],['控除',yen(pay.deductionTotal)]];
+  const lines = [['実働時間',hours(pay.minutes)],['時給分',yen(pay.hourlyPay)],...(pay.helpPay!==undefined?[['ヘルプ手当',yen(pay.helpPay)],['その他の手当',yen(pay.allowanceTotal-pay.helpPay)]]:[['手当',yen(pay.allowanceTotal)]]),['控除',yen(pay.deductionTotal)]];
   if (pay.commission) lines.push(['確定歩合',yen(pay.commission)]);
   if (pay.pointPay) lines.push(['ポイント換金',yen(pay.pointPay)]);
   if (pay.advance) lines.push(['日払い',yen(pay.advance)]);

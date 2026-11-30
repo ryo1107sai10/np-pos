@@ -13,7 +13,7 @@ const columns = [
   ...methods.map(([method,label]) => `${label}返金${method === 'cash' ? '（出金に含む）' : ''}`),
 ];
 
-export function buildDailyReportCsv(period, storeName) {
+export function dailyReportRows(period, storeName) {
   const rows = period.days.map(({date,current,closed,state}) => [
     date, storeName, closed ? '締め済み' : state.day.status === 'open' ? '営業中' : '開店前',
     current.sales, current.tickets, current.guests, current.guests ? Math.round(current.sales / current.guests) : '',
@@ -26,8 +26,10 @@ export function buildDailyReportCsv(period, storeName) {
     current.dailyPayTotals?.cash ?? 0, current.dailyPayTotals?.bank ?? 0, current.dailyPayTotals?.vault ?? 0,
     ...methods.map(([method]) => current.refunds?.[method] ?? 0),
   ]);
-  return encodeCsv([columns, ...rows]);
+  return [columns, ...rows];
 }
+
+export function buildDailyReportCsv(period, storeName) { return encodeCsv(dailyReportRows(period,storeName)); }
 
 const registerColumns = ['営業日','店舗名','開店日時（日本時間）','閉店日時（日本時間）','釣銭準備金',
   'レジ理論残高','レジ実残高','差額','差額理由','金種の記録',...cashDenominations.map((value) => `${value}円の枚数`)];
@@ -38,12 +40,14 @@ function registerTimestamp(timestamp) {
   return Number.isFinite(timestamp) && Number.isFinite(new Date(timestamp).getTime()) ? registerTime.format(timestamp) : '';
 }
 
-export function buildRegisterCloseCsv(period, storeName) {
+export function registerCloseRows(period, storeName) {
   const entries = period.days.flatMap(({closed}) => closed ? [closed] : []);
-  return encodeCsv([registerColumns, ...entries.map((entry) => {
+  return [registerColumns, ...entries.map((entry) => {
     const counts = entry.cashDenominations;
     return [entry.date,storeName,registerTimestamp(entry.openedAt),registerTimestamp(entry.closedAt),entry.openingCash,
       entry.expectedCash,entry.actualCash,entry.discrepancy,entry.reason,counts ? '記録あり' : '未記録',
       ...cashDenominations.map((value) => counts ? counts[value] ?? 0 : undefined)];
-  })]);
+  })];
 }
+
+export function buildRegisterCloseCsv(period, storeName) { return encodeCsv(registerCloseRows(period,storeName)); }

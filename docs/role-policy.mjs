@@ -176,6 +176,9 @@ function roleAllows(state, role, kind, value, profileId) {
 }
 
 export function roleAllowsCommand(state, role, command, profileId) {
+  if(command.type==='saveCustomerRankSettings')return role==='admin';
+  if(['issueCoupon','revokeCoupon','applyCoupon','removeCoupon'].includes(command.type))return role==='admin';
+  if(['saveHelpRate','reviewHelpInterval'].includes(command.type))return role==='admin';
   if(['saveProfitInputs','saveAlertThresholds'].includes(command.type))return role==='admin';
   if (command.type === 'saveStaffRate' || command.type === 'savePayrollRate') {
     return canDelegatePayroll(state,role,profileId,'editHourlyRates');
@@ -197,11 +200,13 @@ export function roleAllowsCommand(state, role, command, profileId) {
 }
 
 export function roleAllowsAction(state, role, action, profileId) {
+  if(['customer-rank-settings','customer-cohort-csv','customer-insights-prev','customer-insights-next'].includes(action))return role==='admin';
   return roleAllows(state,role,'actions',action,profileId)
     && (!action.startsWith('attendance-') && !action.startsWith('shift-') || roleGroupAllowed(state,role,'staffing',profileId));
 }
 
 export function roleAllowsPage(state, role, page, profileId) {
+  if(page==='customer-insights')return role==='admin';
   return roleAllows(state,role,'pages',page,profileId);
 }
 

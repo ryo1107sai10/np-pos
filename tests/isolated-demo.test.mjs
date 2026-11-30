@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import vm from 'node:vm';
+import {buildIsolatedDemo} from '../scripts/build-isolated-demo.mjs';
+test('public demo build disconnects cloud, isolates browser storage and preserves transfer formats',async(t)=>{
+  const folder=await mkdtemp(join(tmpdir(),'np-pos-isolated-demo-'));t.after(()=>rm(folder,{recursive:true,force:true}));
+  const result=await buildIsolatedDemo(folder);assert.ok(result.assets>100);
+  const read=name=>readFile(join(folder,name),'utf8');
+  const config=await read('cloud-config.mjs');assert.match(config,/firebase:null,apiBase:""/);assert.equal(config.includes('workers.dev'),false);
+  const app=await read('app.mjs'),guest=await read('guest-order-page.mjs');
+  for(const key of ['np-pos.demo.v1','lumi-pos.demo.v1','np-pos.cloud-workspace.v1','np-pos.floor-view.v1','np-pos.payroll-notice.v1:'])assert.equal(app.includes(key),false);
+  assert.match(app,/np-pos-preview\.demo\.v1/);assert.match(guest,/np-pos-preview\.demo\.v1/);
+  assert.match(await read('offline-operations.mjs'),/np-pos-preview\.pending-operations\.v1/);
+  assert.match(await read('offline-snapshot.mjs'),/np-pos-preview\.offline-workspace\.v1/);
+  assert.match(await read('guest-orders.mjs'),/np-pos-preview\.guest-demo\.v1/);
+  assert.match(await read('engine.mjs'),/np-pos\.settings/);
+  const context={self:{}};vm.runInNewContext(await read('offline-assets.js'),context);
+  assert.equal(context.self.npPosStatic.revision,result.revision);
+  for(const [name,hash] of context.self.npPosStatic.assets)assert.equal(hash,'sha256-'+createHash('sha256').update(await readFile(join(folder,name))).digest('base64'));
+});

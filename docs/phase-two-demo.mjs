@@ -15,7 +15,10 @@ export function createPhaseTwoDemo(mode = 'live', now = Date.now()) {
     optionGroups:[{id:'size',name:'サイズ',required:true,choices:[{id:'regular',name:'通常',priceDelta:0,recipeDelta:[]},{id:'large',name:'大',priceDelta:200,recipeDelta:[{stockId:'whisky',quantity:0.02}]}]},
       {id:'mixer',name:'割材',required:false,choices:[{id:'tea',name:'烏龍茶割り',priceDelta:0,recipeDelta:[{stockId:'soda',quantity:-0.25},{stockId:'tea',quantity:0.25}]}]}]});
   settings.menu.push({id:'menu-21a9261d-20d5-42f0-94ff-9a9bc834c499',name:'瓶ビールとナッツセット（お試し）',category:'フード',price:1600,bundleComponents:[{menuId:'beer',quantity:1},{menuId:'nuts',quantity:1}]});
+  settings.menu.push({id:'menu-f2de8810-66d0-4fed-9afd-f01246750999',name:'フリータイム（お試し）',category:'セット',price:12000,duration:60});
   step({type:'saveStoreSettings',settings},now-181*60_000);
+  step({type:'saveInitialSetSchedule',rules:[],seatPricing:{areaRules:[{area:'VIP',setId:'vip60'}],
+    freeTimeRules:[{setId:'menu-f2de8810-66d0-4fed-9afd-f01246750999',end:'02:00'}]}},now-181*60_000);
   step({ type:'saveCustomer', customer:demoCustomer }, now - 180 * 60_000);
   if (mode === 'closed') return state;
 
@@ -243,5 +246,56 @@ export function createOperationalReviewDemo(now=Date.now()) {
   run({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]},3);
   run({type:'depart',ticketId},4);
   run({type:'close',actualCash:summary(state).expectedCash-2000,reason:'デモの差額確認'},5);
+  return state;
+}
+
+export function createHelpCompensationDemo(now=Date.now()){
+  const start=now-55*60_000;let state=createDemo('closed',now);
+  const step=(action,offset)=>{state=apply(state,action,start+offset*60_000,demoAdmin);};
+  step({type:'open',date:state.day.date,openingCash:20000},0);
+  step({type:'saveHelpRate',effectiveDate:state.day.date,hourlyRate:1800,reason:'デモ ヘルプ追加時給'},1);
+  step({type:'seat',tableIds:['a1'],guests:2,setId:'set60'},2);
+  const ticketId=state.tickets.at(-1).id,castId=state.cast[0].id;
+  step({type:'changeCastRotation',ticketId,mode:'enqueue',castId,assignmentKind:'help'},3);
+  const assignmentId=state.tickets.at(-1).castRotation.at(-1).id;
+  step({type:'changeCastRotation',ticketId,mode:'start',assignmentId},4);
+  step({type:'changeCastRotation',ticketId,mode:'finish',assignmentId},34);
+  step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]},40);
+  step({type:'depart',ticketId},41);
+  step({type:'savePayrollDraft',castId,month:state.day.date.slice(0,7),work:[],allowances:[],deductions:[],manualAdvance:0},42);
+  return state;
+}
+
+// Synthetic historical settlements only. These examples never connect to a real customer list.
+export function createCustomerInsightsDemo(now=Date.now()) {
+  const minute=60_000,dayMs=86_400_000;
+  let state=createDemo('closed',now);
+  const latest=state.day.date;
+  const step=(command,at)=>{state=apply(state,command,at,demoAdmin);};
+  const dateAgo=offset=>new Date(Date.parse(latest)-offset*dayMs).toISOString().slice(0,10);
+  const signup=Date.parse(`${dateAgo(75)}T18:00:00+09:00`);
+  const ids=[];
+  for(const name of ['サンプル 花子','サンプル 太郎','サンプル 葵','サンプル 同席者','サンプル 未来店']){
+    step({type:'saveCustomer',customer:{name}},signup);ids.push(state.customers.at(-1).id);
+  }
+  const [vip,regular,standard,companion]=ids;
+  for(const offset of [75,45,14,0]){
+    const date=dateAgo(offset);
+    let at=offset===0?Math.max(Date.parse(`${latest}T06:00:00+09:00`),now-4*60*minute):Date.parse(`${date}T19:00:00+09:00`);
+    step({type:'open',date,openingCash:20_000},at);
+    const visit=(customerId,guests,companionIds=[])=>{
+      at+=5*minute;
+      step({type:'seat',tableIds:['a1'],guests,setId:'set60',...(customerId&&{customerId}),...(companionIds.length&&{companionCustomerIds:companionIds})},at);
+      const ticketId=state.tickets.at(-1).id;
+      step({type:'order',ticketId,items:[{menuId:'beer',quantity:1,castIds:[]}]},at+minute);
+      step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]},at+20*minute);
+      step({type:'depart',ticketId},at+21*minute);
+      at+=22*minute;
+    };
+    visit(vip,3,offset===0?[companion]:[]);
+    if(offset===45||offset===0)visit(regular,2);
+    if(offset===0){visit(standard,1);visit(null,1);}
+    if(offset!==0)step({type:'close',actualCash:summary(state).expectedCash},at+minute);
+  }
   return state;
 }

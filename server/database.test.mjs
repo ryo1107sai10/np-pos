@@ -2361,3 +2361,30 @@ test('cloud partial refund records one immutable dated withdrawal, preserves per
   const events=(await listAudit(db,owner,tenant)).events.filter(row=>row.action==='refundSettledLine');
   assert.equal(events.length,1);assert.equal(events[0].actor.id,owner.uid);assert.equal(events[0].after.refund.payments.cash,amount);
 });
+
+test('coupon cloud reservation is atomic, scope restricted and idempotent across concurrent terminals',async(t)=>{
+  const db=database(),now=Date.parse('2026-11-30T20:00:00+09:00'),date='2026-11-30';t.mock.method(Date,'now',()=>now);
+  const tenant=await store(db,owner);
+  let fixture=apply(createDemo('closed',now),{type:'open',date,openingCash:30000},now);
+  fixture=apply(fixture,{type:'seat',tableIds:['a1'],guests:1,setId:'set60'},now);
+  fixture=apply(fixture,{type:'seat',tableIds:['a2'],guests:1,setId:'set60'},now);
+  const ids=fixture.tickets.map(row=>row.id);
+  await migrateState(db,owner,tenant,{operationId:'coupon-migrate-local',snapshot:fixture});
+  await inviteMember(db,owner,tenant,helper.email,'manager');await listStores(db,helper);
+  const issue={type:'issueCoupon',code:'DEMO-1',label:'割引',amount:1000,validFrom:date,validThrough:'2026-12-31',reason:'発行'};
+  await assert.rejects(command(db,helper,tenant,1,'coupon-denied-issue',issue),{code:'forbidden'});
+  const issued=await command(db,owner,tenant,1,'coupon-issue-local',issue),revision=issued.revision;
+  const applyA={type:'applyCoupon',ticketId:ids[0],code:'DEMO-1',reason:'提示'},applyB={...applyA,ticketId:ids[1]};
+  const competing=await Promise.allSettled([command(db,owner,tenant,revision,'coupon-terminal-1',applyA),command(db,owner,tenant,revision,'coupon-terminal-2',applyB)]);
+  assert.equal(competing.filter(row=>row.status==='fulfilled').length,1);
+  const winner=competing[0].status==='fulfilled'?0:1,success=competing[winner].value,chosen=winner===0?applyA:applyB;
+  const replay=await command(db,owner,tenant,revision,`coupon-terminal-${winner+1}`,chosen);assert.deepEqual(replay,success);
+  const reserved=(await readState(db,owner,tenant));assert.equal(reserved.state.tickets.filter(row=>row.coupon).length,1);
+  assert.equal(reserved.state.coupons[0].history.length,2);
+  assert.equal((await readState(db,helper,tenant)).state.coupons,undefined);
+  const settled=await command(db,owner,tenant,reserved.revision,'coupon-settle-local-id',{type:'settle',ticketId:chosen.ticketId,payments:[{method:'cash',amount:quote(reserved.state,chosen.ticketId).remaining}]});
+  assert.equal(settled.state.coupons[0].history.filter(row=>row.type==='redeemed').length,1);
+  const other=ids.find(id=>id!==chosen.ticketId);
+  await assert.rejects(command(db,owner,tenant,settled.revision,'coupon-repeat-use',{...applyA,ticketId:other}),/利用可能/);
+  assert.ok((await listAudit(db,owner,tenant)).events.some(row=>row.action==='applyCoupon'));
+});

@@ -22,7 +22,7 @@ export function normalizePayrollStatementLayout(value) {
 
 export function payrollSummaryAmounts(pay) {
   return [['時給分',pay.hourlyPay],['確定歩合',pay.commission],['ポイント換金',pay.pointPay],
-    ['手当合計',pay.allowanceTotal],['控除合計',-pay.deductionTotal],['日払い済み',-pay.advance]];
+    ...(pay.helpPay!==undefined?[['ヘルプ手当',pay.helpPay],['その他の手当',pay.allowanceTotal-pay.helpPay]]:[['手当合計',pay.allowanceTotal]]),['控除合計',-pay.deductionTotal],['日払い済み',-pay.advance]];
 }
 
 export function payrollWorkRows(work,yen) {

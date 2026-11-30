@@ -1,3 +1,6 @@
+import { getCustomerRankSettings } from './customer-rank-settings.mjs';
+import { couponActions, getCoupon, couponForCode, couponAuditValues } from './coupons.mjs';
+import { isHelpCompensationCommand } from './help-compensation.mjs';
 import {guestActions} from './guest-orders.mjs';
 import {isMenuSoldOut} from './menu-availability.mjs';
 import {isProcurementCommand,getProcurement,receivedQuantity} from './procurement.mjs';
@@ -99,8 +102,12 @@ function auditSettings(before, after, action) {
     beforeInfo.bulkExtensionEnabled = before.bulkExtensionEnabled !== false;
     afterInfo.bulkExtensionEnabled = after.bulkExtensionEnabled !== false;
   }
+  if (!sameValue(before.seatPricing,after.seatPricing)) { beforeInfo.seatPricing=before.seatPricing??null;afterInfo.seatPricing=after.seatPricing??null; }
   const campaigns=changedRecords(before.commissionCampaigns??[],after.commissionCampaigns??[]);
   if (campaigns.before.length) { beforeInfo.commissionCampaigns=campaigns.before;afterInfo.commissionCampaigns=campaigns.after; }
+  if (!sameValue(before.customerRankSettings,after.customerRankSettings)) {
+    beforeInfo.customerRankSettings=getCustomerRankSettings(before);afterInfo.customerRankSettings=getCustomerRankSettings(after);
+  }
   if (!Object.keys(beforeInfo).length) return null;
   return {
     target: target('settings', null, '店舗設定'), before: beforeInfo, after: afterInfo,
@@ -119,6 +126,7 @@ function auditPayments(rows = [], isDeposit = false) {
 function ticketValues(ticket) {
   const result = {
     status: ticket.status, tableIds: ticket.tableIds, discount: ticket.discount,
+    ...(ticket.coupon&&{coupon:ticket.coupon}),
     deposits: auditPayments(ticket.deposits,true), payments: auditPayments(ticket.payments),
   };
   if (ticket.cashTender) result.cashTender = ticket.cashTender;
@@ -147,9 +155,10 @@ function auditPurchaseCash(state, id) {
   return {cashMovementId:payment.id,amount,destination,...(voidedAt != null && {voidedAt})};
 }
 
-function auditLine({id,name,quantity,price,total,castIds,castNames,cancelledAt,providedAt,kitchenStartedAt,kitchenReadyAt,serviceExcluded,taxRate,originalTaxRate,lineDiscount,commissionCampaign}) {
+function auditLine({id,name,quantity,price,total,castIds,castNames,cancelledAt,providedAt,kitchenStartedAt,kitchenReadyAt,serviceExcluded,taxRate,originalTaxRate,lineDiscount,commissionCampaign,seatPricing}) {
   return {id,name,quantity,price,amount:total,castNames:castNames ?? castIds,
     ...(cancelledAt && {cancelledAt}),...(providedAt && {providedAt}),...(kitchenStartedAt&&{kitchenStartedAt}),...(kitchenReadyAt&&{kitchenReadyAt}),
+    ...(seatPricing&&{seatPricing}),
     ...(commissionCampaign&&{commissionCampaignIds:commissionCampaign.rows.map(row=>row.id)}),
     ...(originalTaxRate !== undefined && {taxRate,originalTaxRate}),
     ...(lineDiscount && {lineDiscount:{kind:lineDiscount.kind,amount:getOrderLineDiscountAmount({total,lineDiscount}),
@@ -499,7 +508,13 @@ export function buildOperationAudit(before, after, action, at, actor) {
   const cancellation = action.type === 'cancelSettlement' ? after.cancelledSettlements?.[0] : null;
   const archivedReopening = action.type === 'reopenTicket' ? after.tickets.find(({reopenedFrom,id}) =>
     reopenedFrom?.ticketId === action.ticketId && !before.tickets.some((ticket) => ticket.id === id)) : null;
-  if(action.type==='saveAlertThresholds')details={target:target('settings','alert-thresholds','営業確認基準'),before:before.alertThresholds??null,after:after.alertThresholds,reason:textReason(action.reason)};
+  if(isHelpCompensationCommand(action.type)){
+    const rate=action.type==='saveHelpRate',rows=rate?after.helpCompensation.rates:after.helpCompensation.reviews;
+    const row=rows.at(-1),previous=rate?null:(before.helpCompensation?.reviews??[]).filter(r=>r.assignmentId===action.assignmentId).at(-1)??null;
+    details={target:target('payroll',rate?row.id:row.assignmentId,rate?'ヘルプ手当の時給版':'ヘルプ手当の承認'),before:previous,after:row,reason:row.reason};
+  } else if(couponActions.includes(action.type)){const row=action.couponId?getCoupon(after,action.couponId):couponForCode(after,action.code);details={target:target('settings',row.id,'クーポン '+row.label),before:couponAuditValues(getCoupon(before,row.id)),after:couponAuditValues(row),reason:textReason(action.reason)};}
+  else if(action.type==='saveCustomerRankSettings')details={target:target('settings','customer-rank-settings','顧客ランク基準'),before:getCustomerRankSettings(before),after:getCustomerRankSettings(after),reason:textReason(action.reason)};
+  else if(action.type==='saveAlertThresholds')details={target:target('settings','alert-thresholds','営業確認基準'),before:before.alertThresholds??null,after:after.alertThresholds,reason:textReason(action.reason)};
   else if(action.type==='saveProfitInputs'){const row=after.profitInputs.find(r=>r.month===action.month);details={target:target('settings',row.month,'月次費用'),before:(before.profitInputs??[]).find(r=>r.month===row.month)??null,after:row,reason:row.reason};}
   else if(guestActions.includes(action.type)){
     const key=action.type==='reviewGuestOrderRequest'?'requests':'sessions', id=action.requestId??action.sessionId;
@@ -667,8 +682,9 @@ export function buildOperationAudit(before, after, action, at, actor) {
   } else if (action.type === 'saveInitialSetSchedule') {
     const previous = before.initialSetSchedule ?? [];
     const current = after.initialSetSchedule ?? [];
-    if (!sameValue(previous,current)) details = {target:target('settings',null,'時間帯別セット'),
-      before:previous,after:current,reason:'初回セットを提案する時間帯を更新'};
+    if (!sameValue(previous,current)||!sameValue(before.seatPricing,after.seatPricing)) details = {target:target('settings',null,'セット料金・フリータイム'),
+      before:{initialSetSchedule:previous,seatPricing:before.seatPricing??null},
+      after:{initialSetSchedule:current,seatPricing:after.seatPricing??null},reason:'初回セットの時間帯・エリア別料金・終了時刻設定を更新'};
   } else if (action.type === 'saveRolePolicy') {
     const previous = before.rolePolicy ?? {};
     const current = after.rolePolicy;
