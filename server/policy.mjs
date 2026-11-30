@@ -1,3 +1,5 @@
+import {stocktakeApprovalCommands,validStocktakeApprovalCommand,validateStocktakeApprovalSnapshot,sanitizeImportedStocktakes,projectStocktakeApproval} from '../docs/stocktake-approval.mjs';
+import {validIndividualCheckoutRequest,validIndividualCheckoutSnapshot} from '../docs/individual-checkout.mjs';
 import { terminalPaymentCommands,terminalCheckoutCommands,validTerminalPaymentCommand,validTerminalPaymentSnapshot,sanitizeImportedTerminalPayments,projectTerminalPayments } from '../docs/terminal-payments.mjs';
 import { getSettlementPaymentFees } from '../docs/engine.mjs';
 import { validatePayrollCarrySnapshot } from '../docs/payroll.mjs';
@@ -52,7 +54,7 @@ export const roles = new Set(['admin', 'manager', 'staff', 'cast', 'trainee']);
 const staffCommands = [...terminalCheckoutCommands,'issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','staffClockIn','staffClockOut','seat', 'move', 'order', 'extend', 'extendOverdue', 'deposit', 'settle', 'depart', 'serve', 'kitchenStage', 'issuePrintDocument', 'saveTicketNote',
   'syncAutoExtensions', 'setTableAutoExtension', 'pauseVisitAutoExtension', 'resumeVisitAutoExtension', 'setTicketCustomer','setTicketCompanion','changeCastRotation',
   'saveFloorBooking','markFloorBookingArrival','closeFloorBooking'];
-const managerCommands = [...staffCommands, 'setMenuSoldOut', 'splitTicket', 'mergeTicket', ...procurementManagerCommands, 'open', 'close', 'discount', 'stockAdjust', 'recordStockOperation', 'cancelDeposit', 'cancelLine', 'void', 'adjustTicketEnd',
+const managerCommands = [...staffCommands, 'setMenuSoldOut', 'splitTicket', 'mergeTicket', ...procurementManagerCommands, 'open', 'close', 'discount', 'stockAdjust', 'recordStockOperation','requestStocktake','reviewStocktake', 'cancelDeposit', 'cancelLine', 'void', 'adjustTicketEnd',
   'saveCustomer', 'recoverReceivable', 'recordCashMovement', 'saveShift', 'removeShift', 'reviewCastAttendance', 'saveManagedAttendance', 'adjustTicketGuests',
   'editTicketLine', 'cancelTicketExtension', 'editCashMovement','voidCashMovement','editDeposit','adjustPersonalSales',
   'saveStaffAttendance','voidStaffAttendance','saveAttendanceBatch','saveStaffRate','savePayrollRate'];
@@ -60,7 +62,7 @@ const roleCommands = {
   cast: new Set(['castClockIn','castClockOut','castRequestShift','castRequestDailyPay']),
   staff: new Set(staffCommands),
   manager: new Set(managerCommands),
-  admin: new Set([...managerCommands, ...procurementAdminCommands, ...commissionCampaignCommands, ...couponActions,'saveTerminalPaymentControl','reverseTerminalAttempt', ...refundApprovalCommands, 'saveHelpRate','reviewHelpInterval','savePayrollCarrySetting','saveProfitInputs', 'saveAlertThresholds', 'saveCustomerRankSettings', 'reviewOperationalAlert', 'saveLayout', 'importLayout', 'saveStoreSettings', 'importStoreConfiguration',
+  admin: new Set([...managerCommands, ...procurementAdminCommands, ...commissionCampaignCommands, ...couponActions,'saveTerminalPaymentControl','reverseTerminalAttempt', ...refundApprovalCommands,'saveStocktakeApprovalSetting', 'saveHelpRate','reviewHelpInterval','savePayrollCarrySetting','saveProfitInputs', 'saveAlertThresholds', 'saveCustomerRankSettings', 'reviewOperationalAlert', 'saveLayout', 'importLayout', 'saveStoreSettings', 'importStoreConfiguration',
     'approveDiscount', 'rejectDiscount', 'saveControls', 'cancelSettlement', 'reopenTicket', 'correctSettledTicketPayments','correctSettledContents','refundSettledLine',
     'mergeCustomers', 'linkCustomer', 'correctSettledTicketCustomer', 'correctSettledTicketCompanion', 'importCustomers', 'savePrintSettings', 'saveAccountingCsv','correctRegisterCount',
     'saveAutoExtensionSettings', 'saveCardFeeSettings', 'savePayrollDraft', 'finalizePayroll', 'savePayrollSettings',
@@ -103,9 +105,10 @@ export function verifyCommand(role, command, state, profileId) {
   if(command.type==='saveAlertThresholds')requireCondition(command.thresholds&&validAlertThresholds(command.thresholds)&&typeof command.reason==='string'&&command.reason.trim().length>0&&command.reason.length<=120,400,'invalid-command','確認基準と変更理由を確認してください。');
   if(isHelpCompensationCommand(command.type))requireCondition(validHelpCompensationCommand(command),400,'invalid-command','ヘルプ手当の設定・承認を確認してください。');
   if(terminalPaymentCommands.includes(command.type))requireCondition(validTerminalPaymentCommand(command),400,'invalid-command','端末決済の照合内容を確認してください。');
-  if(command.type==='settle')requireCondition(command.terminalPlanId===undefined||typeof command.terminalPlanId==='string'&&command.terminalPlanId.length>0&&command.terminalPlanId.length<=128,400,'invalid-command','端末決済の確認番号が無効です。');
+  if(command.type==='settle'){requireCondition(command.terminalPlanId===undefined||typeof command.terminalPlanId==='string'&&command.terminalPlanId.length>0&&command.terminalPlanId.length<=128,400,'invalid-command','端末決済の確認番号が無効です。');requireCondition(validIndividualCheckoutRequest(command.individualCheckout),400,'invalid-command','個別支払の割当を確認してください。');}
   if(couponActions.includes(command.type))requireCondition(validCouponCommand(command),400,'invalid-command','クーポンの内容を確認してください。');
   if(refundApprovalCommands.includes(command.type))requireCondition(validRefundApprovalCommand(command),400,'invalid-command','会計取消・返金の承認内容を確認してください。');
+  if(stocktakeApprovalCommands.includes(command.type))requireCondition(validStocktakeApprovalCommand(command),400,'invalid-command','棚卸承認の入力内容を確認してください。');
   if(command.type==='savePayrollCarrySetting')requireCondition(typeof command.enabled==='boolean'&&typeof command.reason==='string'&&command.reason.trim().length>0&&command.reason.length<=120,400,'invalid-command','給与繰越設定と理由を確認してください。');
   if(command.type==='saveProfitInputs')requireCondition(validProfitInputs(command),400,'invalid-command','月次費用の入力内容を確認してください。');
   if(command.type==='saveInitialSetSchedule')requireCondition(isValidInitialSetSchedule(command.rules)&&Array.isArray(command.rules)&&isValidSeatPricing(command.seatPricing),400,'invalid-command','時間帯別セット・エリア別料金・フリータイムの設定を確認してください。');
@@ -356,7 +359,11 @@ export function verifyCommand(role, command, state, profileId) {
       && typeof command.lineId==='string' && command.lineId.length>0 && command.lineId.length<=128
       && paymentMethods.has(command.method) && validYen(command.expectedRevision)
       && validYen(command.expectedPaymentsCorrectedAt) && validYen(command.expectedAmount) && command.expectedAmount>0
-      && validYen(command.expectedTotal) && command.expectedTotal>0,400,'invalid-command','部分返金する明細と金額を確認してください。');
+      && validYen(command.expectedTotal) && command.expectedTotal>0
+      && (command.refundQuantity===undefined?command.expectedQuantity===undefined:
+        Number.isSafeInteger(command.refundQuantity)&&Number.isSafeInteger(command.expectedQuantity)&&command.refundQuantity>0
+        && command.expectedQuantity<=100&&command.refundQuantity<=command.expectedQuantity),
+      400,'invalid-command','部分返金する明細・数量・金額を確認してください。');
   }
   if (command.type === 'cancelSettlement' || command.type === 'reopenTicket') {
     if (command.type === 'cancelSettlement') requireCondition(['accountingCorrection','actualRefund'].includes(command.mode),
@@ -520,6 +527,7 @@ export function projectState(state, role, actorUid, profileId) {
   delete next.profitInputs;
   delete next.coupons;
   delete next.refundApproval;
+  projectStocktakeApproval(next,role,actorUid,roleAllowsCommand(state,role,{type:'requestStocktake'},profileId));
   delete next.alertThresholds;
   delete next.customerRankSettings;
   delete next.payroll;
@@ -972,6 +980,7 @@ export function validateSnapshot(state) {
   requireCondition(uniqueRecords(customers) && customers.every(validCustomer) && uniqueRecords(receivables),
     400, 'invalid-snapshot', message);
   requireCondition(validTerminalPaymentSnapshot(state,{quote,fees:getSettlementPaymentFees}),400,'invalid-snapshot','端末決済の照合履歴を確認してください。');
+  requireCondition(allSnapshotTickets(state).every(validIndividualCheckoutSnapshot),400,'invalid-snapshot','個別支払の履歴を確認してください。');
   const operatingDates = new Set([state.day.date, ...state.closedDays.map(({ date }) => date)]);
   requireCondition((state.cashMovements === undefined || validCashMovements(state.cashMovements, operatingDates))
     && validPrintDocuments(state, operatingDates) && validStockPurchasePayments(state)
@@ -999,6 +1008,7 @@ export function validateSnapshot(state) {
     requireCondition(validCashAccountHistory(state),400,'invalid-snapshot','金庫と出金先の残高を確認してください。');
     validateShiftsSnapshot(state);
     validateProcurementSnapshot(state);
+    validateStocktakeApprovalSnapshot(state);
     requireCondition(validMenuSoldOutSnapshot(state),400,'invalid-snapshot','売切設定を確認してください。');
     if (state.controls?.castDutyMode !== undefined) normalizeCastDutyMode(state.controls.castDutyMode);
     if (state.controls?.register !== undefined) normalizeRegisterSettings(state.controls.register);
@@ -1025,6 +1035,7 @@ export function validateSnapshot(state) {
   }
   const migrated = structuredClone(state);
   sanitizeImportedProcurement(migrated);
+  sanitizeImportedStocktakes(migrated);
   sanitizeImportedCarry(migrated);
   if(migrated.helpCompensation)for(const row of [...migrated.helpCompensation.rates,...migrated.helpCompensation.reviews])row.actor={id:'imported-browser',label:'ブラウザー移行記録',role:'admin'};
   sanitizeImportedCoupons(migrated);

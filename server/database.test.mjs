@@ -859,6 +859,56 @@ test('an online order retries against current inventory and blocks across a stoc
   assert.equal(latest.state.tickets[0].lines.filter(({menuId}) => menuId === 'highball').length,1);
 });
 
+test('a queued online order cannot commit after membership revocation, and concurrent retries reserve stock once', async () => {
+  const db=database(),tenant=await store(db);
+  await inviteMember(db,owner,tenant,helper.email,'staff');await listStores(db,helper);
+  const now=Date.now();
+  let initial=apply(createDemo('closed',now),{type:'open',openingCash:0},now);
+  initial=apply(initial,{type:'seat',tableIds:['a1'],guests:1,setId:'set60'},now);
+  await migrateState(db,owner,tenant,{operationId:'queued-order-migration',snapshot:initial});
+  const ticketId=initial.tickets[0].id;
+  const order={type:'order',ticketId,items:[{menuId:'highball',quantity:1}]};
+  const payload=operationId=>({operationId,expectedRevision:1,allowConcurrentOrder:true,command:order});
+  // Pause the first authorized transaction to create a controlled contention
+  // window, not a timing-dependent race. The queued request reads membership
+  // while access is valid; revoke access before allowing any order to commit.
+  let enter,release,sawWaiter;
+  const entered=new Promise(resolve=>enter=resolve),released=new Promise(resolve=>release=resolve),waiterRead=new Promise(resolve=>sawWaiter=resolve);
+  const originalBatch=db.batch.bind(db),originalPrepare=db.prepare.bind(db);
+  let blocked=false;
+  db.batch=async statements=>{if(!blocked){blocked=true;enter();await released;}return originalBatch(statements);};
+  db.prepare=sql=>{
+    const statement=originalPrepare(sql);
+    return {...statement,bind(...args){
+      const bound=statement.bind(...args);
+      if(!sql.includes('operation_actor_uid')||!args.includes('queued-revoked-order'))return bound;
+      return {...bound,all:async()=>{const result=await bound.all();sawWaiter();return result;}};
+    }};
+  };
+  const committing=applyCommand(db,owner,tenant,payload('queued-owner-order'));
+  try {
+    await entered;
+    const pending=applyCommand(db,helper,tenant,payload('queued-revoked-order'));
+    const rejected=assert.rejects(pending,{code:'store-access'});
+    await waiterRead;
+    await changeMember(db,owner,tenant,helper.uid);
+    release();
+    await rejected;
+    await committing;
+  } finally { release();db.batch=originalBatch;db.prepare=originalPrepare; }
+  const retry=payload('queued-owner-order');
+  const repeated=await Promise.all([applyCommand(db,owner,tenant,retry),applyCommand(db,owner,tenant,retry)]);
+  assert.deepEqual(repeated.map(({revision})=>revision),[2,2]);
+  assert.ok(repeated.every(response=>!Object.hasOwn(response,'recorded')&&!Object.hasOwn(response,'interveningOrders')));
+  const saved=await readState(db,owner,tenant);
+  assert.equal(saved.revision,2);
+  assert.equal(saved.state.tickets[0].lines.filter(({menuId})=>menuId==='highball').length,1);
+  const audit=(await listAudit(db,owner,tenant)).events.filter(event=>event.action==='order');
+  assert.equal(audit.length,1);assert.equal(audit[0].actor.id,owner.uid);assert.equal(audit[0].id,retry.operationId);
+  for(const {stockId,quantity} of initial.menu.find(({id})=>id==='highball').recipe)
+    assert.equal(saved.state.stock.find(({id})=>id===stockId).quantity,initial.stock.find(({id})=>id===stockId).quantity-quantity);
+});
+
 test('an exact checkout retry survives changed write permissions and honors current read access', async () => {
   const db = database();
   const storeId = await store(db);

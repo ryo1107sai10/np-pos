@@ -9,10 +9,42 @@ import { applyCommand, createStore, inviteMember, listStores, migrateState, read
 const tableCount=Number(process.env.NP_POS_PEAK_TABLES??30),terminalCount=Number(process.env.NP_POS_PEAK_TERMINALS??5);
 assert(Number.isInteger(tableCount)&&tableCount>=10&&tableCount<=60&&Number.isInteger(terminalCount)&&terminalCount>=2&&terminalCount<=10&&tableCount%terminalCount===0,'Choose 10–60 tables and 2–10 terminals, with an even number of rounds.');
 const configPath = fileURLToPath(new URL('../wrangler.jsonc',import.meta.url));
-const proxy = await getPlatformProxy({configPath,persist:false,remoteBindings:false});
+// Optional HTTP mode runs *independent* workerd request contexts, testing the
+// advisory lane as well as D1 contention. The inline fixture is never part of
+// the application Worker or any deployed route. Only synthetic users are used.
+const httpMode=process.env.NP_POS_PEAK_WORKER==='1';
+let proxy,db,sendOrder;
+if(httpMode){
+  const {Miniflare}=await import('miniflare');
+  const {build}=await import('esbuild');
+  const {outputFiles}=await build({stdin:{contents:`
+    import {applyCommand} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
+    export default {async fetch(request,env){
+      const {actor,storeId,payload}=await request.json();
+      try{return Response.json(await applyCommand(env.DB,actor,storeId,payload));}
+      catch(error){return Response.json({name:error.name,code:error.code,message:error.message},{status:500});}
+    }};
+  `,resolveDir:fileURLToPath(new URL('.',import.meta.url)),sourcefile:'peak-local-fixture.mjs'},
+    bundle:true,format:'esm',platform:'browser',target:'es2022',write:false});
+  proxy=new Miniflare({host:'127.0.0.1',workers:[{config:{name:'np-pos-peak-synthetic',compatibilityDate:'2026-11-16',
+    manifest:{mainModule:'fixture.mjs',modulesRoot:fileURLToPath(new URL('.',import.meta.url)),
+      modules:{'fixture.mjs':{type:'esm',contents:outputFiles[0].text}}},
+    env:{DB:{type:'d1',id:'np-pos-peak-synthetic',dev:{remote:false}}}}}]});
+  db=await proxy.getD1Database('DB');
+  sendOrder=async(actor,storeId,payload)=>{
+    const response=await proxy.dispatchFetch('http://localhost/',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({actor,storeId,payload})});
+    const result=await response.json();
+    assert.equal(response.ok,true,JSON.stringify(result));
+    return result;
+  };
+}else{
+  proxy=await getPlatformProxy({configPath,persist:false,remoteBindings:false});
+  db=proxy.env.DB;
+  sendOrder=(actor,storeId,payload)=>applyCommand(db,actor,storeId,payload);
+}
 
 try {
-  const {DB:db} = proxy.env;
   const schema = readFileSync(new URL('./schema.sql',import.meta.url),'utf8');
   const parser = new DatabaseSync(':memory:');
   let statements;
@@ -46,7 +78,7 @@ try {
     const results = await Promise.all(operators.map(async (actor,index) => {
       const began = performance.now();
       const currentTicket = round === 0 ? ticketId : state.tickets[round * terminalCount + index].id;
-      const result = await applyCommand(db,actor,storeId,{operationId:`peak-round-${round}-actor-${index}`,
+      const result = await sendOrder(actor,storeId,{operationId:`peak-round-${round}-actor-${index}`,
         expectedRevision,allowConcurrentOrder:true,command:{type:'order',ticketId:currentTicket,items:[{menuId:'highball',quantity:1,castIds:[]}]}});
       durations.push(performance.now() - began);
       return result.revision;
@@ -62,9 +94,19 @@ try {
   for (const {stockId,quantity} of state.menu.find(({id}) => id === 'highball').recipe) {
     assert.equal(saved.stock.find(({id}) => id === stockId).quantity,state.stock.find(({id}) => id === stockId).quantity - quantity * orderCount);
   }
+  const {results:orderAudits}=await db.prepare(`SELECT o.operation_id,o.actor_uid,o.revision,a.payload FROM np_operations o
+    JOIN np_audit_events a ON a.store_id=o.store_id AND a.revision=o.revision AND a.operation_id=o.operation_id
+    WHERE o.store_id=? AND o.operation='order' ORDER BY o.revision`).bind(storeId).all();
+  assert.equal(orderAudits.length,orderCount);
+  for(const [index,row] of orderAudits.entries()){
+    assert.equal(row.revision,start+index+1);
+    const audit=JSON.parse(row.payload);
+    assert.equal(audit.id,row.operation_id);assert.equal(audit.actor.id,row.actor_uid);assert.equal(audit.action,'order');
+    assert.ok(operators.some(actor=>actor.uid===row.actor_uid));
+  }
   durations.sort((a,b) => a-b);
-  console.log(JSON.stringify({environment:'local workerd D1',tables:saved.tickets.length,terminals:operators.length,
-    committedOrders:lines.length,duplicateOrders:0,p50Ms:Math.round(durations[Math.ceil(durations.length * 0.5)-1]),
+  console.log(JSON.stringify({environment:httpMode?'local workerd HTTP + D1':'local workerd D1',tables:saved.tickets.length,terminals:operators.length,
+    committedOrders:lines.length,duplicateOrders:0,auditEvents:orderAudits.length,p50Ms:Math.round(durations[Math.ceil(durations.length * 0.5)-1]),
     p95Ms:Math.round(durations[Math.ceil(durations.length * 0.95)-1]),maxMs:Math.round(durations.at(-1))}));
 } finally {
   await proxy.dispose();

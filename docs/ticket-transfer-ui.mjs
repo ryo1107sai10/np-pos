@@ -50,5 +50,5 @@ export function renderEqualSplitHint(total,people,{yen,button}) {
   const shares=equalPaymentShares(total,people);
   const text=[...new Set(shares)].map(amount=>`${shares.filter(value=>value===amount).length}名 × ${yen(amount)}`).join('、');
   return `<div class="ops-highlight"><strong>均等割の目安</strong><p>${text}</p><p class="field-help">前受金充当後、カード等の決済加算前の金額です。均等割を入力すると現在の支払行を現金の均等割に置換します。</p>
-    ${people<=10&&shares.every(value=>value>0)?button('均等割を支払行に入力','payment-equal-split',{tone:'quiet'}):''}</div>`;
+    ${people<=10?button('均等割を支払行に入力','payment-equal-split',{tone:'quiet'}):''}</div>`;
 }

@@ -130,5 +130,6 @@ test('equal-payment calculator preserves every yen and can populate payment rows
   assert.deepEqual(equalPaymentShares(2,3),[1,1,0]);
   assert.equal(equalPaymentShares(99999,100).reduce((a,b)=>a+b,0),99999);
   assert.match(renderEqualSplitHint(10000,3,{yen:n=>String(n),button:(_label,action)=>action}),/payment-equal-split/);
-  assert.doesNotMatch(renderEqualSplitHint(2,3,{yen:n=>String(n),button:(_label,action)=>action}),/payment-equal-split/);
+  assert.match(renderEqualSplitHint(2,3,{yen:n=>String(n),button:(_label,action)=>action}),/payment-equal-split/);
+  assert.doesNotMatch(renderEqualSplitHint(10000,11,{yen:n=>String(n),button:(_label,action)=>action}),/payment-equal-split/);
 });

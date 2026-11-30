@@ -10,6 +10,9 @@ const exact=(value,keys)=>record(value)&&Object.keys(value).every(key=>keys.incl
 const text=(value,limit)=>typeof value==='string'&&value.trim().length>0&&value.length<=limit;
 const id=value=>text(value,256);
 const money=value=>Number.isSafeInteger(value)&&value>=0;
+const refundQty=value=>Number.isSafeInteger(value)&&value>0&&value<=100;
+const validRefundQuantity=action=>action.refundQuantity===undefined?action.expectedQuantity===undefined:
+  refundQty(action.refundQuantity)&&refundQty(action.expectedQuantity)&&action.refundQuantity<=action.expectedQuantity;
 const date=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
 const actorRecord=actor=>({id:actor.id,label:actor.label,role:actor.role});
 const validActor=actor=>exact(actor,['id','label','role'])&&id(actor.id)&&text(actor.label,320)&&actor.role==='admin';
@@ -41,7 +44,7 @@ export function validApprovalRefundAction(action){
   const base=['type','ticketId','expectedRevision','expectedPaymentsCorrectedAt','reason'];
   if(!id(action.ticketId)||!money(action.expectedRevision)||!money(action.expectedPaymentsCorrectedAt))return false;
   if(action.type==='cancelSettlement')return exact(action,[...base,'mode'])&&modes.includes(action.mode);
-  if(action.type==='refundSettledLine')return exact(action,[...base,'lineId','method','expectedAmount','expectedTotal'])&&id(action.lineId)&&methods.includes(action.method)
+  if(action.type==='refundSettledLine')return exact(action,[...base,'lineId','method','expectedAmount','expectedTotal','refundQuantity','expectedQuantity'])&&validRefundQuantity(action)&&id(action.lineId)&&methods.includes(action.method)
     &&money(action.expectedAmount)&&action.expectedAmount>0&&money(action.expectedTotal)&&action.expectedTotal>0;
   return false;
 }
@@ -56,7 +59,7 @@ export function orderedRefundAction(action){
   check(validApprovalRefundAction(action),'承認依頼の返金内容を確認してください。');
   if(action.type==='disableRefundApproval')return {type:action.type,reason:action.reason.trim()};
   const base={type:action.type,ticketId:action.ticketId,expectedRevision:action.expectedRevision,expectedPaymentsCorrectedAt:action.expectedPaymentsCorrectedAt,reason:action.reason.trim()};
-  return action.type==='cancelSettlement'?{...base,mode:action.mode}:{...base,lineId:action.lineId,method:action.method,expectedAmount:action.expectedAmount,expectedTotal:action.expectedTotal};
+  return action.type==='cancelSettlement'?{...base,mode:action.mode}:{...base,lineId:action.lineId,method:action.method,expectedAmount:action.expectedAmount,expectedTotal:action.expectedTotal,...(action.refundQuantity!==undefined&&{refundQuantity:action.refundQuantity,expectedQuantity:action.expectedQuantity})};
 }
 function addEvent(entry,type,now,actor,reason,resultId){
   check(money(now)&&now>=entry.history.at(-1).at,'操作日時を確認してください。');
@@ -131,7 +134,8 @@ function validQuote(quote,action){
     ||!validFinancial(quote.before)||!(quote.after===null||validFinancial(quote.after))||!exact(quote.refundPayments,methods)||!methods.every(method=>money(quote.refundPayments[method]))
     ||!Array.isArray(quote.stockReturns)||quote.stockReturns.length>2000||quote.stockReturns.some(row=>!exact(row,['stockId','lineId','quantity','unitCost','valueChange'])||!id(row.stockId)||!id(row.lineId)||!Number.isFinite(row.quantity)||row.quantity<=0||!Number.isFinite(row.unitCost)||row.unitCost<0||!Number.isFinite(row.valueChange)||row.valueChange<0)
     ||!record(quote.additional))return false;
-  if(action.type==='refundSettledLine')return record(quote.line)&&quote.line.id===action.lineId&&text(quote.line.name,500)&&money(quote.line.quantity)&&quote.line.quantity>0&&quote.after?.total===action.expectedTotal&&quote.before.total-quote.after.total===action.expectedAmount&&quote.refundPayments[action.method]===action.expectedAmount&&methods.every(method=>method===action.method||quote.refundPayments[method]===0);
+  if(action.type==='refundSettledLine')return record(quote.line)&&quote.line.id===action.lineId&&text(quote.line.name,500)&&money(quote.line.quantity)&&quote.line.quantity>0
+    &&(action.refundQuantity===undefined?exact(quote.line,['id','name','quantity']):exact(quote.line,['id','name','quantity','refundQuantity','remainingQuantity'])&&quote.line.quantity===action.expectedQuantity&&quote.line.refundQuantity===action.refundQuantity&&quote.line.remainingQuantity===action.expectedQuantity-action.refundQuantity)&&quote.after?.total===action.expectedTotal&&quote.before.total-quote.after.total===action.expectedAmount&&quote.refundPayments[action.method]===action.expectedAmount&&methods.every(method=>method===action.method||quote.refundPayments[method]===0);
   return quote.line===null&&quote.after===null&&(isActualRefund(action)?methods.some(method=>quote.refundPayments[method]>0):methods.every(method=>quote.refundPayments[method]===0));
 }
 function validFinancial(value){return record(value)&&money(value.total)&&Array.isArray(value.payments)&&Array.isArray(value.deposits)&&Array.isArray(value.taxBreakdown)&&Array.isArray(value.commission);}
@@ -159,7 +163,9 @@ export function validRefundApprovalSnapshot(state){
             const ledger=action.type==='refundSettledLine'?state.partialRefunds:state.cancelledSettlements;
             const result=(ledger??[]).find(row=>row.id===event.resultId);
             if(!id(event.resultId)||resultIds.has(event.resultId)||!result||result.ticketId!==action.ticketId||result.at!==event.at||result.reason!==action.reason||result.date!==entry.snapshot.sourceDate|| (action.type==='cancelSettlement'&&result.mode!==action.mode)||(action.type==='refundSettledLine'&&(result.method!==action.method||result.lineId!==action.lineId)))return false;
-            if(action.type==='refundSettledLine'&&(result.original?.settlement?.total!==entry.snapshot.before.total||result.result?.settlement?.total!==entry.snapshot.after.total))return false;
+            if(action.type==='refundSettledLine'&&(result.original?.settlement?.total!==entry.snapshot.before.total||result.result?.settlement?.total!==entry.snapshot.after.total
+              ||(action.refundQuantity!==undefined&&(result.quantityChange?.before?.quantity!==action.expectedQuantity||result.quantityChange.refundQuantity!==action.refundQuantity||result.quantityChange.remainingQuantity!==entry.snapshot.line.remainingQuantity))
+              ||(action.refundQuantity===undefined&&result.quantityChange&&result.quantityChange.remainingQuantity!==0)))return false;
             if(action.type==='cancelSettlement'&&result.receipt?.settlement?.total!==entry.snapshot.before.total)return false;
             if(isActualRefund(action)&&(!methods.every(method=>result.refundPayments?.[method]===entry.snapshot.refundPayments[method])||result.refundDate!==entry.snapshot.currentDate))return false;
             resultIds.add(event.resultId);

@@ -6,6 +6,77 @@ const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.te
 const assert = (value,message) => { if (!value) throw new Error(message); };
 export const partialRefundsFor = (state,ticketId) => (state.partialRefunds ?? []).filter(row=>row.ticketId===ticketId);
 
+// A line may be partly refunded repeatedly. Freeze the original line's quantity,
+// fixed line discount and actual stock before the first refund; all later
+// calculations derive from that basis rather than accumulating rounding errors.
+const quantityScale=1_000_000;
+const validQty=value=>Number.isSafeInteger(value)&&value>0&&value<=100;
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function stockUnits(value){
+  const units=Math.round(value*quantityScale);
+  assert(Number.isFinite(value)&&Number.isSafeInteger(units)&&units>=0&&Math.abs(units/quantityScale-value)<1e-8,'在庫数量の精度を確認してください。');
+  return BigInt(units);
+}
+function validLineFields(fields){
+  return fields&&validQty(fields.quantity)&&money(fields.total)&&(fields.cancelledAt===null||money(fields.cancelledAt))
+    &&(fields.lineDiscount===null||fields.lineDiscount&&['amount','percent'].includes(fields.lineDiscount.kind)&&money(fields.lineDiscount.value)&&fields.lineDiscount.value>0
+      &&(fields.lineDiscount.kind==='amount'?fields.lineDiscount.value<=fields.total:fields.lineDiscount.value<=10_000))
+    &&Array.isArray(fields.stockUses)&&new Set(fields.stockUses.map(use=>use.stockId)).size===fields.stockUses.length
+    &&fields.stockUses.every(use=>typeof use.stockId==='string'&&use.stockId&&stockUnits(use.quantity)>0n&&Number.isFinite(use.unitCost)&&use.unitCost>=0);
+}
+export function refundLineFields(line){
+  return {quantity:line.quantity,total:line.total,lineDiscount:line.lineDiscount?structuredClone(line.lineDiscount):null,
+    stockUses:(line.stockUses??[]).map(({stockId,quantity,unitCost})=>({stockId,quantity,unitCost})),cancelledAt:line.cancelledAt};
+}
+export function lineWithRefundFields(line,fields){
+  const next={...line,quantity:fields.quantity,total:fields.total,stockUses:structuredClone(fields.stockUses),cancelledAt:fields.cancelledAt};
+  if(fields.lineDiscount)next.lineDiscount=structuredClone(fields.lineDiscount);else delete next.lineDiscount;
+  return next;
+}
+export function originalRefundLineFields(state,ticketId,line){
+  const first=[...(state.partialRefunds??[])].reverse().find(row=>row.ticketId===ticketId&&row.lineId===line.id);
+  if(first){assert(first.quantityChange,'全量返金済みの明細は再度返金できません。');return first.quantityChange.before;}
+  return refundLineFields(line);
+}
+// A fixed-yen line discount is allocated cumulatively (floor of discount * refunded / original quantity).
+// Remaining tax/service/commission is then recomputed from the frozen settlement inputs. This gives
+// telescoping exact integer-yen deltas irrespective of refund slicing. Inventory quantities use the
+// same cumulative proportion at the six-decimal scale; prepared/served consumption is not reversed.
+export function planRefundLineQuantity(line,original,quantity,at,reusable){
+  const before=refundLineFields(line);
+  assert(validLineFields(before)&&validLineFields(original)&&before.cancelledAt===null&&original.cancelledAt===null
+    &&before.quantity<=original.quantity&&before.total===line.price*before.quantity&&original.total===line.price*original.quantity
+    &&validQty(quantity)&&quantity<=before.quantity&&money(at),'返金数量または元の明細を確認してください。');
+  const remainingQuantity=before.quantity-quantity;
+  const retained=remainingQuantity===0?null:lineWithRefundFields(line,before);
+  const returns=[];let stockUses=before.stockUses;
+  if(reusable){
+    const basis=new Map(original.stockUses.map(use=>[use.stockId,use]));
+    const current=new Map(before.stockUses.map(use=>[use.stockId,use]));
+    assert([...current].every(([id,use])=>basis.has(id)&&basis.get(id).unitCost===use.unitCost),'返金前の在庫原価が元の明細と一致しません。');
+    stockUses=[];
+    for(const use of original.stockUses){
+      const units=stockUnits(use.quantity),refunded=units*BigInt(original.quantity-remainingQuantity)/BigInt(original.quantity),target=units-refunded;
+      const present=current.has(use.stockId)?stockUnits(current.get(use.stockId).quantity):0n;
+      assert(present>=target&&present<=units,'返金対象の在庫数量を確認してください。');
+      if(present>target)returns.push({stockId:use.stockId,quantity:Number(present-target)/quantityScale,unitCost:use.unitCost});
+      if(target>0n)stockUses.push({stockId:use.stockId,quantity:Number(target)/quantityScale,unitCost:use.unitCost});
+    }
+  }
+  if(remainingQuantity===0){
+    // Keep the cancelled row as historical evidence; all billed quantity is zero via cancelledAt.
+    return {before,after:{...structuredClone(before),cancelledAt:at},refundQuantity:quantity,remainingQuantity,reusable,returns};
+  }
+  retained.quantity=remainingQuantity;retained.total=line.price*remainingQuantity;retained.stockUses=stockUses;
+  assert(money(retained.total),'返金後の明細金額を確認してください。');
+  if(original.lineDiscount?.kind==='amount'){
+    const amount=original.lineDiscount.value-Number(BigInt(original.lineDiscount.value)*BigInt(original.quantity-remainingQuantity)/BigInt(original.quantity));
+    if(amount)retained.lineDiscount={kind:'amount',value:amount};else delete retained.lineDiscount;
+  }else if(original.lineDiscount)retained.lineDiscount=structuredClone(original.lineDiscount);else delete retained.lineDiscount;
+  const after=refundLineFields(retained);assert(validLineFields(after),'返金後の明細を確認してください。');
+  return {before,after,refundQuantity:quantity,remainingQuantity,reusable,returns};
+}
+
 export function partialFinancialReceipt(ticket) {
   const {total,taxBreakdown} = ticket.settlement ?? {};
   const payments = methods.map(method=>({method,amount:(ticket.payments ?? []).filter(row=>row.method===method)
@@ -60,52 +131,88 @@ export function actualPartialRefunds(state,date) {
 export function validPartialRefundLedger(state,recalculate) {
   try {
     const records=state.partialRefunds ?? [];
+    if(!Array.isArray(records))return false;
     const dates=new Set([state.day.date,...state.closedDays.map(d=>d.date)]);
     const tickets=new Map(state.closedDays.flatMap(day=>(day.ticketSnapshots??[]).map(ticket=>[ticket.id,{ticket,date:day.date}])));
-    for(const ticket of state.tickets) tickets.set(ticket.id,{ticket,date:state.day.date});
-    if(!Array.isArray(records)) return false;
-    const ids=new Set(), latest=new Map(), lines=new Set(), replayLines=new Map();
-    const refundedLineKeys=new Set(records.map(row=>JSON.stringify([row?.ticketId,row?.lineId])));
-    for(const row of [...records].reverse()) {
-      if(!row || typeof row.id!=='string'||!row.id||ids.has(row.id)||typeof row.reason!=='string'||!row.reason.trim()||row.reason.length>120
-        || !validDate(row.date)||!validDate(row.refundDate)||!dates.has(row.date)||!dates.has(row.refundDate)||row.refundDate<row.date
-        || !money(row.at)||typeof row.lineId!=='string'||!row.lineId) return false;
+    for(const ticket of state.tickets)tickets.set(ticket.id,{ticket,date:state.day.date});
+    const ids=new Set(),initialLines=new Map(),latest=new Map(),bases=new Map(),returnMovementIds=new Set();
+    const movements=new Map((state.movements??[]).map(row=>[row.id,row]));
+    const cashMovements=new Map((state.cashMovements??[]).map(row=>[row.id,row]));
+    // Undo the history from the retained ticket, reconstructing the precise line inputs at its
+    // original payment. Legacy full-line returns have no quantityChange and remain readable.
+    for(const row of records){
+      if(!row||typeof row.id!=='string'||!row.id||ids.has(row.id)||typeof row.reason!=='string'||!row.reason.trim()||row.reason.length>120
+        ||!validDate(row.date)||!validDate(row.refundDate)||!dates.has(row.date)||!dates.has(row.refundDate)||row.refundDate<row.date
+        ||!money(row.at)||typeof row.lineId!=='string'||!row.lineId)return false;
       ids.add(row.id);
-      const entry=tickets.get(row.ticketId), prior=latest.get(row.ticketId), lineKey=JSON.stringify([row.ticketId,row.lineId]);
-      if(!entry || entry.date!==row.date || !['paid','departed'].includes(entry.ticket.status)||lines.has(lineKey)
-        || (money(entry.ticket.settledAt)&&row.at<entry.ticket.settledAt)
-        || row.ticketNumber!==entry.ticket.number||row.original?.id!==row.ticketId||row.original?.number!==row.ticketNumber
-        || (prior && (prior.at>row.at || JSON.stringify(prior.result)!==JSON.stringify(row.original)))) return false;
-      const line=entry.ticket.lines.find(l=>l.id===row.lineId);
-      if(!line || line.cancelledAt!==row.at||['セット','延長'].includes(line.category)||line.menuId==='nominationExtra'||line.extensionGroupId) return false;
-      lines.add(lineKey);
-      if(recalculate) {
-        const before=replayLines.get(row.ticketId)??entry.ticket.lines.map(line=>refundedLineKeys.has(JSON.stringify([row.ticketId,line.id]))
-          ? {...line,cancelledAt:null}:line);
-        if(JSON.stringify(recalculate(entry.ticket,row.original.payments,before))!==JSON.stringify(row.original)) return false;
-        const after=before.map(line=>line.id===row.lineId?{...line,cancelledAt:row.at}:line);
-        if(JSON.stringify(recalculate(entry.ticket,row.result.payments,after))!==JSON.stringify(row.result)) return false;
-        replayLines.set(row.ticketId,after);
+      const entry=tickets.get(row.ticketId);
+      if(!entry||entry.date!==row.date||!['paid','departed'].includes(entry.ticket.status)||(money(entry.ticket.settledAt)&&row.at<entry.ticket.settledAt)
+        ||row.ticketNumber!==entry.ticket.number||row.original?.id!==row.ticketId||row.original?.number!==row.ticketNumber)return false;
+      const lines=initialLines.get(row.ticketId)??entry.ticket.lines;
+      const line=lines.find(l=>l.id===row.lineId);
+      if(!line||['セット','延長'].includes(line.category)||line.menuId==='nominationExtra'||line.extensionGroupId)return false;
+      const change=row.quantityChange;
+      if(change!==undefined){
+        if(!change||!validLineFields(change.before)||!validLineFields(change.after)||change.before.cancelledAt!==null||!same(refundLineFields(line),change.after)
+          ||!validQty(change.refundQuantity)||change.refundQuantity>change.before.quantity||change.remainingQuantity!==change.before.quantity-change.refundQuantity
+          ||typeof change.reusable!=='boolean'||!Array.isArray(change.returns)||!Array.isArray(change.stockMovementIds))return false;
+        initialLines.set(row.ticketId,lines.map(l=>l.id===row.lineId?lineWithRefundFields(l,change.before):l));
+      }else{
+        if(line.cancelledAt!==row.at)return false;
+        initialLines.set(row.ticketId,lines.map(l=>l.id===row.lineId?{...l,cancelledAt:null}:l));
       }
+    }
+    // Replay every refund in chronological order from the reconstructed original. The first
+    // retained quantity/discount/stock snapshot per line is the rounding basis for every slice.
+    for(const row of [...records].reverse()){
+      const entry=tickets.get(row.ticketId),prior=latest.get(row.ticketId);
+      if(prior&&(prior.at>row.at||!same(prior.result,row.original)))return false;
+      const before=initialLines.get(row.ticketId),line=before.find(l=>l.id===row.lineId);
+      if(line?.cancelledAt!==null)return false;
+      if(recalculate&&!same(recalculate(entry.ticket,row.original.payments,before),row.original))return false;
+      let after;
+      const change=row.quantityChange;
+      if(change!==undefined){
+        const key=JSON.stringify([row.ticketId,row.lineId]);
+        const basis=bases.get(key)??refundLineFields(line);bases.set(key,basis);
+        const actualTimes=[line.providedAt,line.kitchenStartedAt].filter(time=>time!=null);
+        // Equal timestamps are ambiguous on fast consecutive operations. Earlier preparation
+        // forbids restock; a later timestamp alone cannot be used to claim served consumption.
+        if(change.reusable&&actualTimes.some(time=>time<row.at)||!change.reusable&&actualTimes.every(time=>time>row.at))return false;
+        const plan=planRefundLineQuantity(line,basis,change.refundQuantity,row.at,change.reusable);
+        const {stockMovementIds,...savedPlan}=change;
+        if(!same(plan,savedPlan)||stockMovementIds.length!==plan.returns.length)return false;
+        for(let index=0;index<stockMovementIds.length;index++){
+          const id=stockMovementIds[index],use=plan.returns[index],movement=movements.get(id);
+          if(typeof id!=='string'||returnMovementIds.has(id)||!movement||movement.kind!=='return'||movement.stockId!==use.stockId
+            ||movement.quantity!==use.quantity||movement.unitCost!==use.unitCost||movement.sourceLineId!==row.lineId||movement.ticketId!==row.ticketId
+            ||movement.date!==row.refundDate||movement.at!==row.at)return false;
+          returnMovementIds.add(id);
+        }
+        after=before.map(l=>l.id===row.lineId?lineWithRefundFields(l,plan.after):l);
+      }else after=before.map(l=>l.id===row.lineId?{...l,cancelledAt:row.at}:l);
+      if(recalculate&&!same(recalculate(entry.ticket,row.result.payments,after),row.result))return false;
+      initialLines.set(row.ticketId,after);
       const {refundPayments}=partialRefundDelta(row.original,row.result,row.method);
-      if(JSON.stringify(refundPayments)!==JSON.stringify(row.refundPayments)) return false;
-      if(refundPayments.cash>0) {
-        if(typeof row.cashMovementId!=='string'||!row.cashMovementId) return false;
-        const cash=(state.cashMovements??[]).find(m=>m.id===row.cashMovementId);
+      if(!same(refundPayments,row.refundPayments))return false;
+      if(refundPayments.cash>0){
+        if(typeof row.cashMovementId!=='string'||!row.cashMovementId)return false;
+        const cash=cashMovements.get(row.cashMovementId);
         const matches=cash=>cash&&cash.id===row.cashMovementId&&cash.settlementRefundId===row.id&&cash.amount===refundPayments.cash&&cash.kind==='withdrawal'
           &&cash.date===row.refundDate&&cash.at===row.at&&cash.voidedAt===undefined;
-        if(!matches(cash)) return false;
+        if(!matches(cash))return false;
         const close=state.closedDays.find(day=>day.date===row.refundDate);
-        if(close&&!close.cashMovements?.some(matches)) return false;
-      } else if(row.cashMovementId!==undefined) return false;
+        if(close&&!close.cashMovements?.some(matches))return false;
+      }else if(row.cashMovementId!==undefined)return false;
       latest.set(row.ticketId,row);
     }
     return [...latest].every(([id,row])=>{
-      const ticket=tickets.get(id).ticket;
-      const closed=state.closedDays.find(day=>day.date===row.date)?.ticketSnapshots?.find(ticket=>ticket.id===id);
+      const ticket=tickets.get(id).ticket,closed=state.closedDays.find(day=>day.date===row.date)?.ticketSnapshots?.find(ticket=>ticket.id===id);
       return !ticket.deposits.length&&!ticket.settlement.cardFee&&!ticket.settlement.receivable
-        && JSON.stringify(partialFinancialReceipt(ticket))===JSON.stringify(row.result)
-        && (!closed||JSON.stringify(partialFinancialReceipt(closed))===JSON.stringify(row.result));
+        && same(partialFinancialReceipt(ticket),row.result)
+        && (!closed||same(partialFinancialReceipt(closed),row.result))
+        && same(initialLines.get(id).map(refundLineFields),ticket.lines.map(refundLineFields))
+        && (!closed||same(closed.lines.map(refundLineFields),ticket.lines.map(refundLineFields)));
     });
-  } catch {return false;}
+  }catch{return false;}
 }

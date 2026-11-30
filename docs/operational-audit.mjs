@@ -1,3 +1,4 @@
+import {stocktakeApprovalCommands,stocktakeEntries,stocktakeApprovalEnabled} from './stocktake-approval.mjs';
 import { terminalPaymentCommands,getTerminalPlan,openTerminalPlan } from './terminal-payments.mjs';
 import { refundApprovalCommands,refundApprovalEntry,refundApprovalEnabled } from './refund-approval.mjs';
 import { getCustomerRankSettings } from './customer-rank-settings.mjs';
@@ -130,6 +131,7 @@ function ticketValues(ticket) {
     status: ticket.status, tableIds: ticket.tableIds, discount: ticket.discount,
     ...(ticket.coupon&&{coupon:ticket.coupon}),
     ...(ticket.terminalPlanId&&{terminalPlanId:ticket.terminalPlanId}),
+    ...(ticket.individualCheckout&&{individualCheckout:ticket.individualCheckout}),
     deposits: auditPayments(ticket.deposits,true), payments: auditPayments(ticket.payments),
   };
   if (ticket.cashTender) result.cashTender = ticket.cashTender;
@@ -517,6 +519,9 @@ export function buildOperationAudit(before, after, action, at, actor) {
     const original=row?.snapshot;
     details={target:row?.command.ticketId?target('ticket',row.command.ticketId,`伝票 No. ${original.ticketNumber} 返金承認`):target('settings','refund-approval','会計取消・返金の二者承認'),
       ...(original?.sourceDate&&{businessDate:original.sourceDate}),before:row?(old??null):{enabled:refundApprovalEnabled(before)},after:row??{enabled:refundApprovalEnabled(after)},reason:textReason(action.reason??row?.command.reason)};
+  } else if(stocktakeApprovalCommands.includes(action.type)){
+    if(action.type==='saveStocktakeApprovalSetting')details={target:target('settings','stocktake-approval','棚卸承認設定'),before:stocktakeApprovalEnabled(before),after:stocktakeApprovalEnabled(after),reason:textReason(action.reason)};
+    else{const row=action.type==='requestStocktake'?stocktakeEntries(after)[0]:stocktakeEntries(after).find(row=>row.id===action.requestId);details={target:target('stock',row.stockId,row.basis.name),before:action.type==='requestStocktake'?null:stocktakeEntries(before).find(entry=>entry.id===row.id),after:row,reason:textReason(action.reason)};}
   } else if(action.type==='savePayrollCarrySetting')details={target:target('settings','payroll-carry','確定給与の繰越設定'),before:before.payrollCarryEnabled===true,after:after.payrollCarryEnabled===true,reason:textReason(action.reason)};
   else if(terminalPaymentCommands.includes(action.type)){
     if(action.type==='saveTerminalPaymentControl')details={target:target('settings','terminal-payment-control','端末決済結果の確認'),before:before.terminalPaymentControl??{enabled:false},after:after.terminalPaymentControl,reason:action.reason};
@@ -618,7 +623,7 @@ export function buildOperationAudit(before, after, action, at, actor) {
     details={businessDate:refund.refundDate,target:target('ticket',action.ticketId,`伝票 No. ${refund.ticketNumber}`),
       before:{...ticketValues(old.ticket),line:auditLine(old.ticket.lines.find(row=>row.id===action.lineId))},
       after:{...ticketValues(current.ticket),line:auditLine(current.ticket.lines.find(row=>row.id===action.lineId)),
-        refund:{id:refund.id,originalDate:refund.date,date:refund.refundDate,payments:refund.refundPayments,...(refund.cashMovementId&&{cashMovementId:refund.cashMovementId})},
+        refund:{id:refund.id,originalDate:refund.date,date:refund.refundDate,payments:refund.refundPayments,...(refund.quantityChange&&{refundQuantity:refund.quantityChange.refundQuantity,remainingQuantity:refund.quantityChange.remainingQuantity,previousQuantity:refund.quantityChange.before.quantity}),...(refund.cashMovementId&&{cashMovementId:refund.cashMovementId})},
         stockMovements:auditMovements(before,after)},reason:textReason(action.reason)};
   } else if (action.type === 'correctSettledContents') {
     const old = findSettledCustomerTicket(before,action.ticketId);

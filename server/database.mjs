@@ -21,6 +21,34 @@ import { decodeStoreSections, encodeStoreSections, storeStorageUsage } from './s
 import { archiveIndexStatements,readArchive } from './archive-history.mjs';
 // A bounded tenth attempt allows a burst of ten compatible orders; non-order revisions still stop rebase.
 const maxOrderWriteRetries = 9;
+// A bounded advisory lane smooths bursts that happen to reach the same Worker
+// isolate. It stores ONLY short-lived contention metadata, never request I/O,
+// actor records, business state, or an operation promise. Every invocation
+// still reads and writes through its own D1 binding and database revision CAS.
+// Other isolates, an expired lane, or an aborted request simply use normal CAS.
+const localOrderLanes = new Map();
+const localLaneLimit = 128;
+const localLaneLeaseMs = 1_000;
+async function withLocalOrderLane(storeId, run) {
+  const token=Symbol(),began=Date.now();
+  for(let attempt=0; attempt<50; attempt++) {
+    const now=Date.now(),held=localOrderLanes.get(storeId);
+    if(!held||held.expires<=now) {
+      if(!held&&localOrderLanes.size>=localLaneLimit) {
+        for(const [id,lane] of localOrderLanes)if(lane.expires<=now)localOrderLanes.delete(id);
+        if(localOrderLanes.size>=localLaneLimit)return run(attempt>0);
+      }
+      localOrderLanes.set(storeId,{token,expires:now+localLaneLeaseMs});
+      try{return await run(attempt>0);}
+      finally{if(localOrderLanes.get(storeId)?.token===token)localOrderLanes.delete(storeId);}
+    }
+    if(now-began>=500)break;
+    // This timer belongs to the calling request; it does not await anything
+    // created by another request, and falls back after a bounded wait.
+    await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  return run(true);
+}
 const textEncoder = new TextEncoder();
 const automaticExtensionActor = Object.freeze({uid:'np-system:auto-extension',email:'自動延長（サーバー）'});
 
@@ -288,29 +316,49 @@ function storedState(rows, revision) {
   return stored;
 }
 
-async function snapshot(db, actor, storeId, since = null) {
+function snapshotStatement(db, actor, storeId, since = null, pendingOperation = null, afterFailedWrite = false) {
   // Both formats and the authorization decision share a single SQL read snapshot.
   // Unchanged polls do not join the section payloads at all.
-  const rows = await readRows(db, `WITH access AS (
-    SELECT s.id,s.revision,m.role,p.profile_id,h.source_revision AS archive_source_revision,h.archive_revision FROM np_stores s
+  // An operation's deduplication record and any intervening-order count can be
+  // read in that same snapshot. This avoids a series of separate D1 round trips
+  // each time a concurrent writer advances the store revision.
+  const lookup = pendingOperation ? `,o.actor_uid AS operation_actor_uid,o.fingerprint AS operation_fingerprint,
+    CASE WHEN s.revision > ? AND s.revision - ? <= ? THEN (
+      SELECT COUNT(*) FROM np_operations i WHERE i.store_id=s.id AND i.revision>?
+        AND i.revision<=s.revision AND i.operation='order') ELSE 0 END AS intervening_orders` : '';
+  const operationJoin = pendingOperation ? 'LEFT JOIN np_operations o ON o.store_id=s.id AND o.operation_id=?' : '';
+  const privateColumns = pendingOperation ? ',a.operation_actor_uid,a.operation_fingerprint,a.intervening_orders' : '';
+  const values = pendingOperation ? [pendingOperation.expectedRevision,pendingOperation.expectedRevision,orderConcurrencyWindow,pendingOperation.expectedRevision] : [];
+  return prepared(db, `WITH access AS (
+    SELECT s.id,s.revision,m.role,p.profile_id,h.source_revision AS archive_source_revision,h.archive_revision${lookup} FROM np_stores s
     JOIN np_store_access m ON m.store_id = s.id AND m.uid = ?
     LEFT JOIN np_member_role_profiles p ON p.store_id = m.store_id AND p.uid = m.uid
-    LEFT JOIN np_archive_projection h ON h.store_id=s.id WHERE s.id = ?
-  ) SELECT a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision,NULL AS section,c.position,c.payload FROM access a
+    LEFT JOIN np_archive_projection h ON h.store_id=s.id ${operationJoin} WHERE s.id = ?${afterFailedWrite?' AND changes() = 0':''}
+  ) SELECT a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision${privateColumns},NULL AS section,c.position,c.payload FROM access a
     LEFT JOIN np_state_chunks c ON c.store_id = a.id AND a.role IN ('admin','manager','staff','cast')
       AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?)
     UNION ALL
-    SELECT a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision,c.section,c.position,c.payload FROM access a
+    SELECT a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision${privateColumns},c.section,c.position,c.payload FROM access a
     JOIN np_state_sections c ON c.store_id = a.id AND a.role IN ('admin','manager','staff','cast')
       AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?)
-    ORDER BY section,position`, actor.uid,storeId,since,since,since,since);
+    ORDER BY section,position`, ...values,actor.uid,...(pendingOperation?[pendingOperation.operationId]:[]),storeId,since,since,since,since);
+}
+
+function parseSnapshot(rows, since, pendingOperation) {
   const membership = memberRequired(rows[0]);
   const { revision, role } = membership;
   const profile = profileResponse(membership);
-  if (!canOperate(role)) return { restricted: true, role, revision, ...profile };
+  const operationInfo = pendingOperation ? {recorded:membership.operation_actor_uid == null ? null :
+    {actor_uid:membership.operation_actor_uid,fingerprint:membership.operation_fingerprint},interveningOrders:membership.intervening_orders} : {};
+  if (!canOperate(role)) return { restricted: true, role, revision, ...profile,...operationInfo };
   if (since === revision && role !== 'cast') return { unchanged: true, role, revision, ...profile };
   const stored = storedState(rows,revision);
-  return { state:stored?.state ?? createDemo('closed'),revision,role,storage:stored?.storage ?? null,...profile };
+  return { state:stored?.state ?? createDemo('closed'),revision,role,storage:stored?.storage ?? null,...profile,...operationInfo };
+}
+
+async function snapshot(db, actor, storeId, since = null, pendingOperation = null) {
+  const {results} = await snapshotStatement(db,actor,storeId,since,pendingOperation).all();
+  return parseSnapshot(results??[],since,pendingOperation);
 }
 
 export async function readSettlementFacts(db,actor,storeId,{start,end}={}) {
@@ -326,7 +374,10 @@ export function listArchiveHistory(db,actor,storeId,filters={}) {
 }
 
 function visibleSnapshot(result, actorUid) {
-  if (result.restricted || result.unchanged) return result;
+  if (result.restricted || result.unchanged) {
+    const {recorded,interveningOrders,...response} = result;
+    return response;
+  }
   const state = { ...result.state };
   delete state.auditLog;
   if (result.profileId && getCustomRole(state,result.profileId)?.base !== result.role) {
@@ -453,17 +504,32 @@ const currentOperation = `EXISTS (SELECT 1 FROM np_operations o JOIN np_stores s
 function writeSnapshot(db, storeId, state, storage, previousStorage, revision, conditionArgs,previousState) {
   const statements = [];
   const previous = previousStorage?.format === 2 ? previousStorage.fields : new Map();
+  // Keep D1 statements bounded by both its parameter count and payload size.
+  // Multiple small sections normally change together (orders, stock, movement,
+  // settlements). One guarded upsert for that group avoids per-section overhead.
+  let changed = [], changedBytes = 0;
+  const flush = () => {
+    if (!changed.length) return;
+    const values = changed.map(() => '(?,?,?)').join(',');
+    statements.push(prepared(db,`INSERT INTO np_state_sections (store_id,section,position,payload)
+      SELECT ?,column1,column2,column3 FROM (VALUES ${values}) WHERE ${currentOperation}
+      ON CONFLICT (store_id,section,position) DO UPDATE SET payload = excluded.payload`,
+      storeId,...changed.flat(),...conditionArgs));
+    changed = []; changedBytes = 0;
+  };
   for (const [section,pieces] of storage.fields) {
     const before = previous.get(section) ?? [];
     for (const [position,payload] of pieces.entries()) {
       if (payload === before[position]) continue;
-      statements.push(prepared(db,`INSERT INTO np_state_sections (store_id,section,position,payload)
-        SELECT ?,?,?,? WHERE ${currentOperation} ON CONFLICT (store_id,section,position) DO UPDATE SET payload = excluded.payload`,
-      storeId,section,position,payload,...conditionArgs));
+      // The conservative UTF-8 upper bound avoids repeatedly encoding chunks.
+      const bytes = (section.length + payload.length) * 3 + 32;
+      if (changed.length >= 28 || changedBytes + bytes > 750_000) flush();
+      changed.push([section,position,payload]);changedBytes+=bytes;
     }
     if (pieces.length < before.length) statements.push(prepared(db,`DELETE FROM np_state_sections
       WHERE store_id = ? AND section = ? AND position >= ? AND ${currentOperation}`,storeId,section,pieces.length,...conditionArgs));
   }
+  flush();
   for (const section of previous.keys()) {
     if (!storage.fields.has(section)) statements.push(prepared(db,`DELETE FROM np_state_sections
       WHERE store_id = ? AND section = ? AND ${currentOperation}`,storeId,section,...conditionArgs));
@@ -562,9 +628,10 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     400, 'invalid-operation-id', '操作番号が無効です。');
   requireCondition(Number.isSafeInteger(expectedRevision) && expectedRevision >= 0,
     400, 'invalid-revision', '保存番号が無効です。');
-  const current = observed ?? await snapshot(db, actor, storeId);
   const scheduled = actor === automaticExtensionActor;
-  const recorded = await operationLog(db, storeId, operationId);
+  const pendingOperation = {operationId,expectedRevision};
+  const current = observed ?? await snapshot(db, actor, storeId,null,pendingOperation);
+  const recorded = Object.hasOwn(current,'recorded') ? current.recorded : await operationLog(db, storeId, operationId);
   // Acknowledging a committed retry uses the operator's current store read access.
   if (!recorded || recorded.actor_uid !== actor.uid) {
     if (operation === 'migrate') adminRequired(current);
@@ -603,12 +670,21 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
         '別の端末が更新しました。最新の内容を確認してからもう一度操作してください。');
     }
   };
-  if (!canRebaseOrder || current.revision === expectedRevision
-    || !await hasOnlyInterveningOrders(db,storeId,expectedRevision,current.revision)) checkRevision(current.revision);
+  const onlyOrders = () => Object.hasOwn(current,'interveningOrders') ?
+    current.revision > expectedRevision && current.revision - expectedRevision <= orderConcurrencyWindow &&
+    current.interveningOrders === current.revision - expectedRevision : hasOnlyInterveningOrders(db,storeId,expectedRevision,current.revision);
+  if (!canRebaseOrder || current.revision === expectedRevision || !await onlyOrders()) checkRevision(current.revision);
   if (due && !syncExtensions) {
     await saveAutoExtensionSync(db, actor, storeId, current, now);
     throw new ApiError(409, 'auto-extension-updated', '自動延長で伝票が更新されました。伝票を開き直して金額を確認してください。');
   }
+  // Only already-authorized, online plain orders may use the local hint. A
+  // waiter re-reads the authorized database state before applying anything.
+  if(canRebaseOrder&&!observed)return withLocalOrderLane(storeId,async waited=>{
+    const latest=waited?await snapshot(db,actor,storeId,null,pendingOperation):current;
+    if(waited&&latest.recorded?.actor_uid!==actor.uid)checkAccess(latest.role,latest.profileId);
+    return saveOperation(db,actor,storeId,command,latest,undefined,orderRetries);
+  });
   const operator = { id: actor.uid, label: actor.email, role: current.role, ...(current.profileId && {profileId:current.profileId}) };
   const castBinding = operation === 'command' && value.type === 'bindCastAccount';
   const staffBinding = operation === 'command' && value.type === 'bindStaffPayrollAccount';
@@ -689,29 +765,44 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     operationId,now,condition:currentOperation,conditionArgs,
   }));
   statements.push(...writeSnapshot(db,storeId,next,storage,current.storage,revision,conditionArgs,current.state));
+  // In the same atomic batch as the compare-and-swap, collect the winning
+  // snapshot only if the final revision update changed no rows. The read is an
+  // optimization, not authority to write: all retries repeat membership and
+  // command guards with the new revision. Missing reads use the normal fallback.
+  const captureRetry = canRebaseOrder && orderRetries > 0;
+  if(captureRetry)statements.push(snapshotStatement(db,actor,storeId,null,pendingOperation,true));
   const results = await db.batch(statements);
   if (results[0]?.meta?.changes && storeStorageUsage(storage).warning && !storeStorageUsage(current.storage)?.warning) {
     console.warn(JSON.stringify({event:'store_storage_warning',storeId,...storeStorageUsage(storage)}));
   }
   if (scheduled) return {changed:Boolean(results[0]?.meta?.changes)};
   if (!results[0]?.meta?.changes) {
+    if (canRebaseOrder && orderRetries > 0) {
+      // One atomic authorized read replaces the previous sequence of operation,
+      // membership, state and order-window reads after an optimistic write loses.
+      const currentRows = captureRetry ? results.at(-1)?.results : null;
+      const latest = currentRows?.length ? parseSnapshot(currentRows,null,pendingOperation) : await snapshot(db,actor,storeId,null,pendingOperation);
+      if (matchingOperation(latest.recorded,actor,fingerprint)) return readVisibleState(db,actor,storeId);
+      checkAccess(latest.role,latest.profileId);
+      if(latest.revision > current.revision && latest.revision - expectedRevision <= orderConcurrencyWindow)
+        return saveOperation(db,actor,storeId,command,latest,undefined,orderRetries - 1);
+      checkRevision(latest.revision);
+      throw new ApiError(409, 'revision-conflict', '更新が重なりました。最新の内容を確認してください。');
+    }
     if (matchingOperation(await operationLog(db, storeId, operationId), actor, fingerprint) || syncExtensions) {
       return readVisibleState(db, actor, storeId);
     }
     const fresh = memberRequired(await findMembership(db, actor, storeId));
     checkAccess(fresh.role,fresh.profile_id ?? undefined);
-    if (canRebaseOrder && orderRetries > 0 && fresh.revision > current.revision
-      && fresh.revision - expectedRevision <= orderConcurrencyWindow) {
-      const latest = await snapshot(db,actor,storeId);
-      checkAccess(latest.role,latest.profileId);
-      return saveOperation(db,actor,storeId,command,latest,undefined,orderRetries - 1);
-    }
     checkRevision(fresh.revision);
     await requireBindableMember();
     requireCondition(!rolePolicyChange,409,'role-in-use','メンバーや招待に使われているカスタム役職は削除・基本役職の変更ができません。');
     throw new ApiError(409, 'revision-conflict', '更新が重なりました。最新の内容を確認してください。');
   }
-  return readVisibleState(db, actor, storeId);
+  // Reauthorize at the committed revision as before. If no other write occurred,
+  // there is no reason to transfer and decode the snapshot we just encoded.
+  const confirmed=await snapshot(db,actor,storeId,revision);
+  return visibleSnapshot(confirmed.unchanged ? {state:next,storage,revision,role:confirmed.role,...(confirmed.profileId&&{profileId:confirmed.profileId})} : confirmed,actor.uid);
 }
 
 export function applyCommand(db, actor, storeId, { operationId, command, expectedRevision, allowConcurrentOrder }) {

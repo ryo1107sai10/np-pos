@@ -547,6 +547,7 @@
   :where(html[data-theme="dark"]) .ops-practice-steps li[aria-current="step"] { border-color: #2763af; color: #b5d4ff; }
   :where(html[data-theme="dark"]) .ops-practice-steps .is-complete { color: #a0e5cb; border-color: #3a6e60; }
   :where(html[data-theme="dark"]) .rotation-list small { color: var(--muted); }
+  :where(html[data-theme="dark"]) .individual-checkout-panel { background: var(--panel); }
   /* customer-ui.css */
   :where(html[data-theme="dark"]) .customer-workspace-nav { border-color: #405e87; background: #202b40ad; box-shadow: 0 4px 15px #060c180e; }
   :where(html[data-theme="dark"]) .customer-workspace-nav .btn:not([aria-current]) { background: transparent; border-color: transparent; box-shadow: none; }

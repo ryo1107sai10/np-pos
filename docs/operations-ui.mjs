@@ -12,6 +12,7 @@ const omittedAuditFields = new Set(['receivable', 'receivableSales', 'recoveries
 const roles = { admin: '店舗管理者', manager: 'マネージャー', staff: 'スタッフ', cast:'キャスト' };
 
 const auditLabels = {
+  saveStocktakeApprovalSetting:'棚卸二者承認の設定',requestStocktake:'棚卸の申請',reviewStocktake:'棚卸の審査・反映',
   setMenuSoldOut:'本日の売切設定',
   saveSupplier:'仕入先の登録・訂正', requestPurchaseOrder:'発注申請', approvePurchaseOrder:'発注承認',
   cancelPurchaseOrder:'発注取消', receivePurchaseOrder:'発注の入庫',cancelPurchaseReceipt:'発注入庫取消',
