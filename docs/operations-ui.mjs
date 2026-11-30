@@ -18,7 +18,7 @@ const auditLabels = {
   cancelPurchaseOrder:'発注取消', receivePurchaseOrder:'発注の入庫',cancelPurchaseReceipt:'発注入庫取消',
   discount: '値引き', discountRequest: '値引き申請', approveDiscount: '値引き承認', rejectDiscount: '値引き却下',
   adjustPersonalSales: '個人売上の調整',
-  splitTicket:'伝票分割',mergeTicket:'伝票統合',cancelLine: '注文取消', void: '伝票取消', settle: '会計確定', cancelSettlement: '会計取消', reopenTicket: '伝票の再オープン',
+  splitTicket:'伝票分割',mergeTicket:'伝票統合',partialSettleTicket:'同卓先行会計',cancelLine: '注文取消', void: '伝票取消', settle: '会計確定', cancelSettlement: '会計取消', reopenTicket: '伝票の再オープン',
   correctSettledTicketPayments: '会計済み伝票の支払方法訂正',
   refundSettledLine:'会計の部分返金',enableRefundApproval:'返金二者承認の有効化',requestRefundApproval:'返金・会計取消の承認依頼',reviewRefundApproval:'返金・会計取消の審査',executeRefundApproval:'返金承認の実行',
   correctSettledContents:'会計済み伝票の注文・値引き訂正',

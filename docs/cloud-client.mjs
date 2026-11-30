@@ -4,6 +4,7 @@ import { getCastDutyMode } from './cast-duty.mjs';
 import { createOfflineWorkspace, offlineWorkspaceLifetime, openOfflineWorkspaceCache, restoreOfflineExtras, sealOfflineExtras, usableOfflineWorkspace } from './offline-snapshot.mjs';
 import { roleAllowsCommand } from './role-policy.mjs';
 import { isConcurrentOrder, orderConcurrencyWindow } from './order-concurrency.mjs';
+import {isRevisionStream,readRevisionStream} from './revision-stream.mjs';
 
 const authSDK = 'https://www.gstatic.com/firebasejs/13.3.0/';
 const conflictMessage = '別の端末でデータが更新されました。最新の内容を確認し、操作をやり直してください。';
@@ -26,6 +27,12 @@ const authMessages = {
   'auth/network-request-failed': '通信が切断されました。接続を確認してください。',
   'auth/too-many-requests': '時間をおいてからもう一度お試しください。',
   'auth/operation-not-allowed': 'この方法でのログインは現在利用できません。',
+  'auth/invalid-verification-code': '認証アプリの確認コードを確認してください。',
+  'auth/code-expired': '認証コードの有効期限が切れました。新しいコードを入力してください。',
+  'auth/invalid-multi-factor-session': '本人確認の有効期限が切れました。最初からやり直してください。',
+  'auth/multi-factor-info-not-found': '認証方法が変更されました。最初からやり直してください。',
+  'auth/multi-factor-auth-required': '二段階認証が必要です。対応する公開設定または認証方法を確認してください。',
+  'auth/requires-recent-login': '安全のため、もう一度本人確認を行ってください。',
 };
 
 export class CloudError extends Error {
@@ -70,7 +77,7 @@ function endpointFor(apiBase) {
   return base.endsWith('/api') ? base : `${base}/api`;
 }
 
-export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
+export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabled=false } = {}, {
   onChange = () => {},
   pollMs = 6500,
   revisionWaitMs = 8000,
@@ -91,6 +98,8 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     user: null, userVerified: false, stores: [], store: null, state: null, revision: null, storage: null,
     restricted: false, pending: 0, waiting: [], pendingVolatile: false, conflict: '', error: '',
     coldOffline: false, offlineSavedAt: null, offlineExpiresAt: null,
+    mfaEnabled:mfaEnabled===true, mfaSupported:false, mfaEnrollmentSupported:false,
+    mfaChallenge:null,mfaEnrollment:null,mfaFactorCount:0,mfaProviders:[],
   };
   let sdk;
   let auth;
@@ -107,12 +116,89 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
   let revisionWait;
   let ended = false;
   let workspaceLocked = false;
+  let pendingMfa=null,mfaTimer,mfaEpoch=0;
 
   const patch = (next) => {
     if (Object.keys(next).every((key) => current[key] === next[key])) return;
     current = { ...current, ...next };
     onChange(current);
   };
+
+  const totpSignInSupported=()=>current.mfaEnabled&&typeof sdk?.getMultiFactorResolver==='function'
+    &&typeof sdk?.TotpMultiFactorGenerator?.assertionForSignIn==='function';
+  const totpEnrollmentSupported=()=>totpSignInSupported()&&typeof sdk?.multiFactor==='function'
+    &&typeof sdk?.TotpMultiFactorGenerator?.generateSecret==='function'&&typeof sdk?.TotpMultiFactorGenerator?.assertionForEnrollment==='function';
+  function mfaFactors(user){
+    try{return user&&current.mfaEnabled&&sdk?.multiFactor?sdk.multiFactor(user).enrolledFactors??[]:[];}catch{return null;}
+  }
+  function cancelMfa(mode){
+    if(mode&&pendingMfa?.mode!==mode)return;
+    ++mfaEpoch;clearTimeout(mfaTimer);
+    if(pendingMfa?.busy)pendingMfa.cancelled=true;
+    else pendingMfa=null;
+    patch({mfaChallenge:null,mfaEnrollment:null});
+  }
+  function armMfa(session,view){
+    pendingMfa=session;
+    patch(session.mode==='enroll'?{mfaEnrollment:view,mfaChallenge:null}:{mfaChallenge:view,mfaEnrollment:null});
+    clearTimeout(mfaTimer);
+    mfaTimer=setTimeout(()=>{if(pendingMfa===session)cancelMfa(session.mode);},Math.max(0,session.expiresAt-now()));
+    mfaTimer.unref?.();
+  }
+  function requireMfa(mode){
+    const session=pendingMfa;
+    if(!session||session.mode!==mode||session.cancelled||session.expiresAt<=now()){
+      if(session?.mode===mode)cancelMfa(mode);
+      throw new CloudError('mfa-expired','本人確認の有効期限が切れました。最初からやり直してください。');
+    }
+    if(session.busy)throw new CloudError('mfa-busy','確認中です。完了をお待ちください。');
+    return session;
+  }
+  function beginMfaChallenge(error,mode,epoch,uid=null,hadAccount=false){
+    if(error?.code!=='auth/multi-factor-auth-required')throw error;
+    if(epoch!==mfaEpoch||ended)throw new CloudError('mfa-cancelled','本人確認を取り消しました。');
+    if(!totpSignInSupported())throw new CloudError('mfa-unsupported','この公開設定では二段階認証を利用できません。管理者に確認してください。');
+    const resolver=sdk.getMultiFactorResolver(auth,error),factorId=sdk.TotpMultiFactorGenerator.FACTOR_ID??'totp';
+    const hints=resolver.hints.filter(hint=>hint.factorId===factorId&&typeof hint.uid==='string').map((hint,index)=>({id:hint.uid,label:String(hint.displayName||'認証アプリ '+(index+1)).slice(0,120)}));
+    if(!hints.length)throw new CloudError('mfa-unsupported','登録済みの認証方法に対応していません。管理者に確認してください。');
+    const expiresAt=now()+5*60_000;
+    armMfa({mode,resolver,hints,uid,hadAccount,expiresAt,busy:false,cancelled:false},{id:epoch,mode,hints,expiresAt});
+    return null;
+  }
+  function validMfaCode(code,length=6){
+    return typeof code==='string'&&code.length===length&&/^\d+$/.test(code);
+  }
+  async function resolveMfa(mode,{factorId,code}){
+    const session=requireMfa(mode);
+    if(!session.hints.some(hint=>hint.id===factorId)||!validMfaCode(code))
+      throw new CloudError('mfa-invalid','認証方法と6桁のコードを確認してください。');
+    if(mode==='device'&&!workspaceLocked)throw new CloudError('mfa-cancelled','画面ロックの本人確認をやり直してください。');
+    session.busy=true;
+    try{
+      const assertion=sdk.TotpMultiFactorGenerator.assertionForSignIn(factorId,code);
+      const result=await session.resolver.resolveSignIn(assertion);
+      if(session.cancelled||session.expiresAt<=now()||ended||pendingMfa!==session){
+        if(mode==='signin'||!session.hadAccount)await sdk.signOut(auth);
+        throw new CloudError('mfa-cancelled','本人確認を取り消したか、有効期限が切れました。');
+      }
+      if(mode==='device'&&(result.user.uid!==session.uid||!result.user.emailVerified||!workspaceLocked)){
+        if(!session.hadAccount)await sdk.signOut(auth);
+        throw new CloudError('device-account-mismatch','画面ロックを設定したアカウントで本人確認してください。');
+      }
+      session.busy=false;cancelMfa(mode);
+      await handleAuth(result.user);
+      return mode==='device'?result.user.uid:null;
+    }catch(error){
+      if(session.cancelled||session.expiresAt<=now()||['auth/invalid-multi-factor-session','auth/multi-factor-info-not-found','auth/session-expired','auth/invalid-session-info'].includes(error.code)){
+        session.busy=false;cancelMfa(mode);
+        if(!session.cancelled&&session.expiresAt<=now())throw new CloudError('mfa-expired','本人確認の有効期限が切れました。最初からやり直してください。');
+      }
+      throw authError(error);
+    }finally{
+      session.busy=false;
+      if(session.cancelled&&pendingMfa===session)cancelMfa(mode);
+    }
+  }
 
   function clearStore() {
     stopRevisionWait();
@@ -201,7 +287,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     if (workspaceLocked) throw new CloudError('device-locked', '画面ロックを解除してから操作してください。', 423);
   }
 
-  async function request(path, { method = 'GET', body, actor = requireActor(), signal } = {}) {
+  async function request(path, { method = 'GET', body, actor = requireActor(), signal, eventStream=false } = {}) {
     assertWorkspaceUnlocked();
     const controller = new AbortController();
     const cancel = () => controller.abort();
@@ -215,12 +301,20 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       if (auth?.currentUser?.uid !== actor.uid) throw new CloudError('auth-required', 'ログインし直してください。');
       response = await fetchImpl(`${endpoint}${path}`, {
         method,
-        headers: { Authorization: `Bearer ${idToken}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        headers: { Authorization: `Bearer ${idToken}`, ...(body ? { 'Content-Type': 'application/json' } : {}), ...(eventStream&&{Accept:'text/event-stream'}) },
         ...(body ? { body: JSON.stringify(body) } : {}),
         cache: 'no-store',
         credentials: 'omit',
         signal: controller.signal,
       });
+      if(response.ok&&eventStream&&isRevisionStream(response)){
+        let result;
+        try{result=await readRevisionStream(response,{signal:controller.signal});}
+        catch{throw new CloudError('invalid-event-stream','同期ストリームを読み取れませんでした。');}
+        if(result.kind==='access-denied')throw new CloudError('store-access','この店舗へのアクセス権がありません。',403);
+        if(result.kind==='unavailable')throw new CloudError('event-stream-unavailable','同期ストリームに接続できませんでした。');
+        return result;
+      }
       const payload = response.status === 204 ? {} : await response.json().catch(() => ({}));
       if (!response.ok) {
         const info = payload.error;
@@ -330,12 +424,20 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
 
   async function handleAuth(user) {
     if (ended) return;
+    // Only the explicit resolver continuation may publish a completed MFA
+    // sign-in; an observer cannot race a cancelled/expired resolver.
+    if(pendingMfa?.busy&&pendingMfa.mode!=='enroll')return;
+    if(auth&&(user?.uid??null)!==(auth.currentUser?.uid??null))return;
     const previous = current.user?.uid;
     const actor = summaryUser(user);
+    if(pendingMfa?.mode==='enroll'&&pendingMfa.uid!==actor?.uid)cancelMfa('enroll');
+    const factors=mfaFactors(user);
     if (previous && (previous !== actor?.uid || !actor.emailVerified)) void clearOfflineSnapshot();
     if (!actor || actor.uid !== previous || !actor.emailVerified) clearStore();
     patch({
       user: actor, userVerified: actor?.emailVerified ?? false, error: '',
+      mfaFactorCount:factors===null?null:factors.length,
+      mfaProviders:current.mfaEnabled?Array.from(new Set((user?.providerData??[]).map(row=>row.providerId).filter(provider=>['password','google.com'].includes(provider)))):[],
       ...(!activeScope && { status: !actor ? 'signed-out' : actor.emailVerified ? 'ready' : 'needs-verification' }),
       ...(actor?.uid !== previous && { stores: [] }),
     });
@@ -358,6 +460,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       try {
         sdk = await firebaseLoader();
         if (ended) return current;
+        patch({mfaSupported:totpSignInSupported(),mfaEnrollmentSupported:totpEnrollmentSupported()});
         const name = 'np-pos-cloud';
         const instance = sdk.getApps().find((app) => app.name === name) ?? sdk.initializeApp(firebase, name);
         auth = sdk.getAuth(instance);
@@ -439,7 +542,20 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     try{
       const query=new URLSearchParams({after:String(cursor),role,wait:String(wait)});
       if(profileId)query.set('profile',profileId);
-      const result=await request(`${storePath(scope)}/events?${query}`,{signal:controller.signal});
+      const streamSupported=typeof globalThis.ReadableStream==='function'&&Date.now()>=(scope.eventsStreamRetryAt??0);
+      let result;
+      const started=Date.now();
+      if(streamSupported){
+        try{result=await request(`${storePath(scope)}/events?${query}`,{signal:controller.signal,eventStream:true});}
+        catch(error){
+          if(stopped()||[401,403,404,429].includes(error.status))throw error;
+          // Older/proxied deployments or a corrupt stream retain the bounded
+          // authorized JSON long poll; avoid rapid retries of a broken stream.
+          scope.eventsStreamRetryAt=Date.now()+60_000;
+          query.set('wait',String(Math.max(0,wait-(Date.now()-started))));
+          result=await request(`${storePath(scope)}/events?${query}`,{signal:controller.signal});
+        }
+      }else result=await request(`${storePath(scope)}/events?${query}`,{signal:controller.signal});
       if(stopped()||takingOrder||writingQueue||(scope.queue.length&&!current.conflict)||current.revision!==cursor||
         current.store.role!==role||current.store.profileId!==profileId)return;
       if(result.kind==='reset'){
@@ -677,12 +793,12 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     }
   }
 
-  async function queueOrSend(route, data,{onEnqueued}={}) {
+  async function queueOrSend(route, data,{onEnqueued,operationId=globalThis.crypto.randomUUID()}={}) {
     assertWorkspaceUnlocked();
     const scope = activeScope;
     assertScope(scope);
     if (!scope.cold) requireActor();
-    const operationId = globalThis.crypto.randomUUID();
+    if(typeof operationId!=='string'||!/^[a-f0-9-]{36}$/i.test(operationId))throw new CloudError('invalid-operation','操作番号を確認してください。');
     if (takingOrder || writingQueue || current.conflict) throw new CloudError('sync-pending', lockedMessage);
     stopRevisionWait();
     const durable = route === 'commands' && offlineCommands.has(data.command?.type) && !isDutyOrder(data.command)
@@ -735,7 +851,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       && command.items?.some(({castIds}) => castIds?.length);
   }
 
-  function submit(command, expectedRevision = current.revision,{onEnqueued}={}) {
+  function submit(command, expectedRevision = current.revision,{onEnqueued,operationId}={}) {
     assertScope(activeScope);
     if (current.restricted || !current.state) throw new CloudError('store-restricted', 'この権限では営業データを変更できません。');
     const canCheckNewerOrders = expectedRevision > 0 && expectedRevision < current.revision && !current.pending
@@ -746,7 +862,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     if (activeScope.cold) validateColdCommand(command);
     if (!isOnline() && isDutyOrder(command)) throw new CloudError('offline-command',dutyOfflineMessage);
     if (!isOnline() && !offlineRoleAllows(command)) throw new CloudError('offline-command', 'この操作にはインターネット接続が必要です。');
-    return queueOrSend('commands', { command: structuredClone(command), expectedRevision },{onEnqueued});
+    return queueOrSend('commands', { command: structuredClone(command), expectedRevision },{onEnqueued,operationId});
   }
 
   function offlineRoleAllows(command) {
@@ -808,6 +924,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
 
   function dispose() {
     ended = true;
+    cancelMfa();
     clearTimeout(timer);
     detachAuth?.();
     globalThis.removeEventListener?.('online', onConnectivity);
@@ -815,7 +932,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     globalThis.removeEventListener?.('beforeunload', onPendingExit);
     globalThis.document?.removeEventListener('visibilitychange', onConnectivity);
     clearStore();
-    patch({ user: null, userVerified: false, stores: [] });
+    patch({ user: null, userVerified: false, stores: [],mfaFactorCount:0,mfaProviders:[] });
   }
 
   return {
@@ -829,6 +946,8 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     async setWorkspaceLocked(locked) {
       if (workspaceLocked === locked) return;
       workspaceLocked = locked;
+      if(locked&&pendingMfa?.mode!=='device')cancelMfa();
+      if(!locked&&pendingMfa?.mode==='device')cancelMfa('device');
       stopRevisionWait();
       schedule(0);
       if (locked || activeScope || !current.userVerified) return;
@@ -841,12 +960,14 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     async verifyDeviceLockAccount(uid, { method, email, password }) {
       if (!workspaceLocked) throw new CloudError('not-device-locked', '画面はすでにロック解除されています。');
       return login(async () => {
+        if(pendingMfa?.busy)throw new CloudError('mfa-busy','本人確認中です。');
+        cancelMfa();const epoch=mfaEpoch;
         const account = auth.currentUser;
         if (account && account.uid !== uid) {
           throw new CloudError('device-account-mismatch', '画面ロックを設定したアカウントで本人確認してください。');
         }
         let result;
-        if (method === 'google') {
+        try{if (method === 'google') {
           const provider = new sdk.GoogleAuthProvider();
           provider.setCustomParameters({ prompt: 'select_account' });
           result = account ? await sdk.reauthenticateWithPopup(account, provider) : await sdk.signInWithPopup(auth,provider);
@@ -854,7 +975,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
           const address = email.trim();
           result = account ? await sdk.reauthenticateWithCredential(account, sdk.EmailAuthProvider.credential(address, password))
             : await sdk.signInWithEmailAndPassword(auth, address, password);
-        }
+        }}catch(error){return beginMfaChallenge(error,'device',epoch,uid,Boolean(account));}
         if (result.user.uid !== uid || !result.user.emailVerified) {
           if (!account) await sdk.signOut(auth);
           throw new CloudError('device-account-mismatch', '画面ロックを設定したアカウントで本人確認してください。');
@@ -865,20 +986,78 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     },
     async signInGoogle() {
       return login(async () => {
+        if(pendingMfa?.busy)throw new CloudError('mfa-busy','本人確認中です。');
+        cancelMfa();const epoch=mfaEpoch;
         const provider = new sdk.GoogleAuthProvider();
         provider.setCustomParameters({ prompt: 'select_account' });
-        const { user } = await sdk.signInWithPopup(auth, provider);
-        await handleAuth(user);
+        try{const { user } = await sdk.signInWithPopup(auth, provider);await handleAuth(user);}
+        catch(error){return beginMfaChallenge(error,'signin',epoch);}
       });
     },
     async signInEmail(email, password) {
       return login(async () => {
-        const { user } = await sdk.signInWithEmailAndPassword(auth, email.trim(), password);
-        await handleAuth(user);
+        if(pendingMfa?.busy)throw new CloudError('mfa-busy','本人確認中です。');
+        cancelMfa();const epoch=mfaEpoch;
+        try{const { user } = await sdk.signInWithEmailAndPassword(auth, email.trim(), password);await handleAuth(user);}
+        catch(error){return beginMfaChallenge(error,'signin',epoch);}
+      });
+    },
+    cancelMfa,
+    resolveMfaSignIn(input){return login(()=>resolveMfa('signin',input));},
+    resolveDeviceMfa(input){return login(()=>resolveMfa('device',input));},
+    beginMfaEnrollment({method,password}){
+      return login(async()=>{
+        assertWorkspaceUnlocked();assertNoPending();
+        if(!totpEnrollmentSupported()||pendingMfa?.busy)throw new CloudError('mfa-unsupported','この公開設定では認証アプリを登録できません。');
+        const user=requireActor(),uid=user.uid;
+        if(mfaFactors(user)?.length!==0)throw new CloudError('mfa-already-enrolled','登録済みの認証方法があります。管理者に確認してください。');
+        if(!current.mfaProviders.includes(method==='google'?'google.com':'password'))throw new CloudError('mfa-unsupported','本人確認に利用するサインイン方法を選び直してください。');
+        cancelMfa();const epoch=mfaEpoch;
+        let result;
+        if(method==='google'){
+          const provider=new sdk.GoogleAuthProvider();provider.setCustomParameters({prompt:'select_account'});
+          result=await sdk.reauthenticateWithPopup(user,provider);
+        }else result=await sdk.reauthenticateWithCredential(user,sdk.EmailAuthProvider.credential(user.email,password));
+        if(result.user.uid!==uid||auth.currentUser?.uid!==uid||!auth.currentUser.emailVerified||mfaFactors(auth.currentUser)?.length!==0||epoch!==mfaEpoch||workspaceLocked||ended)
+          throw new CloudError('mfa-cancelled','本人確認が変更されました。最初からやり直してください。');
+        const session=await sdk.multiFactor(auth.currentUser).getSession();
+        const secret=await sdk.TotpMultiFactorGenerator.generateSecret(session);
+        if(auth.currentUser?.uid!==uid||epoch!==mfaEpoch||workspaceLocked||ended||typeof secret.secretKey!=='string'||!secret.secretKey||secret.secretKey.length>1024||secret.codeLength!==6)
+          throw new CloudError('mfa-cancelled','認証アプリの登録情報を確認できませんでした。');
+        const sdkDeadline=Date.parse(secret.enrollmentCompletionDeadline);
+        const expiresAt=Math.min(now()+5*60_000,Number.isFinite(sdkDeadline)?sdkDeadline:0);
+        if(expiresAt<=now())throw new CloudError('mfa-expired','登録の有効期限が切れました。');
+        armMfa({mode:'enroll',uid,secret,expiresAt,busy:false,cancelled:false},{id:epoch,secretKey:secret.secretKey,expiresAt,codeLength:secret.codeLength,
+          algorithm:secret.hashingAlgorithm,interval:secret.codeIntervalSeconds});
+      });
+    },
+    completeMfaEnrollment(code){
+      return login(async()=>{
+        assertWorkspaceUnlocked();
+        const session=requireMfa('enroll'),user=requireActor();
+        if(user.uid!==session.uid||mfaFactors(user)?.length!==0||!validMfaCode(code,session.secret.codeLength))throw new CloudError('mfa-invalid','本人確認と6桁の確認コードを確認してください。');
+        session.busy=true;
+        let enrolled=false;
+        try{
+          const assertion=sdk.TotpMultiFactorGenerator.assertionForEnrollment(session.secret,code);
+          await sdk.multiFactor(user).enroll(assertion,'NP POS 認証アプリ');
+          enrolled=true;
+        }catch(error){
+          if(['auth/invalid-multi-factor-session','auth/session-expired','auth/invalid-session-info','auth/requires-recent-login'].includes(error.code)||session.expiresAt<=now())cancelMfa('enroll');
+          throw error;
+        }finally{
+          session.busy=false;
+          if(enrolled||session.cancelled)cancelMfa('enroll');
+        }
+        // Enrollment is a completed provider action; never retry it after
+        // a token-refresh failure. Refresh the account before another attempt.
+        try{await sdk.reload(user);await user.getIdToken(true);await handleAuth(auth.currentUser);}
+        catch{patch({mfaFactorCount:null});throw new CloudError('mfa-refresh','登録の結果を確認するため、再度サインインしてください。');}
       });
     },
     async registerEmail(email, password) {
       return login(async () => {
+        cancelMfa();
         const { user } = await sdk.createUserWithEmailAndPassword(auth, email.trim(), password);
         await handleAuth(user);
         await sdk.sendEmailVerification(user);
@@ -903,6 +1082,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     },
     async signOut(options) {
       await leaveStore(options);
+      cancelMfa();
       patch({ user: null, userVerified: false, stores: [], status: 'signed-out', error: '' });
       if (auth) await sdk.signOut(auth);
     },
@@ -951,6 +1131,22 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
       for(const [key,value] of Object.entries({before,after,start,end,revision}))if(value!=null)query.set(key,String(value));
       const result=await request(`${storePath(scope)}/archive${date?`/${encodeURIComponent(date)}`:''}?${query}`);
       assertScope(scope);assertAdmin();
+      return result;
+    },
+    async listClosedLedger({date,kind='day',record,after,revision,limit=30}={}) {
+      const scope=activeScope;assertScope(scope);
+      const roleSerial=scope.roleSerial;
+      const assertAdmin=()=>{
+        assertWorkspaceUnlocked();
+        if(current.store?.role!=='admin'||current.restricted||roleSerial!==scope.roleSerial||scope.cold)throw new CloudError('forbidden','締め済み伝票の表示には店舗管理者の権限が必要です。',403);
+      };
+      assertAdmin();
+      const query=new URLSearchParams({kind,limit:String(limit)});
+      for(const [key,value] of Object.entries({record,after,revision}))if(value!=null)query.set(key,String(value));
+      const result=await request(`${storePath(scope)}/ledger/${encodeURIComponent(date)}?${query}`);
+      assertScope(scope);assertAdmin();
+      if(result.date!==date||result.kind!==kind||!Number.isSafeInteger(result.revision)||revision!=null&&result.revision!==revision||
+        (kind==='day'?!result.day:!Array.isArray(result.records)))throw new CloudError('invalid-response','締め済み伝票の取得結果を確認できませんでした。');
       return result;
     },
     async listAudit({ before, limit, ticketId, registerDate } = {}) {

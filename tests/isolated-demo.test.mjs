@@ -17,6 +17,8 @@ test('public demo build disconnects cloud, isolates browser storage and preserve
   assert.match(await read('offline-operations.mjs'),/np-pos-preview\.pending-operations\.v1/);
   assert.match(await read('order-drafts.mjs'),/np-pos-preview\.order-drafts\.demo\.v1/);
   assert.match(await read('order-drafts.mjs'),/np-pos-preview\.order-drafts\.cloud\.v1/);
+  assert.match(await read('protected-order-drafts.mjs'),/np-pos-preview\.order-drafts\.vault\.v1/);
+  assert.match(await read('protected-order-drafts.mjs'),/np-pos-preview\.order-drafts\.protected\.v1/);
   assert.match(await read('offline-snapshot.mjs'),/np-pos-preview\.offline-workspace\.v1/);
   assert.match(await read('guest-orders.mjs'),/np-pos-preview\.guest-demo\.v1/);
   assert.match(await read('engine.mjs'),/np-pos\.settings/);

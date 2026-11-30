@@ -79,7 +79,7 @@ function service(t, { verified = true, role = 'admin', command, readState, event
       if (path === '/api/stores') {
         return Response.json({ stores: [{ id: 'shop', name: '店', role, hasState: revision > 0 }] });
       }
-      if(path.endsWith('/events'))return events?.({query,signal:options.signal,revision,role})??failure('not-found',404);
+      if(path.endsWith('/events'))return events?.({query,signal:options.signal,revision,role,accept:options.headers.Accept})??failure('not-found',404);
       if (path.endsWith('/state')) {
         const override = readState?.({role,revision,state,query});
         if (override) return override;
@@ -141,13 +141,30 @@ function waitUntil(check,timeout=2500){
 
 function deferredEvents(){
   const waiting=[];
-  return {waiting,events:({query,signal})=>new Promise((resolve,reject)=>{
-    const entry={query,signal,respond(value){signal.removeEventListener('abort',cancel);resolve(Response.json(value));},
+  return {waiting,events:({query,signal,accept})=>new Promise((resolve,reject)=>{
+    const entry={query,signal,accept,respond(value){signal.removeEventListener('abort',cancel);resolve(Response.json(value));},
+      respondStream(chunks){signal.removeEventListener('abort',cancel);resolve(new Response(new ReadableStream({start(controller){for(const part of chunks)controller.enqueue(new TextEncoder().encode(part));controller.close();}}),{headers:{'Content-Type':'text/event-stream'}}));},
       fail(code,status){signal.removeEventListener('abort',cancel);resolve(failure(code,status));}};
     const cancel=()=>reject(new DOMException('cancelled','AbortError'));
     signal.addEventListener('abort',cancel,{once:true});waiting.push(entry);
   })};
 }
+
+test('authenticated fetch SSE uses incremental frames, falls back to authorized JSON on malformed streams, and denies revoked access',async t=>{
+  const stream=deferredEvents(),{client,setRevision}=service(t,{events:stream.events,revisionWaitMs:1000});
+  setRevision(1);await client.start();await client.enterStore('shop');await waitUntil(()=>stream.waiting.length===1);
+  assert.equal(stream.waiting[0].accept,'text/event-stream');assert.equal(stream.waiting[0].query.get('after'),'1');assert.equal(stream.waiting[0].query.has('token'),false);
+  setRevision(2);stream.waiting[0].respondStream([': connected\n\n','event: revisions\nid: 2\ndata: {"kind":"revisions",','"cursor":2,"revisions":[2]}\n\n']);
+  await waitUntil(()=>client.snapshot.revision===2);await waitUntil(()=>stream.waiting.length===2);
+  stream.waiting[1].respondStream(['event: revisions\nid: 9\ndata: {"kind":"revisions","cursor":3,"revisions":[3]}\n\n']);
+  await waitUntil(()=>stream.waiting.length===3);assert.equal(stream.waiting[2].accept,undefined);assert.equal(stream.waiting[2].query.get('after'),'2');
+  setRevision(3);stream.waiting[2].respond({kind:'revisions',cursor:3,revisions:[3]});await waitUntil(()=>client.snapshot.revision===3);
+  client.dispose();
+  const denied=deferredEvents(),separate=service(t,{events:denied.events,revisionWaitMs:1000});
+  await separate.client.start();await separate.client.enterStore('shop');await waitUntil(()=>denied.waiting.length===1);
+  denied.waiting[0].respondStream([': connected\n\n','event: access-denied\ndata: {"kind":"access-denied"}\n\n']);
+  await waitUntil(()=>separate.client.snapshot.store===null);assert.equal(separate.client.snapshot.state,null);assert.equal(denied.waiting.length,1);
+});
 
 test('revision stream applies an ordered notification using the role-projected snapshot and resumes from its real revision',async t=>{
   const stream=deferredEvents();

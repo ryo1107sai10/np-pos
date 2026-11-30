@@ -158,7 +158,7 @@ export function createDeviceLock({
     return refreshed;
   }
 
-  async function configure({ uid, enabled, minutes, pin, currentPin }) {
+  async function configure({ uid, enabled, minutes, pin, currentPin,beforeChange }) {
     if (!available) throw new Error('このブラウザーでは画面ロックを設定できません。');
     return exclusive(async () => {
       let latest = refresh();
@@ -167,6 +167,7 @@ export function createDeviceLock({
         throw new Error('画面ロックの設定を確認してください。');
       }
       if (latest) latest = await authenticate(latest, currentPin);
+      if(latest&&(!enabled||pin)&&beforeChange){await beforeChange(latest);const current=refresh();if(current?.salt!==latest.salt||current?.locked!==latest.locked)throw new Error('別のタブで画面ロックの状態が変わりました。');}
       if (!enabled) { save(null); return; }
       let salt = latest?.salt;
       let verifier = latest?.verifier;
@@ -212,6 +213,9 @@ export function createDeviceLock({
   return { get snapshot() { return snapshot(); }, check, activity, lock, configure, unlock, resetAfterIdentityCheck,
     getOfflineDataKey(uid) {
       return record && record.uid === uid && !record.locked && offlineKey?.salt === record.salt ? offlineKey.key : null;
+    },
+    getProtectedDraftKey(uid) {
+      return record && record.uid===uid && !record.locked && offlineKey?.salt===record.salt ? {uid,generation:record.salt,key:offlineKey.key} : null;
     },
   };
 }

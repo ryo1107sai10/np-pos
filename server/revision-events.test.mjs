@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {revisionEventQuery,readRevisionEvents,revisionEventWindow,maxRevisionWaitMs} from './revision-events.mjs';
+import {openRevisionStream,wantsRevisionStream} from './revision-stream.mjs';
+import {readRevisionStream} from '../docs/revision-stream.mjs';
 import worker from './index.mjs';
 
 const actor={uid:'event-admin'},staff={uid:'event-staff'},other={uid:'event-outsider'};
@@ -75,6 +77,28 @@ test('invalid cursors and unauthenticated HTTP requests cannot reach the ledger'
   const response=await worker.fetch(new Request('https://example.test/api/stores/shop/events?after=0&role=admin'),{DB:db,FIREBASE_PROJECT_ID:'synthetic-test'});
   assert.equal(response.status,401);assert.equal(queries.length,0);
   assert.equal(response.headers.get('Cache-Control'),'no-store');
+  const sse=await worker.fetch(new Request('https://example.test/api/stores/shop/events?after=0&role=admin',{headers:{Accept:'text/event-stream'}}),{DB:db,FIREBASE_PROJECT_ID:'synthetic-test'});
+  assert.equal(sse.status,401);assert.equal(queries.length,0);assert.match(sse.headers.get('content-type'),/application\/json/);
+});
+
+test('SSE opens authorized headers immediately, checks ordered revisions/role, ends at bounded idle, and never reveals data on revocation',async t=>{
+  const {db,sqlite,advance,queries}=fixture(t);let clock=0,waits=0;
+  const timing={clock:()=>clock,sleep:async ms=>{clock+=ms;waits++;advance();}};
+  const open=(who,role,after,waitMs=8000,options=timing)=>openRevisionStream(db,who,'shop',{after,role,waitMs},options);
+  assert.equal(wantsRevisionStream(new Request('https://example.test',{headers:{Accept:'text/event-stream'}})),true);
+  assert.equal(wantsRevisionStream(new Request('https://example.test',{headers:{Accept:'application/json'}})),false);
+  const response=await open(actor,'admin',0);assert.equal(response.status,200);assert.match(response.headers.get('Content-Type'),/text\/event-stream/);
+  assert.match(response.headers.get('Cache-Control'),/no-store/);assert.deepEqual(await readRevisionStream(response),{kind:'revisions',cursor:1,revisions:[1]});
+  assert.equal(waits,1);
+  await assert.rejects(open(other,'admin',0),{code:'store-access'});
+  await assert.rejects(open(actor,'admin',1,maxRevisionWaitMs+1),{code:'invalid-event-cursor'});
+  timing.sleep=async ms=>{clock+=ms;sqlite.prepare('UPDATE np_members SET role=? WHERE store_id=? AND uid=?').run('manager','shop',staff.uid);};
+  assert.deepEqual(await readRevisionStream(await open(staff,'staff',1)),{kind:'reset'});
+  timing.sleep=async ms=>{clock+=ms;sqlite.prepare('DELETE FROM np_members WHERE store_id=? AND uid=?').run('shop',staff.uid);advance();};
+  const revoked=await open(staff,'manager',1);assert.equal(revoked.status,200);assert.deepEqual(await readRevisionStream(revoked),{kind:'access-denied'});
+  waits=0;timing.sleep=async ms=>{clock+=ms;waits++;};const initialClock=clock;
+  const text=await (await open(actor,'admin',2)).text();assert.match(text,/: connected\n\n/);assert.match(text,/: heartbeat\n\n/);assert.match(text,/event: idle\nid: 2\ndata: \{"kind":"idle","cursor":2\}/);
+  assert.equal(clock-initialClock,8000);assert.equal(waits,8);assert.ok(queries.every(sql=>!sql.includes('np_state_chunks')));
 });
 
 test('local workerd HTTP long wait sees a committed D1 revision and membership removal',
@@ -82,9 +106,10 @@ test('local workerd HTTP long wait sees a committed D1 revision and membership r
     const {Miniflare}=await import('miniflare'),{build}=await import('esbuild'),{fileURLToPath}=await import('node:url');
     const {outputFiles}=await build({stdin:{contents:`
       import {readRevisionEvents,revisionEventQuery} from ${JSON.stringify(fileURLToPath(new URL('./revision-events.mjs',import.meta.url)))};
+      import {openRevisionStream,wantsRevisionStream} from ${JSON.stringify(fileURLToPath(new URL('./revision-stream.mjs',import.meta.url)))};
       export default {async fetch(request,env){
         const url=new URL(request.url);
-        try{return Response.json(await readRevisionEvents(env.DB,{uid:url.searchParams.get('syntheticActor')},'shop',revisionEventQuery(url.searchParams),{signal:request.signal}));}
+        try{const actor={uid:url.searchParams.get('syntheticActor')},query=revisionEventQuery(url.searchParams);return wantsRevisionStream(request)?await openRevisionStream(env.DB,actor,'shop',query,{signal:request.signal}):Response.json(await readRevisionEvents(env.DB,actor,'shop',query,{signal:request.signal}));}
         catch(error){return Response.json({code:error.code??'runtime-error'},{status:error.status??500});}
       }};
     `,resolveDir:fileURLToPath(new URL('.',import.meta.url)),sourcefile:'revision-runtime-fixture.mjs'},
@@ -115,4 +140,19 @@ test('local workerd HTTP long wait sees a committed D1 revision and membership r
     const revoked=wait(staff,'staff',1);assert.equal(await stillWaiting(revoked),true);
     await db.prepare('DELETE FROM np_members WHERE store_id=? AND uid=?').bind('shop',staff.uid).all();
     const response=await revoked;assert.equal(response.status,403);assert.deepEqual(await response.json(),{code:'store-access'});
+    const stream=(who,role,after)=>mf.dispatchFetch(`http://localhost/?syntheticActor=${who.uid}&role=${role}&after=${after}&wait=3000`,{headers:{Accept:'text/event-stream'}});
+    const active=await stream(actor,'admin',1);assert.equal(active.status,200);assert.match(active.headers.get('content-type'),/text\/event-stream/);
+    const reader=active.body.getReader(),decoder=new TextDecoder();const first=await reader.read();assert.match(decoder.decode(first.value),/: connected/);
+    await db.batch([
+      db.prepare('INSERT INTO np_operations (store_id,operation_id,actor_uid,operation,fingerprint,revision,recorded_at) VALUES (?,?,?,?,?,?,?)')
+        .bind('shop','synthetic-operation-2',actor.uid,'order','synthetic-fingerprint',2,2),
+      db.prepare('UPDATE np_stores SET revision=2 WHERE id=?').bind('shop'),
+    ]);
+    let output='';for(;;){const {value,done}=await reader.read();if(done)break;output+=decoder.decode(value,{stream:true});}
+    assert.match(output,/event: revisions\nid: 2\ndata: \{"kind":"revisions","cursor":2,"revisions":\[2\]\}/);
+    await db.prepare('INSERT INTO np_members (store_id,uid,email,role) VALUES (?,?,?,?)').bind('shop',staff.uid,'staff@example.test','staff').all();
+    const opened=await stream(staff,'staff',2),revokedReader=opened.body.getReader();assert.match(decoder.decode((await revokedReader.read()).value),/: connected/);
+    await db.prepare('DELETE FROM np_members WHERE store_id=? AND uid=?').bind('shop',staff.uid).all();
+    let revokedOutput='';for(;;){const {value,done}=await revokedReader.read();if(done)break;revokedOutput+=decoder.decode(value,{stream:true});}
+    assert.match(revokedOutput,/event: access-denied\ndata: \{"kind":"access-denied"\}/);assert.doesNotMatch(revokedOutput,/cursor|revision/);
   });

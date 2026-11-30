@@ -8,10 +8,17 @@ function fixture(){
     let at=now+day*86_400_000;
     const step=action=>{state=apply(state,action,at);at+=10;};
     step({type:'open',date:businessDate(at),openingCash:20_000});
+    if(day===33)step({type:'saveCustomer',customer:{name:'合成非表示顧客',memo:'合成非表示メモ'}});
     for(let i=0;i<(day===33?34:1);i++){
-      step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+      const detailFixture=day===33&&i===0;
+      step({type:'seat',tableIds:['a1'],guests:1,setId:'set60',...(detailFixture&&{customerId:state.customers.at(-1).id})});
       const ticketId=state.tickets.at(-1).id;
-      step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]});
+      if(detailFixture){
+        step({type:'saveTicketNote',ticketId,note:'合成非表示メモ'});
+        step({type:'deposit',ticketId,method:'cash',amount:1000});
+        const amount=quote(state,ticketId).remaining;
+        step({type:'settle',ticketId,payments:[{method:'cash',amount:1000},{method:'card',amount:1000},{method:'qr',amount:amount-2000}]});
+      }else step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]});
       step({type:'depart',ticketId});
     }
     step({type:'close',actualCash:summary(state).expectedCash});
@@ -20,8 +27,8 @@ function fixture(){
   return state;
 }
 
-test('admin demo pages closed-day and ticket summaries on mobile with date filtering',async({page})=>{
-  await page.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:8120/')?route.continue():route.abort());
+test('admin demo pages closed-day, ticket summaries and exact detail on mobile with date filtering',async({page,baseURL})=>{
+  await page.route('**/*',route=>route.request().url().startsWith(`${baseURL}/`)?route.continue():route.abort());
   await page.setViewportSize({width:390,height:844});
   const state=fixture(),newest=state.closedDays[0].date;
   await page.addInitScript(snapshot=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',snapshot);},JSON.stringify(state));
@@ -36,6 +43,17 @@ test('admin demo pages closed-day and ticket summaries on mobile with date filte
   await expect(modal.locator('tbody tr')).toHaveCount(1);
   await modal.getByRole('button',{name:newest,exact:true}).click();
   await expect(modal).toContainText('確定売上');await expect(modal.locator('tbody tr')).toHaveCount(30);
+  await modal.getByRole('button',{name:'会計・注文明細を確認'}).click();
+  await expect(modal).toContainText('締め済み伝票の詳細');await expect(modal.locator('tbody tr')).toHaveCount(30);
+  await modal.getByRole('button',{name:'明細を確認'}).first().click();
+  await expect(modal).toContainText('スタンダード 60分');
+  await modal.getByRole('button',{name:'支払内訳',exact:true}).click();
+  for(const method of ['現金','カード','QR決済'])await expect(modal.locator('tbody')).toContainText(method);
+  await modal.getByRole('button',{name:'前受金',exact:true}).click();await expect(modal.locator('tbody')).toContainText('現金');
+  for(const privateText of ['合成非表示顧客','合成非表示メモ','売掛'])await expect(modal).not.toContainText(privateText);
+  await modal.getByRole('button',{name:'詳細伝票一覧へ'}).click();await expect(modal.locator('tbody tr')).toHaveCount(30);
+  await modal.getByRole('button',{name:'次の30件'}).click();await expect(modal.locator('tbody tr')).toHaveCount(4);
+  await modal.getByRole('button',{name:'伝票概要へ'}).click();await expect(modal.locator('tbody tr')).toHaveCount(30);
   await modal.getByRole('button',{name:'次の30件'}).click();await expect(modal.locator('tbody tr')).toHaveCount(4);
   await modal.getByRole('button',{name:'営業日の一覧へ'}).click();await expect(modal.locator('tbody tr')).toHaveCount(1);
   expect(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();

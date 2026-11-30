@@ -1,11 +1,13 @@
 import { getTicketCalculationSettings } from './calculation-settings.mjs';
 import { getLinkedTablesAutoExtensionEnabled, isVisitAutoExtensionPaused } from './auto-extension.mjs';
+import { guestSessionIsActive } from './guest-orders.mjs';
+import { openTerminalPlan } from './terminal-payments.mjs';
 
 const check = (condition,message) => { if (!condition) throw new Error(message); };
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 128 && id.trim() === id;
 const validYen = amount => Number.isSafeInteger(amount) && amount >= 0;
 const active = ticket => ticket.lines.filter(line => line.cancelledAt === null);
-const knownTransfer = type => type === 'splitTicket' || type === 'mergeTicket';
+const knownTransfer = type => ['splitTicket','mergeTicket','partialSettleTicket'].includes(type);
 export const isTicketTransferCommand = knownTransfer;
 
 export function isValidTicketTransferCommand(command,{preview=false}={}) {
@@ -13,7 +15,11 @@ export function isValidTicketTransferCommand(command,{preview=false}={}) {
     || typeof command.reason !== 'string' || !command.reason.trim() || command.reason.trim().length > 120
     || (!preview && (!validYen(command.expectedSourceTotal) || !validYen(command.expectedTargetTotal)))) return false;
   if (command.type === 'mergeTicket') return validId(command.targetTicketId) && command.targetTicketId !== command.ticketId;
-  return validId(command.targetTableId) && Number.isInteger(command.guests) && command.guests > 0 && command.guests < 100
+  const partial=command.type==='partialSettleTicket';
+  if(partial&&(command.targetTableId!==undefined||(!preview&&(!validYen(command.expectedSourceDue)||!validYen(command.expectedTargetDue)
+    ||!Number.isInteger(command.expectedSourceGuests)||command.expectedSourceGuests<=command.guests))
+    ||(command.cashReceived!==undefined&&!validYen(command.cashReceived))))return false;
+  return (partial||validId(command.targetTableId)) && Number.isInteger(command.guests) && command.guests > 0 && command.guests < 100
     && Array.isArray(command.lines) && command.lines.length <= 100
     && new Set(command.lines.map(row=>row?.lineId)).size === command.lines.length
     && command.lines.every(row=>validId(row?.lineId) && Number.isInteger(row.quantity) && row.quantity > 0 && row.quantity <= 100)
@@ -40,6 +46,20 @@ export function splitRestriction(ticket) {
   if (sets.length !== 1 || sets[0].quantity !== ticket.guests || sets[0].stockUses?.length || sets[0].lineDiscount
     || lines.some(line => line.category === '延長' || line.extensionGroupId || line.menuId === 'nominationExtra' || line.autoExtension))
     return '初回セット1種類・延長未登録の伝票だけ分割できます。';
+  return '';
+}
+
+// The child is finalized and departed in the same atomic command. It never
+// becomes a second occupied ticket; the source retains the shared tables.
+export function partialSettlementRestriction(state,ticket,now=Date.now()) {
+  const restriction=splitRestriction(ticket);if(restriction)return restriction;
+  if(ticket.floorBookingId||ticket.coupon)return '予約・クーポンの帰属がある伝票は先行会計できません。';
+  if(openTerminalPlan(state,ticket.id))return '端末決済の結果確認を完了、または解除してから操作してください。';
+  if((state.guestOrders?.sessions??[]).some(session=>session.ticketId===ticket.id&&guestSessionIsActive(state,session,now)))
+    return 'QR注文の受付を終了してから先行会計してください。';
+  if((state.guestOrders?.requests??[]).some(row=>row.ticketId===ticket.id&&row.status==='pending'&&
+    (state.guestOrders.sessions??[]).some(session=>session.id===row.sessionId&&guestSessionIsActive(state,session,now))))return '未確認のQR注文を処理してください。';
+  if(ticket.endsAt<now)return 'セット終了時刻を過ぎた伝票は先行会計できません。延長・会計を確認してください。';
   return '';
 }
 
@@ -90,12 +110,12 @@ function splitLine(line,quantity,createId) {
 }
 
 function split(next,source,action,now,deps) {
-  const error=splitRestriction(source);check(!error,error);
+  const partial=action.type==='partialSettleTicket';
+  const error=partial?partialSettlementRestriction(next,source,now):splitRestriction(source);check(!error,error);
   check(action.guests<source.guests,'元の伝票にも1名以上を残してください。');
-  check(!source.tableIds.includes(action.targetTableId),'別の空席を選択してください。');
-  const tableIds=deps.tableSet([action.targetTableId],action.guests);
-  // A newly assigned table must not conflict with a reservation.
-  deps.assertReservationAvailability?.(tableIds,now,Math.max(now+60_000,source.endsAt));
+  if(!partial)check(!source.tableIds.includes(action.targetTableId),'別の空席を選択してください。');
+  const tableIds=partial?source.tableIds.slice():deps.tableSet([action.targetTableId],action.guests);
+  if(!partial)deps.assertReservationAvailability?.(tableIds,now,Math.max(now+60_000,source.endsAt));
   deps.tableSet(source.tableIds,source.guests-action.guests,source.id);
   const originalQuote=deps.quote(source);
   const set=active(source).find(line=>line.category==='セット');
@@ -118,6 +138,7 @@ function split(next,source,action,now,deps) {
     deposits:source.deposits.filter(row=>depositIds.has(row.id)),payments:[],settledAt:null,departedAt:null,
     serviceRate:source.serviceRate,calculationSettings:structuredClone(getTicketCalculationSettings(source)),settlement:null,
     splitFrom:{ticketId:source.id,ticketNumber:source.number,at:now},
+    ...(partial&&{sameTableCheckout:true}),
     ...(source.setStartedAt!==undefined&&{setStartedAt:source.setStartedAt}),
     ...(source.seatRecordedAt!==undefined&&{seatRecordedAt:source.seatRecordedAt}),
     ...(source.autoExtensionResumedAt!==undefined&&{autoExtensionResumedAt:source.autoExtensionResumedAt}),
@@ -184,10 +205,36 @@ export function applyTicketTransfer(next,action,now,actor,deps,{preview=false}={
   check(isValidTicketTransferCommand(action,{preview}),'伝票・金額・操作理由を確認してください。');
   const source=next.tickets.find(row=>row.id===action.ticketId);baseTransferChecks(source);
   const target=action.type==='mergeTicket'?next.tickets.find(row=>row.id===action.targetTicketId):null;
-  const result=action.type==='splitTicket'?split(next,source,action,now,deps):merge(next,source,target,action,now,deps);
+  const originalGuests=source.guests;
+  if(action.type==='partialSettleTicket'&&!preview)check(action.expectedSourceGuests===originalGuests,'先行会計の人数が変わりました。確認画面を開き直してください。');
+  const result=action.type==='mergeTicket'?merge(next,source,target,action,now,deps):split(next,source,action,now,deps);
   if(!preview)check(action.expectedSourceTotal===result.sourceQuote.total&&action.expectedTargetTotal===result.targetQuote.total,
     '分割・統合の金額が変わりました。確認画面を開き直してください。');
+  if(action.type==='partialSettleTicket'){
+    check(result.targetQuote.total>0,'先行会計の会計額が0円のため通常の会計をご利用ください。');
+    if(!preview)check(action.expectedSourceGuests===originalGuests&&action.expectedSourceDue===result.sourceQuote.remaining&&action.expectedTargetDue===result.targetQuote.remaining,
+      '先行会計の人数・未収額が変わりました。確認画面を開き直してください。');
+    check(action.cashReceived===undefined||result.targetQuote.remaining>0&&action.cashReceived>=result.targetQuote.remaining,'現金のお預かり額を確認してください。');
+  }
   return result;
+}
+
+export function validSameTableCheckoutSnapshot(state) {
+  try {
+    const tickets=[...(state.tickets??[]),...(state.closedDays??[]).flatMap(day=>day.ticketSnapshots??[]),
+      ...(state.cancelledSettlements??[]).map(row=>row.receipt)];
+    const byId=new Map(tickets.map(row=>[row.id,row]));
+    for(const ticket of tickets){
+      if(ticket.sameTableCheckout===undefined)continue;
+      const link=ticket.splitFrom,source=byId.get(link?.ticketId);
+      if(ticket.sameTableCheckout!==true||!source||source.id===ticket.id||source.number!==link.ticketNumber||!Number.isSafeInteger(link.at)
+        ||!['departed','cancelled'].includes(ticket.status)||!Array.isArray(ticket.tableHistory)||!ticket.tableHistory.length
+        ||ticket.tableHistory.some(row=>row.attachedAt!==link.at||row.releasedAt!==link.at)||ticket.departedAt!==link.at)return false;
+      if(ticket.status==='departed'&&(ticket.settledAt!==link.at||!validYen(ticket.settlement?.total)))return false;
+      if(ticket.status==='cancelled'&&!(state.cancelledSettlements??[]).some(row=>row.ticketId===ticket.id&&row.mode==='actualRefund'&&row.receipt?.sameTableCheckout===true))return false;
+    }
+    return true;
+  }catch{return false;}
 }
 
 // Exact yen allocations for a payment-method split without changing a receipt.

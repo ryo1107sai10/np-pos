@@ -163,7 +163,7 @@ test('retained no-surcharge advance remains intact across prior-day mixed refund
   const backup=await readDemoBackup(await writeDemoBackup(s));assert.deepEqual(backup.snapshot.partialRefunds,s.partialRefunds);
   const corrupted=structuredClone(s);corrupted.partialRefunds[0].result.deposits[0].amount++;assert.throws(()=>validateSnapshot(corrupted));
 });
-test('refund may exhaust final tender but not retained advance or surcharge; zero final tender is exact',()=>{
+test('refund may exhaust final tender but not retained advance; fee-bearing final tender requires its explicit row',()=>{
   let s=run(createDemo('closed',now),{type:'open',date,openingCash:20000});
   s=run(s,{type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=s.tickets[0].id;
   s=run(s,{type:'order',ticketId,items:[{menuId:'castDrink',quantity:1,castIds:['cast2']}]});
@@ -177,5 +177,17 @@ test('refund may exhaust final tender but not retained advance or surcharge; zer
   const withFee=run(withDeposit,{type:'saveCardFeeSettings',settings:{enabled:true,rateBps:500}});
   const feePayment=[{method:'card',amount:1980}],fee=getSettlementPaymentFees(withFee,feePayment).total;
   const feeSettled=run(withFee,{type:'settle',ticketId,payments:feePayment,expectedCardFee:fee},now+1);
-  assert.throws(()=>previewPartialRefund(feeSettled,feeSettled.tickets[0],line(feeSettled.tickets[0]).id,now+100,1),/決済加算/);
+  const feeTicket=feeSettled.tickets[0],preview=previewPartialRefund(feeSettled,feeTicket,line(feeTicket).id,now+100,1);
+  assert.equal(preview.requiresRows,true);
+  const legacy={...command(feeSettled,1,{cash:0,card:1000,qr:980}),method:'card'};
+  delete legacy.refundPayments;
+  assert.throws(()=>run(feeSettled,legacy,now+100),/決済加算/);
+  const rows=[{paymentId:feeTicket.payments[0].id,baseAmount:1980}],plan=preview.makeRowResult(rows);
+  const rowCommand={...legacy,method:'rows',refundRows:rows,feePolicy:'original-proportional',expectedBaseAmount:1980,expectedFeeAmount:fee,expectedAmount:plan.amount,expectedTotal:plan.totals.total};
+  const refunded=run(feeSettled,rowCommand,now+100);
+  assert.equal(refunded.tickets[0].settlement.total,total-1980);
+  assert.equal(refunded.tickets[0].settlement.cardFee,undefined);
+  assert.equal(refunded.tickets[0].payments.length,0);
+  assert.equal(refunded.tickets[0].settlement.paid,0);
+  validateSnapshot(refunded);
 });

@@ -223,6 +223,7 @@ function renderPrintDocument({ticket, totals, date, tables = [], kind, settings,
     </header>
     <div class="np-print-meta">
       <span><strong>伝票 No. ${escape(ticket.number ?? '')}</strong>${tableLabel ? ` ／ ${escape(tableLabel)}` : ''}</span>
+      ${ticket.sameTableCheckout?`<span>同卓先行会計（元伝票 No. ${escape(ticket.splitFrom.ticketNumber)}）</span>`:''}
       ${date ? `<span>営業日 ${escape(date)}</span>` : ''}
       ${when ? `<span>${kind === 'check' ? '確認日時' : '会計日時'} ${escape(when)}</span>` : ''}
     </div>

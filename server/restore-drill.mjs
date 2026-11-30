@@ -139,6 +139,11 @@ export function* d1RestoreStatements(sqlite) {
     return `${sql.trimEnd().replace(/;$/,'')};`;
   };
   for (const {sql} of tables) yield statement(sql);
+  // Unlike canonical chunks, the exact ledger's entity payloads have a
+  // JSON-validity CHECK. Assemble large values in an isolated import staging
+  // table before inserting each complete, valid constrained row.
+  const checkedJsonTables=new Set(['np_closed_ledger_days','np_closed_ledger_tickets','np_closed_ledger_lines','np_closed_ledger_tenders']);
+  let staged=false;
   for (const {name} of tables) {
     const table = identifier(name);
     const columns = sqlite.prepare(`PRAGMA table_info(${table})`).all();
@@ -147,6 +152,21 @@ export function* d1RestoreStatements(sqlite) {
     for (const row of sqlite.prepare(`SELECT * FROM ${table}`).iterate()) {
       const splitFields = columns.filter(({name})=>!keys.includes(name) && typeof row[name] === 'string'
         && Buffer.byteLength(literal(row[name])) > 24_000).map(({name})=>name);
+      if(splitFields.length&&checkedJsonTables.has(name)){
+        if(!staged){yield statement('CREATE TABLE np_restore_checked_payload (field TEXT PRIMARY KEY,payload TEXT NOT NULL)');staged=true;}
+        for(const field of splitFields){
+          yield statement(`INSERT INTO np_restore_checked_payload (field,payload) VALUES (${literal(field)},'')`);
+          const characters=Array.from(row[field]);
+          for(let offset=0;offset<characters.length;offset+=12_000){
+            const text=literal(characters.slice(offset,offset+12_000).join(''));
+            yield statement(`UPDATE np_restore_checked_payload SET payload=payload||${text} WHERE field=${literal(field)}`);
+          }
+        }
+        const values=columns.map(({name})=>splitFields.includes(name)?`(SELECT payload FROM np_restore_checked_payload WHERE field=${literal(name)})`:literal(row[name])).join(', ');
+        yield statement(`INSERT INTO ${table} (${fields}) VALUES (${values})`);
+        yield statement('DELETE FROM np_restore_checked_payload');
+        continue;
+      }
       const values = columns.map(({name})=>literal(splitFields.includes(name) ? '' : row[name])).join(', ');
       yield statement(`INSERT INTO ${table} (${fields}) VALUES (${values});`);
       const condition = keys.map((key)=>`${identifier(key)} = ${literal(row[key])}`).join(' AND ');
@@ -161,6 +181,7 @@ export function* d1RestoreStatements(sqlite) {
       }
     }
   }
+  if(staged)yield statement('DROP TABLE np_restore_checked_payload');
   for (const {type,sql} of objects) if (type !== 'table') yield statement(sql);
 }
 

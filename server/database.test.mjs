@@ -2473,3 +2473,37 @@ test('cloud mixed quantity refund preserves exact tender and retained advance, e
   assert.equal(events.length,1);assert.deepEqual(events[0].after.refund.payments,refundPayments);
   assert.equal(events[0].after.refund.paymentReductions.length,3);
 });
+
+test('cloud row-specific refund freezes original allocated surcharge, selected payment IDs and exact gross replay',async()=>{
+  const db=database(),tenant=await store(db);
+  await inviteMember(db,owner,tenant,helper.email,'manager');await listStores(db,helper);
+  let saved=await command(db,owner,tenant,0,'row-specific-refund-open',{type:'open',openingCash:10_000});
+  saved=await command(db,owner,tenant,saved.revision,'row-specific-refund-setting',{type:'saveCardFeeSettings',settings:{enabled:true,rateBps:775}});
+  saved=await command(db,owner,tenant,saved.revision,'row-specific-refund-seat',{type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+  const ticketId=saved.state.tickets[0].id;
+  saved=await command(db,owner,tenant,saved.revision,'row-specific-refund-order',{type:'order',ticketId,items:[{menuId:'castDrink',quantity:3,castIds:['cast2']}]});
+  const due=quote(saved.state,ticketId).remaining,payments=[{method:'card',amount:3001},{method:'card',amount:3002},{method:'cash',amount:due-6003}];
+  const {previewPartialRefund,getSettlementPaymentFees}=await import('../docs/engine.mjs');
+  const initialFee=getSettlementPaymentFees(saved.state,payments).total;
+  saved=await command(db,owner,tenant,saved.revision,'row-specific-refund-settle',{type:'settle',ticketId,payments,expectedCardFee:initialFee});
+  const ticket=saved.state.tickets[0],lineId=ticket.lines.find(row=>row.menuId==='castDrink').id,p=previewPartialRefund(saved.state,ticket,lineId,Date.now(),1);
+  const refundRows=[{paymentId:ticket.payments[1].id,baseAmount:1000},{paymentId:ticket.payments[2].id,baseAmount:p.amount-1000}],plan=p.makeRowResult(refundRows);
+  const refund={type:'refundSettledLine',ticketId,lineId,method:'rows',refundRows,feePolicy:'original-proportional',refundQuantity:1,expectedQuantity:3,
+    expectedBaseAmount:plan.baseAmount,expectedFeeAmount:plan.feeAmount,expectedAmount:plan.amount,expectedTotal:plan.totals.total,
+    expectedRevision:ticket.settlementRevision??0,expectedPaymentsCorrectedAt:ticket.paymentsCorrectedAt??0,reason:'元決済の内訳照合'};
+  const revision=saved.revision;
+  await assert.rejects(command(db,helper,tenant,revision,'row-specific-refund-manager',refund),{code:'forbidden'});
+  await assert.rejects(command(db,owner,tenant,revision,'row-specific-refund-invalid',{...refund,feePolicy:'unsupported'}),{code:'invalid-command'});
+  const recorded=await command(db,owner,tenant,revision,'row-specific-refund-record',refund);
+  assert.deepEqual(await command(db,owner,tenant,revision,'row-specific-refund-record',refund),recorded);
+  await assert.rejects(command(db,owner,tenant,recorded.revision,'row-specific-refund-duplicate',refund),{code:'rejected-command'});
+  const canonical=await readState(db,owner,tenant),row=canonical.state.partialRefunds[0];
+  assert.equal(canonical.state.partialRefunds.length,1);
+  assert.deepEqual(row.paymentChange.before,ticket.payments);assert.deepEqual(row.paymentChange.reductions,plan.paymentChange.reductions);
+  assert.equal(canonical.state.tickets[0].settlement.cardFee,initialFee-plan.feeAmount);
+  assert.equal(canonical.state.tickets[0].settlement.total,plan.totals.total);
+  assert.equal(canonical.state.cashMovements[0].amount,p.amount-1000);
+  assert.equal(summary(canonical.state).expectedCash,10_000+payments[2].amount-(p.amount-1000));
+  const events=(await listAudit(db,owner,tenant)).events.filter(row=>row.action==='refundSettledLine');
+  assert.equal(events.length,1);assert.deepEqual(events[0].after.refund.paymentAllocation,row.paymentChange.allocation);
+});

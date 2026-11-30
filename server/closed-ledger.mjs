@@ -1,0 +1,268 @@
+import {isReportDate} from '../docs/report-period.mjs';
+import {prepared,readRows} from './db-queries.mjs';
+import {ApiError,requireCondition} from './policy.mjs';
+
+const formatVersion=1,entityLimit=160_000,batchLimit=180_000,pageBytes=512_000;
+const encoder=new TextEncoder();
+const bytes=value=>encoder.encode(value).byteLength;
+const integer=value=>Number.isSafeInteger(value)?value:null;
+const text=value=>typeof value==='string'&&value.length<=128&&!/[\u0000-\u001f]/.test(value)?value:null;
+const id=value=>typeof value==='string'&&/^[a-zA-Z0-9_.:-]{1,128}$/.test(value);
+const object=value=>Boolean(value&&typeof value==='object'&&!Array.isArray(value));
+const historyFields=['closedDays','cancelledSettlements'];
+const arrayFields=['lines','payments','deposits'];
+const samePieces=(left,right)=>left?.length===right?.length&&(left??[]).every((value,index)=>value===right?.[index]);
+const sameEntry=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
+const tables={
+  days:{name:'np_closed_ledger_days',columns:['business_date','day_payload','snapshot_present','visit_count','cancellation_count']},
+  tickets:{name:'np_closed_ledger_tickets',columns:['business_date','ordinal','record_kind','record_id','ticket_id','ticket_number','status','settlement_revision','total_yen','array_mask','line_count','payment_count','deposit_count','ticket_payload','cancellation_payload']},
+  lines:{name:'np_closed_ledger_lines',columns:['business_date','record_ordinal','ordinal','line_id','menu_id','quantity','unit_price_yen','total_yen','cancelled_at','line_payload']},
+  tenders:{name:'np_closed_ledger_tenders',columns:['business_date','record_ordinal','tender_kind','ordinal','tender_id','method','amount_yen','card_fee_yen','tender_payload']},
+};
+
+// Keep references to unchanged days; their full entity rows are not rebuilt
+// for a live order or on a correction to a different business date.
+function locateDays(state){
+  const days=state?.closedDays??[],counts=new Map(),cancellations=new Map();
+  for(const day of days)if(isReportDate(day?.date))counts.set(day.date,(counts.get(day.date)??0)+1);
+  for(const record of state?.cancelledSettlements??[])if(isReportDate(record?.date)){
+    if(!cancellations.has(record.date))cancellations.set(record.date,[]);
+    cancellations.get(record.date).push(record);
+  }
+  const entries=new Map();
+  for(const day of days)if(counts.get(day?.date)===1)entries.set(day.date,{day,cancellations:cancellations.get(day.date)??[]});
+  return {entries,invalidDays:days.length-entries.size};
+}
+
+function supported(condition){if(!condition)throw new Error('unsupported-legacy-ledger');}
+function payload(value){const result=JSON.stringify(value);supported(typeof result==='string'&&bytes(result)<=entityLimit);return result;}
+function row(values){supported(bytes(JSON.stringify(values))+1<=batchLimit-2);return values;}
+
+// Each raw entity preserves every original JSON field apart from the explicitly
+// detached child arrays. A bitmask distinguishes missing and empty arrays. IDs
+// and accounting amounts are also first-class relational columns. Ambiguous or
+// oversized legacy records are never silently dropped from a claimed full day.
+export function normalizeClosedLedgerDay(entry){
+  if(!entry)return null;
+  try{
+    const {day,cancellations}=entry,date=day.date;
+    supported(object(day)&&isReportDate(date));
+    const present=day.ticketSnapshots!==undefined;
+    supported(!present||Array.isArray(day.ticketSnapshots));
+    const visits=present?day.ticketSnapshots:[];
+    const header={...day};delete header.ticketSnapshots;
+    const result={days:[row([date,payload(header),present?1:0,visits.length,cancellations.length])],tickets:[],lines:[],tenders:[]};
+    const seen=new Set();
+    function ticketRecord(ticket,kind,recordId,cancellation){
+      supported(object(ticket)&&id(ticket.id)&&id(recordId));
+      const identity=kind+':'+recordId;supported(!seen.has(identity));seen.add(identity);
+      const ordinal=result.tickets.length,base={...ticket};
+      let mask=0;
+      const arrays=arrayFields.map((name,index)=>{
+        const value=ticket[name];supported(value===undefined||Array.isArray(value));
+        delete base[name];if(value!==undefined)mask|=1<<index;
+        return value??[];
+      });
+      const [lines,payments,deposits]=arrays;
+      result.tickets.push(row([date,ordinal,kind,recordId,ticket.id,integer(ticket.number),text(ticket.status),integer(ticket.settlementRevision),
+        integer(ticket.settlement?.total),mask,lines.length,payments.length,deposits.length,payload(base),cancellation?payload(cancellation):null]));
+      const lineIds=new Set();
+      for(const [index,line] of lines.entries()){
+        supported(object(line)&&id(line.id)&&!lineIds.has(line.id));lineIds.add(line.id);
+        result.lines.push(row([date,ordinal,index,line.id,text(line.menuId),integer(line.quantity),integer(line.price),integer(line.total),integer(line.cancelledAt),payload(line)]));
+      }
+      for(const [tenderKind,values] of [['payment',payments],['deposit',deposits]]){
+        const tenderIds=new Set();
+        for(const [index,tender] of values.entries()){
+          supported(object(tender)&&(tender.id===undefined||tender.id===null||id(tender.id)));
+          const tenderId=tender.id??null;
+          supported(tenderId===null||!tenderIds.has(tenderId));if(tenderId!==null)tenderIds.add(tenderId);
+          result.tenders.push(row([date,ordinal,tenderKind,index,tenderId,text(tender.method),integer(tender.amount),integer(tender.cardFee),payload(tender)]));
+        }
+      }
+    }
+    for(const ticket of visits)ticketRecord(ticket,'visit',ticket?.id,null);
+    for(const record of cancellations){
+      supported(object(record)&&id(record.id)&&object(record.receipt)&&record.ticketId===record.receipt.id);
+      const cancellation={...record};delete cancellation.receipt;
+      ticketRecord(record.receipt,'cancellation',record.id,cancellation);
+    }
+    return result;
+  }catch(error){if(error.message==='unsupported-legacy-ledger')return null;throw error;}
+}
+
+function rowWriter(db,storeId,table,condition,conditionArgs){
+  const {name,columns}=table,statements=[];let items=[],size=2;
+  const flush=()=>{
+    if(!items.length)return;
+    statements.push(prepared(db,`INSERT INTO ${name} (store_id,${columns.join(',')})
+      SELECT ?,${columns.map((_,index)=>`json_extract(value,'$[${index}]')`).join(',')} FROM json_each(?) WHERE ${condition}`,
+      storeId,'['+items.join(',')+']',...conditionArgs));
+    items=[];size=2;
+  };
+  return {add(values){const item=JSON.stringify(values),length=bytes(item)+1;
+    if(items.length&&(items.length>=400||size+length>batchLimit))flush();items.push(item);size+=length;},
+  finish(){flush();return statements;}};
+}
+
+// Called for every canonical mutation with the successful-operation CAS guard.
+// A writer from an older version cannot mark this projection fresh. When the
+// closed history is unchanged, only the source revision fence advances.
+export function closedLedgerStatements(db,storeId,next,previous,storage,previousStorage,revision,condition,conditionArgs){
+  const fresh=previousStorage?.ledgerSourceRevision===revision-1&&previousStorage?.ledgerFormat===formatVersion&&
+    Number.isSafeInteger(previousStorage?.ledgerRevision)&&Number.isSafeInteger(previousStorage?.ledgerOmittedDays);
+  const unchanged=fresh&&previousStorage.format===2&&historyFields.every(field=>samePieces(storage.fields.get(field),previousStorage.fields.get(field)));
+  if(unchanged)return [prepared(db,`UPDATE np_closed_ledger_projection SET source_revision=? WHERE store_id=? AND ${condition}`,revision,storeId,...conditionArgs)];
+  const current=locateDays(next),prior=fresh?locateDays(previous):null;
+  const changed=fresh?[...new Set([...current.entries.keys(),...prior.entries.keys()])].filter(date=>!sameEntry(current.entries.get(date),prior.entries.get(date))):[...current.entries.keys()];
+  const statements=[];
+  if(!fresh)statements.push(prepared(db,`DELETE FROM np_closed_ledger_days WHERE store_id=? AND ${condition}`,storeId,...conditionArgs));
+  else for(let i=0;i<changed.length;i+=400)statements.push(prepared(db,`DELETE FROM np_closed_ledger_days WHERE store_id=? AND business_date IN (SELECT value FROM json_each(?)) AND ${condition}`,
+    storeId,JSON.stringify(changed.slice(i,i+400)),...conditionArgs));
+  let omitted=fresh?previousStorage.ledgerOmittedDays+current.invalidDays-prior.invalidDays:current.invalidDays;
+  const writers=Object.fromEntries(Object.entries(tables).map(([key,table])=>[key,rowWriter(db,storeId,table,condition,conditionArgs)]));
+  for(const date of changed){
+    if(fresh&&prior.entries.has(date)&&!normalizeClosedLedgerDay(prior.entries.get(date)))omitted--;
+    const source=current.entries.get(date),normalized=normalizeClosedLedgerDay(source);
+    if(source&&!normalized)omitted++;
+    if(normalized)for(const key of Object.keys(tables))for(const values of normalized[key])writers[key].add(values);
+  }
+  // Parent rows are inserted before their children; the FK cascades only the
+  // derived rows of replaced days. The canonical state is not removed.
+  for(const key of Object.keys(tables))statements.push(...writers[key].finish());
+  const ledgerRevision=!fresh||changed.length||omitted!==previousStorage?.ledgerOmittedDays?revision:previousStorage.ledgerRevision;
+  statements.push(prepared(db,`INSERT INTO np_closed_ledger_projection (store_id,source_revision,ledger_revision,format_version,omitted_days)
+    SELECT ?,?,?,?,? WHERE ${condition} ON CONFLICT(store_id) DO UPDATE SET source_revision=excluded.source_revision,
+      ledger_revision=excluded.ledger_revision,format_version=excluded.format_version,omitted_days=excluded.omitted_days`,storeId,revision,ledgerRevision,formatVersion,omitted,...conditionArgs));
+  return statements;
+}
+
+// Restore from the verified canonical backup, not from untrusted derived rows.
+// Compare every relational tuple (including exact entity JSON) read back from
+// SQLite before the outer restore transaction is allowed to commit.
+export function rebuildClosedLedger(sqlite,storeId,state,revision){
+  if(revision===0)return;
+  const located=locateDays(state);let omitted=located.invalidDays;
+  const inserts=Object.fromEntries(Object.entries(tables).map(([key,{name,columns}])=>[key,sqlite.prepare(`INSERT INTO ${name} (store_id,${columns.join(',')}) VALUES (${columns.map(()=>'?').concat('?').join(',')})`)]));
+  const reads=Object.fromEntries(Object.entries(tables).map(([key,{name,columns}])=>[key,sqlite.prepare(`SELECT ${columns.join(',')} FROM ${name} WHERE store_id=? AND business_date=?`)]));
+  const multiset=values=>JSON.stringify(values.map(value=>JSON.stringify(value)).sort());
+  for(const [date,entry] of located.entries){
+    const normalized=normalizeClosedLedgerDay(entry);
+    if(!normalized){omitted++;continue;}
+    for(const key of Object.keys(tables)){
+      for(const values of normalized[key])inserts[key].run(storeId,...values);
+      const actual=reads[key].all(storeId,date).map(record=>tables[key].columns.map(column=>record[column]));
+      if(multiset(actual)!==multiset(normalized[key]))throw new Error('Restored closed ledger records differ from canonical state');
+    }
+  }
+  sqlite.prepare('INSERT INTO np_closed_ledger_projection (store_id,source_revision,ledger_revision,format_version,omitted_days) VALUES (?,?,?,?,?)')
+    .run(storeId,revision,revision,formatVersion,omitted);
+}
+
+function filters(input){
+  const {date,kind='day',record=null,after=null,limit=20,revision=null}=input;
+  const child=['lines','payments','deposits'].includes(kind),nonnegative=value=>Number.isSafeInteger(value)&&value>=0;
+  requireCondition(isReportDate(date)&&['day','tickets','lines','payments','deposits'].includes(kind)&&
+    (child?nonnegative(record)&&nonnegative(revision):record===null)&&(after===null||kind!=='day'&&nonnegative(after)&&nonnegative(revision))&&
+    Number.isInteger(limit)&&limit>=1&&limit<=30&&(revision===null||nonnegative(revision)),400,'invalid-ledger-query','締め済み伝票の取得条件を確認してください。');
+  return {date,kind,record,after,limit,revision,child};
+}
+const assertVersion=(current,requested)=>requireCondition(requested===null||current===requested,409,'ledger-updated','締め済み伝票が更新されました。最初から確認してください。');
+const incomplete=()=>new ApiError(503,'ledger-incomplete','締め済み伝票の保存状態を確認してください。');
+function parse(value){try{const parsed=JSON.parse(value);if(object(parsed))return parsed;}catch{}throw incomplete();}
+function dayResponse(record){
+  const value=parse(record.day_payload);if(value.date!==record.business_date||Object.hasOwn(value,'ticketSnapshots')||
+    ![0,1].includes(record.snapshot_present)||![record.visit_count,record.cancellation_count].every(count=>Number.isSafeInteger(count)&&count>=0)||
+    record.snapshot_present===0&&record.visit_count!==0)throw incomplete();
+  return {day:value,ticketSnapshotsPresent:record.snapshot_present===1,visitCount:record.visit_count,cancellationCount:record.cancellation_count};
+}
+function recordResponse(record,kind){
+  if(kind==='tickets'){
+    const ticket=parse(record.ticket_payload),cancellation=record.cancellation_payload===null?null:parse(record.cancellation_payload);
+    if(ticket.id!==record.ticket_id||arrayFields.some(field=>Object.hasOwn(ticket,field))||integer(ticket.settlement?.total)!==record.total_yen||
+      integer(ticket.number)!==record.ticket_number||text(ticket.status)!==record.status||integer(ticket.settlementRevision)!==record.settlement_revision||
+      !Number.isInteger(record.array_mask)||record.array_mask<0||record.array_mask>7||[record.line_count,record.payment_count,record.deposit_count]
+        .some((count,index)=>!Number.isSafeInteger(count)||count<0||!(record.array_mask&(1<<index))&&count!==0)||
+      (record.record_kind==='visit'&&(record.record_id!==ticket.id||cancellation!==null))||
+      (record.record_kind==='cancellation'&&(cancellation?.id!==record.record_id||cancellation.ticketId!==ticket.id||Object.hasOwn(cancellation,'receipt'))))throw incomplete();
+    return {ordinal:record.ordinal,kind:record.record_kind,recordId:record.record_id,ticketId:record.ticket_id,number:record.ticket_number,status:record.status,
+      settlementRevision:record.settlement_revision,totalYen:record.total_yen,arrays:{lines:Boolean(record.array_mask&1),payments:Boolean(record.array_mask&2),deposits:Boolean(record.array_mask&4)},
+      counts:{lines:record.line_count,payments:record.payment_count,deposits:record.deposit_count},ticket,cancellation};
+  }
+  if(kind==='lines'){
+    const line=parse(record.line_payload);if(line.id!==record.line_id||integer(line.total)!==record.total_yen||text(line.menuId)!==record.menu_id||
+      integer(line.quantity)!==record.quantity||integer(line.price)!==record.unit_price_yen||integer(line.cancelledAt)!==record.cancelled_at)throw incomplete();
+    return {ordinal:record.ordinal,lineId:record.line_id,menuId:record.menu_id,quantity:record.quantity,unitPriceYen:record.unit_price_yen,totalYen:record.total_yen,cancelledAt:record.cancelled_at,line};
+  }
+  const tender=parse(record.tender_payload);if((tender.id??null)!==record.tender_id||integer(tender.amount)!==record.amount_yen||
+    text(tender.method)!==record.method||integer(tender.cardFee)!==record.card_fee_yen)throw incomplete();
+  return {ordinal:record.ordinal,tenderId:record.tender_id,method:record.method,amountYen:record.amount_yen,cardFeeYen:record.card_fee_yen,tender};
+}
+function page(rows,query,expectedCount){
+  const start=(query.after??-1)+1;
+  if(!Number.isSafeInteger(expectedCount)||expectedCount<0||rows.length!==Math.min(query.limit+1,Math.max(0,expectedCount-start))||
+    rows.some((row,index)=>row.ordinal!==start+index))throw incomplete();
+  const records=[];let size=0;
+  for(const row of rows.slice(0,query.limit)){
+    const record=recordResponse(row,query.kind),length=bytes(JSON.stringify(record))+1;
+    if(records.length&&size+length>pageBytes)break;
+    records.push(record);size+=length;
+  }
+  return {records,nextAfter:rows.length>records.length?records.at(-1).ordinal:null};
+}
+function rowObjects(table,values){return values.map(row=>Object.fromEntries(table.columns.map((column,index)=>[column,row[index]])));}
+function canonicalPage(state,query){
+  const located=locateDays(state),entry=located.entries.get(query.date);
+  if(!entry){
+    requireCondition(!(state.closedDays??[]).some(day=>day?.date===query.date),422,'ledger-unavailable','旧データに重複営業日があるため伝票を分割できません。');
+    throw new ApiError(404,'ledger-day-not-found','締め済み営業日が見つかりません。');
+  }
+  const normalized=normalizeClosedLedgerDay(entry);
+  requireCondition(normalized,422,'ledger-unavailable','旧データの識別情報または容量を確認してください。元の会計データは保持されています。');
+  if(query.kind==='day')return dayResponse(rowObjects(tables.days,normalized.days)[0]);
+  if(query.child)requireCondition(normalized.tickets[query.record],404,'ledger-ticket-not-found','締め済み伝票が見つかりません。');
+  const key=query.kind==='tickets'?'tickets':query.kind==='lines'?'lines':'tenders';
+  const rows=rowObjects(tables[key],normalized[key]).filter(row=>(query.after===null||row.ordinal>query.after)&&
+    (!query.child||row.record_ordinal===query.record)&&(key!=='tenders'||row.tender_kind===(query.kind==='payments'?'payment':'deposit'))).slice(0,query.limit+1);
+  const count=query.child?normalized.tickets[query.record][query.kind==='lines'?10:query.kind==='payments'?11:12]:normalized.tickets.length;
+  return page(rows,query,count);
+}
+
+// Scope, revision fence, and page rows are selected in a single authorized SQL
+// snapshot. No canonical sections or unrelated ticket entities are joined on
+// the usual indexed path. A stale projection uses an independently authorized
+// canonical read, with the same bounds and exact entity shape.
+export async function readClosedLedger(db,actor,storeId,input,canonical){
+  const query=filters(input),{date,kind,record,after,limit,revision,child}=query;
+  const base=`WITH access AS (SELECT s.id,s.revision,m.role,p.source_revision,p.ledger_revision,p.format_version,p.omitted_days FROM np_stores s
+    JOIN np_store_access m ON m.store_id=s.id AND m.uid=? LEFT JOIN np_closed_ledger_projection p ON p.store_id=s.id WHERE s.id=?)`;
+  const dayJoin=`LEFT JOIN np_closed_ledger_days d ON d.store_id=a.id AND d.business_date=? AND a.role='admin'
+    AND a.source_revision=a.revision AND a.format_version=1 AND (? IS NULL OR a.ledger_revision=?)`;
+  let sql,args=[actor.uid,storeId,date,revision,revision];
+  if(kind==='day')sql=`${base} SELECT a.*,d.business_date AS found,d.* FROM access a ${dayJoin}`;
+  else if(kind==='tickets'){
+    sql=`${base} SELECT a.*,d.business_date AS found,d.visit_count+d.cancellation_count AS expected_count,t.* FROM access a ${dayJoin}
+      LEFT JOIN np_closed_ledger_tickets t ON t.store_id=d.store_id AND t.business_date=d.business_date AND (? IS NULL OR t.ordinal>?) ORDER BY t.ordinal LIMIT ?`;
+    args.push(after,after,limit+1);
+  }else{
+    const isLine=kind==='lines',table=isLine?tables.lines:tables.tenders;
+    const count=kind==='lines'?'line_count':kind==='payments'?'payment_count':'deposit_count';
+    sql=`${base} SELECT a.*,d.business_date AS found,t.ordinal AS record_found,t.${count} AS expected_count,r.* FROM access a ${dayJoin}
+      LEFT JOIN np_closed_ledger_tickets t ON t.store_id=d.store_id AND t.business_date=d.business_date AND t.ordinal=?
+      LEFT JOIN ${table.name} r ON r.store_id=t.store_id AND r.business_date=t.business_date AND r.record_ordinal=t.ordinal
+        ${isLine?'':'AND r.tender_kind=?'} AND (? IS NULL OR r.ordinal>?) ORDER BY r.ordinal LIMIT ?`;
+    args.push(record,...(isLine?[]:[kind==='payments'?'payment':'deposit']),after,after,limit+1);
+  }
+  const rows=await readRows(db,sql,...args),access=rows[0];
+  requireCondition(access,403,'store-access','この店舗へのアクセス権がありません。');
+  requireCondition(access.role==='admin',403,'forbidden','店舗管理者の権限が必要です。');
+  const fresh=access.source_revision===access.revision&&access.format_version===formatVersion;
+  if(fresh)assertVersion(access.ledger_revision,revision);
+  if(!fresh||(!access.found&&access.omitted_days>0)){
+    const current=await canonical();assertVersion(current.revision,revision);
+    return {source:'canonical-fallback',revision:current.revision,date,kind,...canonicalPage(current.state,query)};
+  }
+  requireCondition(access.found,404,'ledger-day-not-found','締め済み営業日が見つかりません。');
+  if(child)requireCondition(access.record_found!==null,404,'ledger-ticket-not-found','締め済み伝票が見つかりません。');
+  return {source:'indexed',revision:access.ledger_revision,date,kind,...(kind==='day'?dayResponse(access):page(rows.filter(row=>row.ordinal!==null),query,access.expected_count))};
+}

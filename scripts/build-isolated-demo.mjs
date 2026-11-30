@@ -9,6 +9,8 @@ const isolatedKeys=Object.freeze({
   'np-pos.demo.v1':'np-pos-preview.demo.v1',
   'np-pos.order-drafts.demo.v1':'np-pos-preview.order-drafts.demo.v1',
   'np-pos.order-drafts.cloud.v1':'np-pos-preview.order-drafts.cloud.v1',
+  'np-pos.order-drafts.vault.v1':'np-pos-preview.order-drafts.vault.v1',
+  'np-pos.order-drafts.protected.v1':'np-pos-preview.order-drafts.protected.v1',
   'lumi-pos.demo.v1':'np-pos-preview.legacy-demo.v1',
   'np-pos.floor-view.v1':'np-pos-preview.floor-view.v1',
   'np-pos.cloud-workspace.v1':'np-pos-preview.cloud-workspace.v1',

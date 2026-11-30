@@ -19,6 +19,7 @@ import { verifyAuditPage } from './audit-integrity.mjs';
 
 import { decodeStoreSections, encodeStoreSections, storeStorageUsage } from './state-storage.mjs';
 import { archiveIndexStatements,readArchive } from './archive-history.mjs';
+import {closedLedgerStatements,readClosedLedger} from './closed-ledger.mjs';
 // A bounded tenth attempt allows a burst of ten compatible orders; non-order revisions still stop rebase.
 const maxOrderWriteRetries = 9;
 // A bounded advisory lane smooths bursts that happen to reach the same Worker
@@ -312,6 +313,10 @@ function storedState(rows, revision) {
   if(stored?.storage){
     stored.storage.archiveSourceRevision=rows[0]?.archive_source_revision;
     stored.storage.archiveRevision=rows[0]?.archive_revision;
+    stored.storage.ledgerSourceRevision=rows[0]?.ledger_source_revision;
+    stored.storage.ledgerRevision=rows[0]?.ledger_revision;
+    stored.storage.ledgerFormat=rows[0]?.ledger_format;
+    stored.storage.ledgerOmittedDays=rows[0]?.ledger_omitted_days;
   }
   return stored;
 }
@@ -330,15 +335,16 @@ function snapshotStatement(db, actor, storeId, since = null, pendingOperation = 
   const privateColumns = pendingOperation ? ',a.operation_actor_uid,a.operation_fingerprint,a.intervening_orders' : '';
   const values = pendingOperation ? [pendingOperation.expectedRevision,pendingOperation.expectedRevision,orderConcurrencyWindow,pendingOperation.expectedRevision] : [];
   return prepared(db, `WITH access AS (
-    SELECT s.id,s.revision,m.role,p.profile_id,h.source_revision AS archive_source_revision,h.archive_revision${lookup} FROM np_stores s
+    SELECT s.id,s.revision,m.role,p.profile_id,h.source_revision AS archive_source_revision,h.archive_revision,
+      l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days${lookup} FROM np_stores s
     JOIN np_store_access m ON m.store_id = s.id AND m.uid = ?
     LEFT JOIN np_member_role_profiles p ON p.store_id = m.store_id AND p.uid = m.uid
-    LEFT JOIN np_archive_projection h ON h.store_id=s.id ${operationJoin} WHERE s.id = ?${afterFailedWrite?' AND changes() = 0':''}
-  ) SELECT a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision${privateColumns},NULL AS section,c.position,c.payload FROM access a
+    LEFT JOIN np_archive_projection h ON h.store_id=s.id LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id ${operationJoin} WHERE s.id = ?${afterFailedWrite?' AND changes() = 0':''}
+  ) SELECT a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days${privateColumns},NULL AS section,c.position,c.payload FROM access a
     LEFT JOIN np_state_chunks c ON c.store_id = a.id AND a.role IN ('admin','manager','staff','cast')
       AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?)
     UNION ALL
-    SELECT a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision${privateColumns},c.section,c.position,c.payload FROM access a
+    SELECT a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days${privateColumns},c.section,c.position,c.payload FROM access a
     JOIN np_state_sections c ON c.store_id = a.id AND a.role IN ('admin','manager','staff','cast')
       AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?)
     ORDER BY section,position`, ...values,actor.uid,...(pendingOperation?[pendingOperation.operationId]:[]),storeId,since,since,since,since);
@@ -373,6 +379,10 @@ export function listArchiveHistory(db,actor,storeId,filters={}) {
   return readArchive(db,actor,storeId,filters,async()=>adminRequired(await snapshot(db,actor,storeId)));
 }
 
+export function listClosedLedger(db,actor,storeId,filters={}) {
+  return readClosedLedger(db,actor,storeId,filters,async()=>adminRequired(await snapshot(db,actor,storeId)));
+}
+
 function visibleSnapshot(result, actorUid) {
   if (result.restricted || result.unchanged) {
     const {recorded,interveningOrders,...response} = result;
@@ -403,10 +413,12 @@ function saveAutoExtensionSync(db, actor, storeId, current, now) {
 }
 
 async function scheduledExtensionSnapshot(db, storeId) {
-  const rows = await readRows(db, `SELECT s.revision,h.source_revision AS archive_source_revision,h.archive_revision,NULL AS section,c.position,c.payload FROM np_stores s
-    JOIN np_state_chunks c ON c.store_id = s.id LEFT JOIN np_archive_projection h ON h.store_id=s.id WHERE s.id = ?
-    UNION ALL SELECT s.revision,h.source_revision AS archive_source_revision,h.archive_revision,c.section,c.position,c.payload FROM np_stores s
-    JOIN np_state_sections c ON c.store_id = s.id LEFT JOIN np_archive_projection h ON h.store_id=s.id WHERE s.id = ? ORDER BY section,position`,storeId,storeId);
+  const metadata=`h.source_revision AS archive_source_revision,h.archive_revision,l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days`;
+  const joins=`LEFT JOIN np_archive_projection h ON h.store_id=s.id LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id`;
+  const rows = await readRows(db, `SELECT s.revision,${metadata},NULL AS section,c.position,c.payload FROM np_stores s
+    JOIN np_state_chunks c ON c.store_id = s.id ${joins} WHERE s.id = ?
+    UNION ALL SELECT s.revision,${metadata},c.section,c.position,c.payload FROM np_stores s
+    JOIN np_state_sections c ON c.store_id = s.id ${joins} WHERE s.id = ? ORDER BY section,position`,storeId,storeId);
   if (!rows.length) return null;
   const revision = rows[0].revision;
   return {...storedState(rows,revision),revision,role:'admin'};
@@ -544,6 +556,7 @@ function writeSnapshot(db, storeId, state, storage, previousStorage, revision, c
     ON CONFLICT (store_id) DO UPDATE SET next_at = excluded.next_at WHERE next_at IS NOT excluded.next_at`,
   storeId,getNextAutoExtensionAt(state),...conditionArgs));
   statements.push(...archiveIndexStatements(db,storeId,state,previousState,storage,previousStorage,revision,currentOperation,conditionArgs));
+  statements.push(...closedLedgerStatements(db,storeId,state,previousState,storage,previousStorage,revision,currentOperation,conditionArgs));
   statements.push(prepared(db,`UPDATE np_stores SET revision = ? WHERE id = ? AND ${currentOperation}`,revision,storeId,...conditionArgs));
   return statements;
 }
@@ -826,12 +839,13 @@ export async function guestOrderAccess(db,storeId,sessionId,token,{input,now=Dat
   await consumeRequestLimit(db,actor,input===undefined?'GET':'POST',{now,readLimit:60,writeLimit:15});
   const read=async()=>{
     const rows=await readRows(db,`WITH access AS (
-      SELECT s.id,s.revision,h.source_revision AS archive_source_revision,h.archive_revision FROM np_stores s JOIN np_guest_order_tokens t ON t.store_id=s.id
-      LEFT JOIN np_archive_projection h ON h.store_id=s.id
+      SELECT s.id,s.revision,h.source_revision AS archive_source_revision,h.archive_revision,l.source_revision AS ledger_source_revision,l.ledger_revision,
+        l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days FROM np_stores s JOIN np_guest_order_tokens t ON t.store_id=s.id
+      LEFT JOIN np_archive_projection h ON h.store_id=s.id LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id
       WHERE s.id=? AND t.session_id=? AND t.token_hash=? AND t.expires_at>?
-    ) SELECT a.revision,a.archive_source_revision,a.archive_revision,NULL AS section,c.position,c.payload FROM access a
+    ) SELECT a.revision,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days,NULL AS section,c.position,c.payload FROM access a
       LEFT JOIN np_state_chunks c ON c.store_id=a.id
-      UNION ALL SELECT a.revision,a.archive_source_revision,a.archive_revision,c.section,c.position,c.payload FROM access a
+      UNION ALL SELECT a.revision,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days,c.section,c.position,c.payload FROM access a
       JOIN np_state_sections c ON c.store_id=a.id ORDER BY section,position`,storeId,sessionId,hash,now);
     if(!rows.length||!rows[0].revision)throw denied();
     const revision=rows[0].revision,stored=storedState(rows,revision);

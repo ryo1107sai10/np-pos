@@ -15,7 +15,7 @@ import { validProfitInputs, validProfitSnapshot } from '../docs/profit-analysis.
 import {isMenuSoldOut,validMenuSoldOutCommand,validMenuSoldOutSnapshot} from '../docs/menu-availability.mjs';
 import {validOperationalAlertReviews} from '../docs/operational-alerts.mjs';
 import { validKitchenCommand, validKitchenLine } from '../docs/kitchen.mjs';
-import { isTicketTransferCommand, isValidTicketTransferCommand } from '../docs/ticket-transfer.mjs';
+import { isTicketTransferCommand, isValidTicketTransferCommand, validSameTableCheckoutSnapshot } from '../docs/ticket-transfer.mjs';
 import {isProcurementCommand, procurementManagerCommands, procurementAdminCommands, validProcurementCommand, validateProcurementSnapshot, sanitizeImportedProcurement} from '../docs/procurement.mjs';
 import {validOrderOptionPayload,validMenuOptionSnapshot,redactMenuOptionRecipes,redactMenuOptionSnapshot} from '../docs/menu-options.mjs';
 import { exportStoreConfiguration, getCancellationRefundPayments, isOrderTaxRateOverride, maxOverdueExtensionCount, parseStoreConfiguration, quote, summary } from '../docs/engine.mjs';
@@ -54,7 +54,7 @@ export const roles = new Set(['admin', 'manager', 'staff', 'cast', 'trainee']);
 const staffCommands = [...terminalCheckoutCommands,'issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','staffClockIn','staffClockOut','seat', 'move', 'order', 'extend', 'extendOverdue', 'deposit', 'settle', 'depart', 'serve', 'kitchenStage', 'issuePrintDocument', 'saveTicketNote',
   'syncAutoExtensions', 'setTableAutoExtension', 'pauseVisitAutoExtension', 'resumeVisitAutoExtension', 'setTicketCustomer','setTicketCompanion','changeCastRotation',
   'saveFloorBooking','markFloorBookingArrival','closeFloorBooking'];
-const managerCommands = [...staffCommands, 'setMenuSoldOut', 'splitTicket', 'mergeTicket', ...procurementManagerCommands, 'open', 'close', 'discount', 'stockAdjust', 'recordStockOperation','requestStocktake','reviewStocktake', 'cancelDeposit', 'cancelLine', 'void', 'adjustTicketEnd',
+const managerCommands = [...staffCommands, 'setMenuSoldOut', 'splitTicket', 'mergeTicket','partialSettleTicket', ...procurementManagerCommands, 'open', 'close', 'discount', 'stockAdjust', 'recordStockOperation','requestStocktake','reviewStocktake', 'cancelDeposit', 'cancelLine', 'void', 'adjustTicketEnd',
   'saveCustomer', 'recoverReceivable', 'recordCashMovement', 'saveShift', 'removeShift', 'reviewCastAttendance', 'saveManagedAttendance', 'adjustTicketGuests',
   'editTicketLine', 'cancelTicketExtension', 'editCashMovement','voidCashMovement','editDeposit','adjustPersonalSales',
   'saveStaffAttendance','voidStaffAttendance','saveAttendanceBatch','saveStaffRate','savePayrollRate'];
@@ -116,7 +116,7 @@ export function verifyCommand(role, command, state, profileId) {
     400,'invalid-command','歩合キャンペーンの入力内容を確認してください。');
   if (isFloorBookingCommand(command.type)) requireCondition(isValidFloorBookingCommand(command),
     400,'invalid-command','予約・待機の入力内容を確認してください。');
-  if (isTicketTransferCommand(command.type)) requireCondition(isValidTicketTransferCommand(command),400,'invalid-command','伝票分割・統合の入力内容を確認してください。');
+  if (isTicketTransferCommand(command.type)) requireCondition(isValidTicketTransferCommand(command),400,'invalid-command','伝票分割・統合・先行会計の入力内容を確認してください。');
   if(command.type==='reviewOperationalAlert')requireCondition(typeof command.alertId==='string'&&command.alertId.length<=512&&typeof command.reason==='string'&&command.reason.trim().length>0&&command.reason.trim().length<=120,400,'invalid-command','確認内容を入力してください。');
   if (command.type === 'kitchenStage') requireCondition(validKitchenCommand(command),400,'invalid-command','厨房の操作内容を確認してください。');
   if (command.type === 'changeCastRotation') requireCondition(isValidCastRotationCommand(command),
@@ -759,6 +759,7 @@ function validTicket(ticket) {
     && (ticket.calculationSettings === undefined || isValidCalculationSettings(ticket.calculationSettings))
     && (ticket.note === undefined || (typeof ticket.note === 'string' && ticket.note.length <= 400))
     && (ticket.splitFrom === undefined || validTransferLink(ticket.splitFrom,ticket.id))
+    && (ticket.sameTableCheckout === undefined || (ticket.sameTableCheckout===true && validTransferLink(ticket.splitFrom,ticket.id) && ['departed','cancelled'].includes(ticket.status)))
     && (ticket.mergedInto === undefined || (ticket.status === 'void' && validTransferLink(ticket.mergedInto,ticket.id) && !ticket.deposits?.length && !ticket.payments?.length && !ticket.lines?.some(line=>line.cancelledAt===null)))
     && (ticket.voidedAt === undefined || (ticket.status === 'void' && validYen(ticket.voidedAt)))
     && (ticket.voidReason === undefined || (ticket.status === 'void' && optionalText(ticket.voidReason,120)))
@@ -981,6 +982,7 @@ export function validateSnapshot(state) {
     400, 'invalid-snapshot', message);
   requireCondition(validTerminalPaymentSnapshot(state,{quote,fees:getSettlementPaymentFees}),400,'invalid-snapshot','端末決済の照合履歴を確認してください。');
   requireCondition(allSnapshotTickets(state).every(validIndividualCheckoutSnapshot),400,'invalid-snapshot','個別支払の履歴を確認してください。');
+  requireCondition(validSameTableCheckoutSnapshot(state),400,'invalid-snapshot','同卓先行会計の履歴を確認してください。');
   const operatingDates = new Set([state.day.date, ...state.closedDays.map(({ date }) => date)]);
   requireCondition((state.cashMovements === undefined || validCashMovements(state.cashMovements, operatingDates))
     && validPrintDocuments(state, operatingDates) && validStockPurchasePayments(state)
