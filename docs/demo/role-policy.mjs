@@ -29,7 +29,7 @@ const groups = {
   checkout:{
     title:'会計の操作', detail:'会計確定、値引き、前受金、伝票取消',
     commands:['deposit','editDeposit','cancelDeposit','discount','settle','void','splitTicket','mergeTicket',...terminalCheckoutCommands],
-    actions:['settle','auto-extension-checkout','deposit','edit-deposit','cancel-deposit','discount','void','ticket-split','ticket-merge','payment-add','payment-remove','payment-equal-split','terminal-attempt','terminal-result','terminal-abandon'],
+    actions:['settle','auto-extension-checkout','deposit','edit-deposit','cancel-deposit','discount','void','ticket-split','ticket-merge','payment-add','payment-remove','payment-equal-split','individual-custom','individual-clear','terminal-attempt','terminal-result','terminal-abandon'],
   },
   printing:{
     title:'帳票の発行', detail:'確認伝票、レシート、領収書、延長見積書',
@@ -45,8 +45,8 @@ const groups = {
   },
   inventory:{
     title:'在庫管理', detail:'在庫残高・原価・履歴の閲覧、入出庫・棚卸',
-    commands:['stockAdjust','recordStockOperation','cancelStockPurchase','saveSupplier','requestPurchaseOrder','approvePurchaseOrder','cancelPurchaseOrder','receivePurchaseOrder','cancelPurchaseReceipt'],
-    actions:['stock-adjust','stocktake','stock-history','stock-cancel-purchase','stock-ticket','procurement','procurement-detail','procurement-supplier','procurement-request','procurement-approve','procurement-cancel','procurement-receive','procurement-reverse','procurement-add-line'],
+    commands:['stockAdjust','recordStockOperation','requestStocktake','reviewStocktake','cancelStockPurchase','saveSupplier','requestPurchaseOrder','approvePurchaseOrder','cancelPurchaseOrder','receivePurchaseOrder','cancelPurchaseReceipt'],
+    actions:['stock-adjust','stocktake','stocktake-review','stock-history','stock-cancel-purchase','stock-ticket','procurement','procurement-detail','procurement-supplier','procurement-request','procurement-approve','procurement-cancel','procurement-receive','procurement-reverse','procurement-add-line'],
     pages:['stock'],
   },
   reports:{
@@ -80,7 +80,7 @@ const permissions = {
   ticketNotes:{title:'伝票メモ',commands:['saveTicketNote'],actions:['ticket-note']},
   addOrders:{title:'注文・提供済みの登録',commands:['issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','order','serve','kitchenStage'],pages:['kitchen'],actions:['guest-orders','guest-issue','guest-revoke','guest-approve','guest-reject','guest-refresh','guest-copy','order','category','product','serve','kitchen-stage','order-line-stage','order-line-reset']},
   editOrders:{title:'注文の訂正・取消',commands:['cancelLine','editTicketLine','setMenuSoldOut'],actions:['cancel-line','edit-ticket-line','order-line-edit','order-line-remove','menu-sold-out','menu-sold-out-change']},
-  takePayment:{title:'会計確定',commands:['settle',...terminalCheckoutCommands],actions:['settle','auto-extension-checkout','payment-add','payment-remove','payment-equal-split','terminal-attempt','terminal-result','terminal-abandon']},
+  takePayment:{title:'会計確定',commands:['settle',...terminalCheckoutCommands],actions:['settle','auto-extension-checkout','payment-add','payment-remove','payment-equal-split','individual-custom','individual-clear','terminal-attempt','terminal-result','terminal-abandon']},
   deposits:{title:'前受金の登録・訂正',commands:['deposit','editDeposit','cancelDeposit'],actions:['deposit','edit-deposit','cancel-deposit']},
   discounts:{title:'値引きの登録・申請',commands:['discount'],actions:['discount']},
   transferTickets:{title:'伝票の分割・統合',commands:['splitTicket','mergeTicket'],actions:['ticket-split','ticket-merge']},
@@ -90,7 +90,7 @@ const permissions = {
   editCustomers:{title:'顧客情報の登録・編集',commands:['saveCustomer'],actions:['customer-new','customer-edit',
     'customer-anniversary-add','customer-anniversary-remove']},
   inventory:{...groups.inventory,commands:[],actions:['stock-history','stock-ticket','stock-barcode-search','procurement','procurement-detail']},
-  editInventory:{title:'入出庫・棚卸',commands:groups.inventory.commands,actions:['stock-adjust','stocktake','stock-cancel-purchase','procurement-supplier','procurement-request','procurement-approve','procurement-cancel','procurement-receive','procurement-reverse','procurement-add-line']},
+  editInventory:{title:'入出庫・棚卸',commands:groups.inventory.commands,actions:['stock-adjust','stocktake','stocktake-review','stock-cancel-purchase','procurement-supplier','procurement-request','procurement-approve','procurement-cancel','procurement-receive','procurement-reverse','procurement-add-line']},
   reports:{...groups.reports,commands:['recoverReceivable'],actions:groups.reports.actions.filter((action) =>
     !['record-cash','edit-cash-movement','void-cash-movement','personal-sales-adjustment'].includes(action))},
   registerCash:{title:'レジの入出金を記録・訂正',commands:['recordCashMovement','editCashMovement','voidCashMovement'],
@@ -178,6 +178,9 @@ function roleAllows(state, role, kind, value, profileId) {
 
 export function roleAllowsCommand(state, role, command, profileId) {
   if(['saveTerminalPaymentControl','reverseTerminalAttempt'].includes(command.type))return role==='admin';
+  if(command.type==='saveStocktakeApprovalSetting')return role==='admin';
+  if(command.type==='reviewStocktake'&&command.decision!=='withdraw')return role==='admin';
+  if(['requestStocktake','reviewStocktake'].includes(command.type)&&!['admin','manager'].includes(role))return false;
   if(command.type==='savePayrollCarrySetting')return role==='admin';
   if(['enableRefundApproval','requestRefundApproval','reviewRefundApproval','executeRefundApproval'].includes(command.type))return role==='admin';
   if(command.type==='saveCustomerRankSettings')return role==='admin';

@@ -300,7 +300,7 @@ export function createCustomerInsightsDemo(now=Date.now()) {
   return state;
 }
 
-export function createPayrollCarryDemo(now=Date.now()){
+export function createPayrollCarryDemo(now=Date.now(),{advanced=false}={}){
   const current=createDemo('closed',now).day.date;
   const [year,month]=current.slice(0,7).split('-').map(Number);
   const previous=new Date(Date.UTC(year,month-1,0)).toISOString().slice(0,10);
@@ -311,11 +311,16 @@ export function createPayrollCarryDemo(now=Date.now()){
   step({type:'order',ticketId,items:[{menuId:'castDrink',quantity:1,castIds:[castId]}]});
   step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]});step({type:'depart',ticketId});step({type:'close',actualCash:summary(state).expectedCash});
   step({type:'savePayrollRate',castId,effectiveDate:previous,hourlyRate:3000});
-  step({type:'savePayrollSettings',settings:{pointRate:100,commissionRounding:'nearest',commissionUnit:1,statementRules:[]}});
+  step({type:'savePayrollSettings',settings:{pointRate:100,commissionRounding:'nearest',commissionUnit:1,statementRules:advanced?[
+    {label:'商品数量手当',kind:'allowance',basis:'formula',left:'menu:quantity:castDrink',operator:'*',right:'number',rightValue:100},
+    {label:'個人売上手当',kind:'allowance',basis:'formula',left:'personalSales',operator:'*',right:'number',rightValue:0.1},
+    {label:'達成ボーナス',kind:'allowance',basis:'threshold',left:'personalSales',threshold:1000,below:0,above:200}
+  ]:[]}});
   const draft=(date)=>({type:'savePayrollDraft',castId,month:date.slice(0,7),work:[{date,minutes:60}],allowances:[],deductions:[],manualAdvance:0});
   step(draft(previous));const source=previous.slice(0,7);step({type:'finalizePayroll',castId,month:source,expectedNet:previewPayroll(state,getPayrollDraft(state,source,castId)).net});
   at=Math.max(now-60_000,at+1);step({type:'open',date:current,openingCash:20000});step({type:'savePayrollCarrySetting',enabled:true,reason:'デモ 確定給与を保ったまま調整'});
   const ticket=state.closedDays[0].ticketSnapshots.find(row=>row.id===ticketId),lineId=ticket.lines.find(row=>row.menuId==='castDrink').id;
+  if(advanced)step({type:'savePayrollSettings',settings:{pointRate:0,commissionRounding:'floor',commissionUnit:1,statementRules:[]}});
   const preview=previewPartialRefund(state,ticket,lineId,at+1);step({type:'refundSettledLine',ticketId,lineId,method:'cash',reason:'デモ 前月のキャストドリンク返金記録',expectedRevision:ticket.settlementRevision??0,expectedPaymentsCorrectedAt:ticket.paymentsCorrectedAt??0,expectedAmount:preview.amount,expectedTotal:preview.totals.total});
   step(draft(current));return state;
 }

@@ -1,3 +1,4 @@
+import {validIndividualCheckoutRequest,normalizeIndividualCheckout,checkoutAllocationRequest} from './individual-checkout.mjs';
 // Manual reconciliation of external terminal results. This module never calls a payment provider.
 const isReportDate=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
 const tenderMethods=new Set(['cash','card','qr']);
@@ -34,7 +35,7 @@ export function validTerminalPaymentCommand(command){
   if(!command||!terminalPaymentCommands.includes(command.type))return false;
   if(command.type==='saveTerminalPaymentControl')return typeof command.enabled==='boolean'&&reason(command.reason);
   if(command.type==='beginTerminalPlan')return validId(command.ticketId)&&Array.isArray(command.payments)&&command.payments.length>=1&&command.payments.length<=10
-    &&command.payments.every(rowValid)&&command.payments.some(row=>external(row.method))&&money(command.expectedCardFee)&&money(command.expectedDue);
+    &&command.payments.every(rowValid)&&command.payments.some(row=>external(row.method))&&money(command.expectedCardFee)&&money(command.expectedDue)&&validIndividualCheckoutRequest(command.individualCheckout);
   if(!validId(command.planId))return false;
   if(command.type==='beginTerminalAttempt')return Number.isSafeInteger(command.rowIndex)&&command.rowIndex>=0&&command.rowIndex<10;
   if(command.type==='abandonTerminalPlan')return reason(command.reason);
@@ -71,12 +72,13 @@ export function applyTerminalPaymentCommand(state,command,now,actor,deps){
     const payments=canonicalRows(command.payments),q=deps.quote(state,ticket.id),terms=paymentTerms(state,payments,deps.fees);
     assert(total(payments,row=>row.amount)===q.remaining&&command.expectedDue===q.remaining&&q.remaining>0,'会計金額が変わりました。支払内訳を確認してください。');
     assert(command.expectedCardFee===terms.total,'決済加算額が変わりました。金額を確認してください。');
+    const individual=normalizeIndividualCheckout(command.individualCheckout,payments,q.remaining,ticket.guests);
     assert(deps.canWaive(actor.role)||!payments.some(row=>row.waiveFee),'決済加算を免除するにはマネージャー以上の権限が必要です。');
     assert((state.terminalPaymentPlans??[]).length<20000,'端末決済履歴の保存上限です。管理者に確認してください。');
     const pausedByPlan=ticket.autoExtensionPausedAt===undefined;
     deps.pause(state,ticket,{source:'checkout'},now,actor);
     (state.terminalPaymentPlans??=[]).push({id:deps.createId('terminal-plan'),ticketId:ticket.id,ticketNumber:ticket.number,date:state.day.date,
-      status:'open',createdAt:now,createdBy:who(actor),pausedByPlan,due:q.remaining,quotedTotal:q.total,fee:terms.total,rows:terms.rows,attempts:[]});
+      status:'open',createdAt:now,createdBy:who(actor),pausedByPlan,due:q.remaining,quotedTotal:q.total,fee:terms.total,rows:terms.rows,attempts:[],...(individual&&{individualCheckout:individual})});
     return;
   }
   const plan=getTerminalPlan(state,command.planId);
@@ -124,6 +126,8 @@ export function consumeTerminalPaymentPlan(state,ticket,command,terms,now,actor,
   assert(command.terminalPlanId===plan.id&&terminalPlanReady(plan),'全ての端末決済成功を確認してから会計してください。');
   validatePlanQuote(state,plan,deps);
   assert(eq(canonicalRows(command.payments),planPayments(plan))&&terms.total===plan.fee,'端末確認した決済方法・金額と一致しません。');
+  const individual=normalizeIndividualCheckout(command.individualCheckout,command.payments,plan.due,ticket.guests);
+  assert(eq(individual,plan.individualCheckout),'端末確認した個別支払の割当と一致しません。');
   plan.status='consumed';plan.completedAt=now;plan.completedBy=who(actor);plan.completionReason='会計確定';
   ticket.terminalPlanId=plan.id;
 }
@@ -168,6 +172,7 @@ export function validTerminalPaymentSnapshot(state,deps){
         ||!money(plan.due)||plan.due<=0||!money(plan.quotedTotal)||plan.quotedTotal<plan.due||!money(plan.fee)||!Array.isArray(plan.rows)||!plan.rows.length||plan.rows.length>10
         ||!plan.rows.some(row=>external(row?.payment?.method))||!plan.rows.every(row=>row&&rowValid(row.payment)&&money(row.fee)&&row.metadata&&Number.isInteger(row.metadata.rate)&&row.metadata.rate>=0&&row.metadata.rate<=10000)
         ||total(plan.rows,row=>row.payment.amount)!==plan.due||total(plan.rows,row=>row.fee)!==plan.fee||!Array.isArray(plan.attempts)||plan.attempts.length>100)return false;
+      if(plan.individualCheckout!==undefined)normalizeIndividualCheckout(plan.individualCheckout,planPayments(plan),plan.due,plan.individualCheckout.shares?.length);
       const current=new Map();let pending=0;
       for(const attempt of plan.attempts){
         if(!attempt||!addId(attempt.id)||!Number.isSafeInteger(attempt.rowIndex)||!external(plan.rows[attempt.rowIndex]?.payment?.method)||!at(attempt.startedAt)
@@ -186,6 +191,7 @@ export function validTerminalPaymentSnapshot(state,deps){
       if(plan.status==='open'){
         const ticket=state.tickets.find(row=>row.id===plan.ticketId&&row.status==='open'&&row.number===plan.ticketNumber);
         if(!terminalPaymentEnabled(state)||!ticket||state.day.status!=='open'||plan.date!==state.day.date||ticket.autoExtensionPausedAt===undefined||openTickets.has(plan.ticketId)||plan.completedAt!==undefined)return false;
+        if(plan.individualCheckout!==undefined)normalizeIndividualCheckout(plan.individualCheckout,planPayments(plan),plan.due,ticket.guests);
         openTickets.add(plan.ticketId);validatePlanQuote(state,plan,deps);
       }else{
         if(pending||!at(plan.completedAt)||plan.completedAt<plan.createdAt||!actorOkay(plan.completedBy)||!reason(plan.completionReason)
@@ -195,7 +201,7 @@ export function validTerminalPaymentSnapshot(state,deps){
           if(consumedTickets.has(plan.ticketId)||!plan.rows.every((row,i)=>!external(row.payment.method)||current.get(i)?.status==='confirmed'))return false;
           consumedTickets.add(plan.ticketId);
           const ticket=tickets.find(row=>row?.id===plan.ticketId&&row.terminalPlanId===plan.id&&['paid','departed'].includes(row.status)&&row.number===plan.ticketNumber&&row.settledAt===plan.completedAt);
-          if(!ticket)return false;
+          if(!ticket||!eq(checkoutAllocationRequest(ticket.individualCheckout),plan.individualCheckout))return false;
           // Original receipt amounts are retained independently of later actual partial refunds.
           const original=(state.partialRefunds??[]).filter(row=>row.ticketId===ticket.id).at(-1)?.original??ticket;
           if(original.settlement?.total!==plan.quotedTotal+plan.fee)return false;

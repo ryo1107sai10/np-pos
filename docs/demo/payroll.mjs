@@ -3,7 +3,7 @@ import { helpPayFor } from './help-compensation.mjs';
 import { normalizeEmployeeProfiles, payrollAttendanceItems, replaceAttendanceItems, saveEmployeeProfile } from './payroll-records.mjs';
 import { advancedPayrollBases, calculateAdvancedPayrollRule, ensurePayrollVariableReferences, getPayrollVariables, getPayrollVariableValues,
   normalizeAdvancedPayrollRule, normalizeFormulaContext, normalizePayrollVariables, savePayrollVariables,
-  calculateExactPayrollStatementItems, currentPayrollCalculationVersion, payrollCalculationVersion } from './payroll-formula.mjs';
+  calculateExactPayrollStatementItems, currentPayrollCalculationVersion, payrollCalculationVersion, usedPayrollActualKeys } from './payroll-formula.mjs';
 import { getPayrollActualContext } from './payroll-actuals.mjs';
 import { normalizePayrollStatementLayout } from './payroll-statement-layout.mjs';
 import { canDelegatePayroll } from './role-policy.mjs';
@@ -340,23 +340,43 @@ export function calculatePayrollHourlyPay(work) {
   return hourlyPay;
 }
 
-function actualCarryTotals(state,month,castId){
-  const unavailable=[];const tickets=settledTickets(state,month,undefined,unavailable);
+// Recalculate only transaction-dependent facts. The original payroll's work,
+// attendance actuals, variables, template, rates and rounding remain frozen.
+const attendanceActuals=new Set(['workdays','lateDays','absenceDays','noShowDays']);
+function actualCarryTotals(state,month,castId,snapshot,change){
+  const unavailable=[];let tickets=settledTickets(state,month,undefined,unavailable);
   check(!unavailable.length&&!tickets.some(row=>row.legacyDate),'元給与月の伝票明細が不足しているため、繰越調整できません。');
-  const {rawCommission,pointUnits}=confirmedCommission(tickets,castId);return {raw:rawCommission,points:pointUnits};
+  if(change){
+    const matched=tickets.filter(row=>row.id===change.beforeTicket.id);
+    check(matched.length===1,'調整対象の元給与月の伝票が見つかりません。');
+    tickets=tickets.flatMap(row=>row.id===change.beforeTicket.id?(change.afterTicket?[change.afterTicket]:[]):[row]);
+  }
+  const {rawCommission,pointUnits}=confirmedCommission(tickets,castId);
+  const keys=usedPayrollActualKeys(snapshot?.settings?.statementRules??[]);
+  const context=keys.length?normalizeFormulaContext(snapshot.formulaContext,snapshot.settings.statementRules):null;
+  const actuals=keys.length?getPayrollActualContext(state,{month,castId,work:snapshot.work,tickets,unavailableDates:unavailable,rules:snapshot.settings.statementRules}).actuals:null;
+  if(actuals)for(const key of keys)if(attendanceActuals.has(key))actuals[key]=context.actuals[key];
+  return {raw:rawCommission,points:pointUnits,...(actuals&&{actuals})};
 }
-function repriceFrozenPayroll(snapshot,{raw,points}){
+function repriceFrozenPayroll(snapshot,{raw,points,actuals}){
   const settings=normalizeSettings(snapshot.settings);
-  check(!settings.statementRules.some(({basis})=>advancedPayrollBases.has(basis)),'確定済み給与に実績依存の高度な計算式があります。自動繰越はできません。');
+  const hasFormula=settings.statementRules.some(({basis})=>advancedPayrollBases.has(basis));
+  const frozen=hasFormula?normalizeFormulaContext(snapshot.formulaContext,settings.statementRules):null;
+  if(frozen?.actuals){
+    check(actuals,'確定給与の実績調整情報が不足しています。');
+    const adjusted=normalizeFormulaContext({...frozen,actuals},settings.statementRules).actuals;
+    check(Object.keys(frozen.actuals).every(key=>!attendanceActuals.has(key)||adjusted[key]===frozen.actuals[key]),'元月確定時の勤怠実績は変更できません。');
+    frozen.actuals=adjusted;
+  }
   const attendanceItems=snapshot.attendanceItems??[];
   const recalculated=calculateDatedPay(snapshot.work,{rawCommission:raw,pointUnits:points},attendanceItems,settings);
   const {commission,pointPay,minutes}=recalculated;
-  const statementItems=calculateStatementItems(settings,snapshot.hourlyPay,commission,pointPay,{minutes,points:recalculated.points},payrollCalculationVersion(snapshot.calculationVersion));
+  const statementItems=calculateStatementItems(settings,snapshot.hourlyPay,commission,pointPay,{...frozen,minutes,points:recalculated.points},payrollCalculationVersion(snapshot.calculationVersion));
   const {allowanceTotal,deductionTotal}=adjustmentTotals(snapshot.allowances,snapshot.deductions,[...statementItems,...attendanceItems]);
   const amount=netPay(snapshot.hourlyPay,commission,pointPay,allowanceTotal+(snapshot.helpPay??0),deductionTotal,snapshot.advance)+(snapshot.carryForwardAmount??0);
   check(Number.isSafeInteger(amount),'給与繰越調整の計算範囲を確認してください。');return amount;
 }
-export function planFinalPayrollCorrection(state,sourceDate,before,after){return planPayrollCorrections(state,{sourceDate,before,after},{actualTotals:actualCarryTotals,reprice:repriceFrozenPayroll});}
+export function planFinalPayrollCorrection(state,sourceDate,before,after,change){return planPayrollCorrections(state,{sourceDate,before,after,change},{actualTotals:actualCarryTotals,reprice:repriceFrozenPayroll});}
 export function validatePayrollCarrySnapshot(state){validateCarryLedger(state,{actualTotals:actualCarryTotals,reprice:repriceFrozenPayroll});}
 
 export function previewPayroll(state, input) {

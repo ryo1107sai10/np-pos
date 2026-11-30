@@ -47,6 +47,18 @@ function panel(title, content) {
   return `<section class="lr-panel"><div class="lr-panel-head"><h2>${title}</h2></div>${content}</section>`;
 }
 
+// Source labels come from the immutable finalized statement, not today's menu.
+function carryActualDetails(state,pay,{escape,yen}) {
+  const ids=new Set((pay.carryForwardAdjustments??[]).map(row=>row.id));
+  const rows=(state.payrollCorrections??[]).filter(row=>ids.has(row.id)&&row.beforeActuals&&row.afterActuals);
+  if(!rows.length)return '';
+  return `<details class="payroll-rate-history"><summary>元月実績の訂正内訳</summary>${rows.map(row=>{
+    const labels=getPayrollDraft(state,row.sourceMonth,row.castId)?.snapshot?.formulaContext?.actualLabels??{};
+    const keys=Object.keys(row.beforeActuals).filter(key=>row.beforeActuals[key]!==row.afterActuals[key]);
+    return `<p class="field-help">${escape(row.sourceMonth)} · No.${escape(row.ticketNumber)} ／ 元月支給額の再計算 ${yen(row.beforeNet)} → ${yen(row.afterNet)}</p>${keys.length?`<dl class="lr-money-list">${keys.map(key=>`<div><dt>${escape(labels[key]??key)}</dt><dd>${actualNumber.format(row.beforeActuals[key])} → ${actualNumber.format(row.afterActuals[key])}</dd></div>`).join('')}</dl>`:'<p class="field-help">実績値の変更はありません。</p>'}`;
+  }).join('')}</details>`;
+}
+
 function workDetails(pay, {escape,yen}) {
   return `<div class="analytics-table" tabindex="0"><table><thead><tr><th scope="col">営業日</th><th scope="col">勤務時間</th>
     <th scope="col">時給</th><th scope="col">記録元</th></tr></thead><tbody>${pay.work.map(({date,minutes,hourlyRate,source}) =>
@@ -127,7 +139,7 @@ export function renderPayroll(state, api) {
     ${pay.formulaContext?.actuals ? panel('給与の計算に使用した実績',actualAmounts(pay.formulaContext,api)) : ''}
     ${pay.attendanceItems?.length ? panel('勤怠項目の内訳',attendanceAmounts(pay.attendanceItems,api)) : ''}
     ${!finalized&&pay.helpCompensation?.pendingCount?`<p class="ops-highlight">未確認または接客中のヘルプ ${pay.helpCompensation.pendingCount}件。確認後に給与を確定できます。</p>`:''}
-    ${pay.carryForwardAdjustments?.length?panel('前月会計訂正の繰越明細',`<p class="field-help">確定済みの給与は変更せず、元月の凍結ルールによる差額を今回支給に加減します。</p>${listAmounts(pay.carryForwardAdjustments.map(row=>[`${row.sourceMonth} · 伝票 No.${row.ticketNumber}`,row.amount]),api)}`,api):''}
+    ${pay.carryForwardAdjustments?.length?panel('前月会計訂正の繰越明細',`<p class="field-help">確定済みの給与は変更せず、元月の凍結ルールによる差額を今回支給に加減します。</p>${listAmounts(pay.carryForwardAdjustments.map(row=>[`${row.sourceMonth} · 伝票 No.${row.ticketNumber}`,row.amount]),api)}${carryActualDetails(state,pay,api)}`,api):''}
     ${renderHelpCompensation(state,selection,api)}
     ${panel('日払い',dailyPayRows(state,selection,api,{finalized}))}
     <p class="field-help">店舗で登録した手当と控除を集計します。源泉徴収・社会保険料の自動計算は対象外です。</p></div>`;

@@ -9,7 +9,7 @@ export function renderApprovalQuote(entry,{yen,escape}){
   const total=Object.values(q.refundPayments).reduce((sum,value)=>sum+value,0);
   const methodsText=Object.entries(q.refundPayments).filter(([,value])=>value>0).map(([key,value])=>`${methods[key]} ${yen(value)}`).join('・');
   const carry=q.additional?.payrollCorrections??[];
-  return `<section class="np-cloud-card"><strong>伝票 No.${escape(q.ticketNumber)} ・ ${escape(q.sourceDate)}</strong><p>対象：${escape(q.line?`${q.line.name} × ${q.line.quantity}`:'伝票全体')} ・ 会計版 ${escape(q.revision)} / 支払版 ${escape(q.paymentRevision)}</p>
+  return `<section class="np-cloud-card"><strong>伝票 No.${escape(q.ticketNumber)} ・ ${escape(q.sourceDate)}</strong><p>対象：${escape(q.line?`${q.line.name} × ${q.line.refundQuantity??q.line.quantity}${q.line.refundQuantity!==undefined?`（返金前 ${q.line.quantity}点 / 残り ${q.line.remainingQuantity}点）`:''}`:'伝票全体')} ・ 会計版 ${escape(q.revision)} / 支払版 ${escape(q.paymentRevision)}</p>
     <dl class="lr-money-list"><div><dt>元の会計金額</dt><dd>${yen(q.before.total)}</dd></div><div><dt>変更後の会計金額</dt><dd>${yen(q.after?.total??0)}</dd></div><div><dt>実返金を記録する額</dt><dd>${yen(total)}</dd></div></dl>
     <p class="field-help">${escape(methodsText||'実際の資金移動なし')} ・ 操作対象営業日 ${escape(q.currentDate)}（申請時）</p>${Number.isFinite(q.additional?.cashDrawerDelta)?`<p class="field-help">当日レジ理論残高の変動 ${yen(q.additional.cashDrawerDelta)}</p>`:''}
     <details><summary>内訳・在庫・給与の影響</summary><p>消費税 ${yen(q.before.tax??0)} → ${yen(q.after?.tax??0)} ・ サービス料 ${yen(q.before.service??0)} → ${yen(q.after?.service??0)}</p><p>確定歩合 ${yen(q.before.commission.reduce((n,row)=>n+(row.amount??0),0))} → ${yen(q.after?.commission?.reduce((n,row)=>n+(row.amount??0),0)??0)}</p>

@@ -159,3 +159,12 @@
 .rotation-list .btn { min-height: 44px; }
 .rotation-history { margin-block: 10px; }
 .rotation-history summary { cursor: pointer; padding-block: 8px; }
+
+/* Full-ticket per-person checkout: let the dialog body scroll without clipping controls. */
+.individual-checkout-dialog .modal-body { grid-auto-rows:max-content; align-content:start; }
+.individual-checkout-panel { display:grid; gap:10px; min-width:0; min-height:min-content; padding:12px; border:1px solid var(--line); border-radius:14px; background:var(--panel); }
+.individual-checkout-panel h3 { margin:0; font-size:15px; }
+.individual-checkout-panel p { margin:0; }
+.individual-checkout-panel input[readonly] { opacity:.8; }
+.individual-checkout-panel .cash-close-breakdown { margin:8px 0 0; }
+.individual-checkout-panel .ops-actions .btn { flex:1 1 160px; }

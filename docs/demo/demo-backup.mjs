@@ -1,3 +1,5 @@
+import {validateStocktakeApprovalSnapshot} from './stocktake-approval.mjs';
+import {validIndividualCheckoutSnapshot} from './individual-checkout.mjs';
 import { validTerminalPaymentSnapshot } from './terminal-payments.mjs';
 import { getSettlementPaymentFees } from './engine.mjs';
 import { validatePayrollCarrySnapshot } from './payroll.mjs';
@@ -52,6 +54,7 @@ function validateDemoSnapshot(state) {
     if (state.staffLabor !== undefined) normalizeStaffLabor(state.staffLabor);
     validateShiftsSnapshot(state);
     validateProcurementSnapshot(state);
+    validateStocktakeApprovalSnapshot(state);
     if(!validCouponsSnapshot(state)||!validProfitSnapshot(state)||!validAlertThresholds(state.alertThresholds)||!validCustomerRankSettings(state.customerRankSettings))throw new Error(invalid);
     if(!validMenuSoldOutSnapshot(state))throw new Error(invalid);
     validateCastAttendanceSnapshot(state);
@@ -63,6 +66,7 @@ function validateDemoSnapshot(state) {
     if(!validTerminalPaymentSnapshot(state,{quote,fees:getSettlementPaymentFees}))throw new Error(invalid);
     const tickets = [...state.tickets,...state.closedDays.flatMap(({ticketSnapshots})=>ticketSnapshots ?? []),
       ...(state.cancelledSettlements ?? []).map(({receipt})=>receipt)];
+    if(!tickets.every(validIndividualCheckoutSnapshot))throw new Error(invalid);
     if(!validOperationalAlertReviews(state.operationalAlertReviews)||tickets.some(ticket=>(ticket.lines??[]).some(line=>!validKitchenLine(line))))throw new Error(invalid);
     if (!validPartialRefundLedger(state,recalculatedPartialReceipt)||!isValidFloorBookingsSnapshot(state,tickets)||!validCommissionCampaignsSnapshot(state)||!validCampaignLineSources(state,tickets)
       ||tickets.some(ticket=>(ticket?.lines??[]).some(line=>!validLineCampaignSnapshot(line)||!validMenuOptionSnapshot(line)||!validBundleSnapshot(line)||!validSeatPricingLine(line)))) throw new Error(invalid);
