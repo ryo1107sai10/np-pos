@@ -148,6 +148,7 @@ test('encrypted daily backup fences audit by captured revision and restores busi
   const stores = [expected.storeId,expected.otherStoreId];
   const manifests = await restoreArchives(target,secret,day,stores,bucket.read);
   assert.equal(manifests[0].revision,expected.revision);
+  assert.ok(target.prepare('SELECT refund_approval_not_before AS fence FROM np_stores WHERE id=?').get(expected.storeId).fence>0);
   await verifyRecovery(target,expected);
   imported.exec(d1SeedSql(target));
   await verifyRecovery(imported,expected);

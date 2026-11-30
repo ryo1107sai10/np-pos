@@ -35,7 +35,7 @@ function rangeStatement({start,end,snapshot:pay}) {
   ];
   return {title:'給与期間参考明細',period:start === end ? start : `${start} 〜 ${end}`,
     filenamePeriod:start === end ? start : `${start}_${end}`,castName:pay.castName,totalLabel:'差引参考額',total:pay.net,sections,
-    note:'勤怠・確定歩合は営業日、日払いは支給日を基準にしています。対象期間内の時給・歩合・ポイントの換金額を給与月ごとに丸めています。月次テンプレートと日付のない手当・控除・日払い調整は月次の確定明細で確認できます。'};
+    note:'勤怠・確定歩合は営業日、日払いは支給日を基準にしています。対象期間内の時給・歩合・ポイントの換金額を給与月ごとに丸めています。月次テンプレートと日付のない手当・控除・日払い調整は月次の確定明細で確認できます。過去月の会計訂正に伴う繰越調整は月次明細で確認してください。'};
 }
 
 function wrapText(context,value,width) {

@@ -601,7 +601,8 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     if (!scope.cold) requireActor();
     const operationId = globalThis.crypto.randomUUID();
     if (takingOrder || writingQueue || current.conflict) throw new CloudError('sync-pending', lockedMessage);
-    const durable = route === 'commands' && offlineCommands.has(data.command?.type) && !isDutyOrder(data.command);
+    const durable = route === 'commands' && offlineCommands.has(data.command?.type) && !isDutyOrder(data.command)
+      && !(current.state?.terminalPaymentControl?.enabled&&data.command?.type==='settle');
     const operation = {route,body:{...data,operationId},createdAt:Date.now()};
     const append = (rows) => {
       if (rows.length >= offlineLimit) throw new CloudError('queue-full','送信待ちが30件あります。同期後に操作してください。');
@@ -663,7 +664,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
 
   function offlineRoleAllows(command) {
     const {role,profileId} = current.store;
-    return ['admin','manager','staff'].includes(role) && offlineCommands.has(command?.type) && command.floorBookingId === undefined && (role !== 'staff' || command.type !== 'open')
+    return ['admin','manager','staff'].includes(role) && !(current.state?.terminalPaymentControl?.enabled&&command?.type==='settle') && offlineCommands.has(command?.type) && command.floorBookingId === undefined && (role !== 'staff' || command.type !== 'open')
       && roleAllowsCommand(current.state,role,command,profileId);
   }
 
@@ -848,6 +849,20 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl } = {}, {
     leaveStore,
     submit,
     migrate,
+    async listArchiveHistory({date,before,after,start,end,revision,limit=30}={}) {
+      const scope=activeScope;
+      assertScope(scope);
+      const roleSerial=scope.roleSerial;
+      const assertAdmin=()=>{
+        if(current.store?.role!=='admin'||roleSerial!==scope.roleSerial)throw new CloudError('forbidden','締め済み履歴の表示には店舗管理者の権限が必要です。',403);
+      };
+      assertAdmin();
+      const query=new URLSearchParams({limit:String(limit)});
+      for(const [key,value] of Object.entries({before,after,start,end,revision}))if(value!=null)query.set(key,String(value));
+      const result=await request(`${storePath(scope)}/archive${date?`/${encodeURIComponent(date)}`:''}?${query}`);
+      assertScope(scope);assertAdmin();
+      return result;
+    },
     async listAudit({ before, limit, ticketId, registerDate } = {}) {
       const scope = activeScope;
       assertScope(scope);

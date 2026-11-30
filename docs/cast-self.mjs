@@ -100,6 +100,7 @@ function payrollAmounts(pay) {
     statementItems:statementItems?.filter(({kind}) => kind !== 'intermediate').map(({label,kind,amount}) => ({label,kind,amount})),
     ...(pay.settings?.statementLayout && {settings:{statementLayout:pay.settings.statementLayout}}),
     ...(pay.helpPay!==undefined&&{helpPay:pay.helpPay,helpPendingCount:pay.helpCompensation?.pendingCount??0}),
+    ...(pay.carryForwardAmount!==undefined&&{carryForwardAmount:pay.carryForwardAmount}),
     ...(attendanceItems && {attendanceItems})};
 }
 

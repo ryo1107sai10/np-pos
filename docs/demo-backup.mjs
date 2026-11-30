@@ -1,3 +1,7 @@
+import { validTerminalPaymentSnapshot } from './terminal-payments.mjs';
+import { getSettlementPaymentFees } from './engine.mjs';
+import { validatePayrollCarrySnapshot } from './payroll.mjs';
+import {validRefundApprovalSnapshot} from './refund-approval.mjs';
 import { validCouponsSnapshot } from './coupons.mjs';
 import {validBundleSnapshot} from './menu-bundles.mjs';
 import {validSeatPricingLine} from './seat-pricing.mjs';
@@ -53,7 +57,10 @@ function validateDemoSnapshot(state) {
     validateCastAttendanceSnapshot(state);
     normalizeAttendanceSnapshot(state);
     if(!validHelpCompensationSnapshot(state))throw new Error(invalid);
+    if(!validRefundApprovalSnapshot(state))throw new Error(invalid);
+    validatePayrollCarrySnapshot(state);
     normalizePayrollSnapshot(state);
+    if(!validTerminalPaymentSnapshot(state,{quote,fees:getSettlementPaymentFees}))throw new Error(invalid);
     const tickets = [...state.tickets,...state.closedDays.flatMap(({ticketSnapshots})=>ticketSnapshots ?? []),
       ...(state.cancelledSettlements ?? []).map(({receipt})=>receipt)];
     if(!validOperationalAlertReviews(state.operationalAlertReviews)||tickets.some(ticket=>(ticket.lines??[]).some(line=>!validKitchenLine(line))))throw new Error(invalid);

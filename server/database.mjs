@@ -1,3 +1,4 @@
+import { refundApprovalCommands,refundApprovalEntry } from '../docs/refund-approval.mjs';
 import {guestSessionIdPattern,guestTokenPattern,hashGuestToken,getGuestSession,guestPublicView,submitGuestOrder,invalidateGuestSessions} from '../docs/guest-orders.mjs';
 import {consumeRequestLimit} from './request-limits.mjs';
 import { getProfitAnalysis, isProfitMonth } from '../docs/profit-analysis.mjs';
@@ -17,7 +18,9 @@ import { captureLineJobs } from './line-notifications.mjs';
 import { verifyAuditPage } from './audit-integrity.mjs';
 
 import { decodeStoreSections, encodeStoreSections, storeStorageUsage } from './state-storage.mjs';
-const maxOrderWriteRetries = 4;
+import { archiveIndexStatements,readArchive } from './archive-history.mjs';
+// A bounded tenth attempt allows a burst of ten compatible orders; non-order revisions still stop rebase.
+const maxOrderWriteRetries = 9;
 const textEncoder = new TextEncoder();
 const automaticExtensionActor = Object.freeze({uid:'np-system:auto-extension',email:'自動延長（サーバー）'});
 
@@ -277,21 +280,27 @@ export async function revokeInvite(db, actor, storeId, inviteId) {
 function storedState(rows, revision) {
   const legacyRows = rows.filter(({section,position})=>section === null && position != null);
   const sectionRows = rows.filter(({section})=>section !== null && section !== undefined);
-  return decodeStoreSections(legacyRows,sectionRows,revision);
+  const stored=decodeStoreSections(legacyRows,sectionRows,revision);
+  if(stored?.storage){
+    stored.storage.archiveSourceRevision=rows[0]?.archive_source_revision;
+    stored.storage.archiveRevision=rows[0]?.archive_revision;
+  }
+  return stored;
 }
 
 async function snapshot(db, actor, storeId, since = null) {
   // Both formats and the authorization decision share a single SQL read snapshot.
   // Unchanged polls do not join the section payloads at all.
   const rows = await readRows(db, `WITH access AS (
-    SELECT s.id,s.revision,m.role,p.profile_id FROM np_stores s
+    SELECT s.id,s.revision,m.role,p.profile_id,h.source_revision AS archive_source_revision,h.archive_revision FROM np_stores s
     JOIN np_store_access m ON m.store_id = s.id AND m.uid = ?
-    LEFT JOIN np_member_role_profiles p ON p.store_id = m.store_id AND p.uid = m.uid WHERE s.id = ?
-  ) SELECT a.revision,a.role,a.profile_id,NULL AS section,c.position,c.payload FROM access a
+    LEFT JOIN np_member_role_profiles p ON p.store_id = m.store_id AND p.uid = m.uid
+    LEFT JOIN np_archive_projection h ON h.store_id=s.id WHERE s.id = ?
+  ) SELECT a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision,NULL AS section,c.position,c.payload FROM access a
     LEFT JOIN np_state_chunks c ON c.store_id = a.id AND a.role IN ('admin','manager','staff','cast')
       AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?)
     UNION ALL
-    SELECT a.revision,a.role,a.profile_id,c.section,c.position,c.payload FROM access a
+    SELECT a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision,c.section,c.position,c.payload FROM access a
     JOIN np_state_sections c ON c.store_id = a.id AND a.role IN ('admin','manager','staff','cast')
       AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?)
     ORDER BY section,position`, actor.uid,storeId,since,since,since,since);
@@ -310,6 +319,10 @@ export async function readSettlementFacts(db,actor,storeId,{start,end}={}) {
   requireCondition(current.revision>0,409,'store-uninitialized','最初に店舗データを準備してください。');
   try { return buildSettlementFacts(current.state,{start,end,role:current.role,storeId,revision:current.revision}); }
   catch(error){ throw new ApiError(422,'settlement-facts-incomplete',error.message); }
+}
+
+export function listArchiveHistory(db,actor,storeId,filters={}) {
+  return readArchive(db,actor,storeId,filters,async()=>adminRequired(await snapshot(db,actor,storeId)));
 }
 
 function visibleSnapshot(result, actorUid) {
@@ -339,10 +352,10 @@ function saveAutoExtensionSync(db, actor, storeId, current, now) {
 }
 
 async function scheduledExtensionSnapshot(db, storeId) {
-  const rows = await readRows(db, `SELECT s.revision,NULL AS section,c.position,c.payload FROM np_stores s
-    JOIN np_state_chunks c ON c.store_id = s.id WHERE s.id = ?
-    UNION ALL SELECT s.revision,c.section,c.position,c.payload FROM np_stores s
-    JOIN np_state_sections c ON c.store_id = s.id WHERE s.id = ? ORDER BY section,position`,storeId,storeId);
+  const rows = await readRows(db, `SELECT s.revision,h.source_revision AS archive_source_revision,h.archive_revision,NULL AS section,c.position,c.payload FROM np_stores s
+    JOIN np_state_chunks c ON c.store_id = s.id LEFT JOIN np_archive_projection h ON h.store_id=s.id WHERE s.id = ?
+    UNION ALL SELECT s.revision,h.source_revision AS archive_source_revision,h.archive_revision,c.section,c.position,c.payload FROM np_stores s
+    JOIN np_state_sections c ON c.store_id = s.id LEFT JOIN np_archive_projection h ON h.store_id=s.id WHERE s.id = ? ORDER BY section,position`,storeId,storeId);
   if (!rows.length) return null;
   const revision = rows[0].revision;
   return {...storedState(rows,revision),revision,role:'admin'};
@@ -437,7 +450,7 @@ function matchingOperation(record, actor, fingerprint) {
 const currentOperation = `EXISTS (SELECT 1 FROM np_operations o JOIN np_stores s ON s.id = o.store_id
   WHERE o.store_id = ? AND o.operation_id = ? AND o.actor_uid = ? AND o.revision = ? AND s.revision = ?)`;
 
-function writeSnapshot(db, storeId, state, storage, previousStorage, revision, conditionArgs) {
+function writeSnapshot(db, storeId, state, storage, previousStorage, revision, conditionArgs,previousState) {
   const statements = [];
   const previous = previousStorage?.format === 2 ? previousStorage.fields : new Map();
   for (const [section,pieces] of storage.fields) {
@@ -464,6 +477,7 @@ function writeSnapshot(db, storeId, state, storage, previousStorage, revision, c
     SELECT ?, ? WHERE ${currentOperation}
     ON CONFLICT (store_id) DO UPDATE SET next_at = excluded.next_at WHERE next_at IS NOT excluded.next_at`,
   storeId,getNextAutoExtensionAt(state),...conditionArgs));
+  statements.push(...archiveIndexStatements(db,storeId,state,previousState,storage,previousStorage,revision,currentOperation,conditionArgs));
   statements.push(prepared(db,`UPDATE np_stores SET revision = ? WHERE id = ? AND ${currentOperation}`,revision,storeId,...conditionArgs));
   return statements;
 }
@@ -524,7 +538,7 @@ async function revokePayrollMembership(db,actor,storeId,memberUid,oldRole,role,p
   );
   // Advance the revision even when there was no link, so in-flight binds cannot target a membership that has been revoked and renewed.
   const storage = encodeStoreSections(state);
-  statements.push(...writeSnapshot(db,storeId,state,storage,current.storage,revision,args));
+  statements.push(...writeSnapshot(db,storeId,state,storage,current.storage,revision,args,current.state));
   const results = await securityBatch(db,actor,'revoke-payroll-membership',statements);
   if (!results[0]?.meta?.changes) {
     adminRequired(memberRequired(await findMembership(db,actor,storeId)));
@@ -559,6 +573,18 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   const fingerprint = await getFingerprint(operation, value);
   if (matchingOperation(recorded, actor, fingerprint)) {
     return readVisibleState(db, actor, storeId);
+  }
+  // Recovery fence is database metadata, not part of the verified business snapshot.
+  // Never use a pre-restore pending or approved instruction for a real refund.
+  if(operation==='command'&&refundApprovalCommands.includes(value.type)){
+    let guard;
+    try{guard=await resultRow(db,'SELECT refund_approval_not_before FROM np_stores WHERE id = ?',storeId);}
+    catch{throw new ApiError(503,'approval-storage-unavailable','返金承認用のデータベース更新を完了してください。');}
+    requireCondition(Number.isSafeInteger(guard?.refund_approval_not_before),503,'approval-storage-unavailable','返金承認の復旧状態を確認してください。');
+    const bound=guard.refund_approval_not_before,entry=refundApprovalEntry(current.state,value.approvalId);
+    if(value.type==='requestRefundApproval')requireCondition(Date.now()>bound,409,'refund-approval-recovery','復旧後の時刻と外部の決済記録を確認してから再度申請してください。');
+    if(value.type==='executeRefundApproval'||value.type==='reviewRefundApproval'&&value.decision==='approve')
+      requireCondition(!entry||bound===0||entry.history[0].at>bound,422,'refund-approval-recovery','復元前の承認は利用できません。実際の返金記録を照合し、古い依頼を却下・取下げ・期限切れにして再申請してください。');
   }
   const syncExtensions = operation === 'command' && value.type === 'syncAutoExtensions';
   if (scheduled && !syncExtensions) throw new Error('Invalid scheduled store command');
@@ -662,7 +688,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   if (operation === 'command') statements.push(...captureLineJobs(db,storeId,current.state,next,{
     operationId,now,condition:currentOperation,conditionArgs,
   }));
-  statements.push(...writeSnapshot(db,storeId,next,storage,current.storage,revision,conditionArgs));
+  statements.push(...writeSnapshot(db,storeId,next,storage,current.storage,revision,conditionArgs,current.state));
   const results = await db.batch(statements);
   if (results[0]?.meta?.changes && storeStorageUsage(storage).warning && !storeStorageUsage(current.storage)?.warning) {
     console.warn(JSON.stringify({event:'store_storage_warning',storeId,...storeStorageUsage(storage)}));
@@ -709,11 +735,12 @@ export async function guestOrderAccess(db,storeId,sessionId,token,{input,now=Dat
   await consumeRequestLimit(db,actor,input===undefined?'GET':'POST',{now,readLimit:60,writeLimit:15});
   const read=async()=>{
     const rows=await readRows(db,`WITH access AS (
-      SELECT s.id,s.revision FROM np_stores s JOIN np_guest_order_tokens t ON t.store_id=s.id
+      SELECT s.id,s.revision,h.source_revision AS archive_source_revision,h.archive_revision FROM np_stores s JOIN np_guest_order_tokens t ON t.store_id=s.id
+      LEFT JOIN np_archive_projection h ON h.store_id=s.id
       WHERE s.id=? AND t.session_id=? AND t.token_hash=? AND t.expires_at>?
-    ) SELECT a.revision,NULL AS section,c.position,c.payload FROM access a
+    ) SELECT a.revision,a.archive_source_revision,a.archive_revision,NULL AS section,c.position,c.payload FROM access a
       LEFT JOIN np_state_chunks c ON c.store_id=a.id
-      UNION ALL SELECT a.revision,c.section,c.position,c.payload FROM access a
+      UNION ALL SELECT a.revision,a.archive_source_revision,a.archive_revision,c.section,c.position,c.payload FROM access a
       JOIN np_state_sections c ON c.store_id=a.id ORDER BY section,position`,storeId,sessionId,hash,now);
     if(!rows.length||!rows[0].revision)throw denied();
     const revision=rows[0].revision,stored=storedState(rows,revision);
@@ -745,7 +772,7 @@ export async function guestOrderAccess(db,storeId,sessionId,token,{input,now=Dat
         ON CONFLICT DO NOTHING`,operationId,actor.uid,'submitGuestOrder',fingerprint,revision,now,storeId,current.revision,sessionId,hash,now),
       prepared(db,`INSERT INTO np_audit_events(store_id,operation_id,revision,payload) SELECT ?,?,?,? WHERE ${currentOperation}`,
         storeId,operationId,revision,JSON.stringify(event),...conditionArgs),
-      ...writeSnapshot(db,storeId,next,storage,current.storage,revision,conditionArgs),
+      ...writeSnapshot(db,storeId,next,storage,current.storage,revision,conditionArgs,current.state),
     ]);
     if(results[0]?.meta?.changes)return guestPublicView(next,sessionId,now);
   }

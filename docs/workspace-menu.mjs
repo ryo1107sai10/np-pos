@@ -24,6 +24,7 @@ export function renderWorkspaceMenu({pages, page, ready, isOpen, hasTables, stor
     {group:'店舗設定', title:'自動延長設定', glyph:'clock', action:'billing-settings', id:'auto'},
     ...(hasTables ? [{group:'店舗設定', title:'卓別の自動延長', glyph:'table', action:'table-auto-extension'}] : []),
     {group:'店舗設定', title:'カード会計加算', glyph:'card', action:'billing-settings', id:'card'},
+    {group:'店舗設定', title:'端末決済の結果確認', glyph:'card', action:'terminal-settings'},
     {group:'店舗設定', title:'税・サービス料', glyph:'wallet', action:'calculation-settings'},
     {group:'店舗設定', title:'運用設定', glyph:'settings', action:'ops-settings'},
     {group:'店舗設定', title:'役職・権限', glyph:'users', action:'role-policy'},

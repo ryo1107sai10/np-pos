@@ -1,3 +1,8 @@
+import { terminalPaymentCommands,terminalCheckoutCommands,validTerminalPaymentCommand,validTerminalPaymentSnapshot,sanitizeImportedTerminalPayments,projectTerminalPayments } from '../docs/terminal-payments.mjs';
+import { getSettlementPaymentFees } from '../docs/engine.mjs';
+import { validatePayrollCarrySnapshot } from '../docs/payroll.mjs';
+import { sanitizeImportedCarry } from '../docs/payroll-carry.mjs';
+import { refundApprovalCommands,validRefundApprovalCommand,validRefundApprovalSnapshot,sanitizeImportedRefundApprovals } from '../docs/refund-approval.mjs';
 import { couponActions, validCouponCommand, validCouponMarker, validCouponsSnapshot, sanitizeImportedCoupons } from '../docs/coupons.mjs';
 import {validBundlePayload,validBundleSnapshot,redactBundleSnapshot} from '../docs/menu-bundles.mjs';
 import {validateGuestOrdersSnapshot} from '../docs/guest-orders.mjs';
@@ -44,7 +49,7 @@ import { commissionCampaignCommands, hasActiveCampaign, isCommissionCampaignComm
   validCommissionCampaignsSnapshot,validLineCampaignSnapshot,validCampaignLineSources } from '../docs/commission-campaigns.mjs';
 
 export const roles = new Set(['admin', 'manager', 'staff', 'cast', 'trainee']);
-const staffCommands = ['issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','staffClockIn','staffClockOut','seat', 'move', 'order', 'extend', 'extendOverdue', 'deposit', 'settle', 'depart', 'serve', 'kitchenStage', 'issuePrintDocument', 'saveTicketNote',
+const staffCommands = [...terminalCheckoutCommands,'issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','staffClockIn','staffClockOut','seat', 'move', 'order', 'extend', 'extendOverdue', 'deposit', 'settle', 'depart', 'serve', 'kitchenStage', 'issuePrintDocument', 'saveTicketNote',
   'syncAutoExtensions', 'setTableAutoExtension', 'pauseVisitAutoExtension', 'resumeVisitAutoExtension', 'setTicketCustomer','setTicketCompanion','changeCastRotation',
   'saveFloorBooking','markFloorBookingArrival','closeFloorBooking'];
 const managerCommands = [...staffCommands, 'setMenuSoldOut', 'splitTicket', 'mergeTicket', ...procurementManagerCommands, 'open', 'close', 'discount', 'stockAdjust', 'recordStockOperation', 'cancelDeposit', 'cancelLine', 'void', 'adjustTicketEnd',
@@ -55,7 +60,7 @@ const roleCommands = {
   cast: new Set(['castClockIn','castClockOut','castRequestShift','castRequestDailyPay']),
   staff: new Set(staffCommands),
   manager: new Set(managerCommands),
-  admin: new Set([...managerCommands, ...procurementAdminCommands, ...commissionCampaignCommands, ...couponActions, 'saveHelpRate','reviewHelpInterval','saveProfitInputs', 'saveAlertThresholds', 'saveCustomerRankSettings', 'reviewOperationalAlert', 'saveLayout', 'importLayout', 'saveStoreSettings', 'importStoreConfiguration',
+  admin: new Set([...managerCommands, ...procurementAdminCommands, ...commissionCampaignCommands, ...couponActions,'saveTerminalPaymentControl','reverseTerminalAttempt', ...refundApprovalCommands, 'saveHelpRate','reviewHelpInterval','savePayrollCarrySetting','saveProfitInputs', 'saveAlertThresholds', 'saveCustomerRankSettings', 'reviewOperationalAlert', 'saveLayout', 'importLayout', 'saveStoreSettings', 'importStoreConfiguration',
     'approveDiscount', 'rejectDiscount', 'saveControls', 'cancelSettlement', 'reopenTicket', 'correctSettledTicketPayments','correctSettledContents','refundSettledLine',
     'mergeCustomers', 'linkCustomer', 'correctSettledTicketCustomer', 'correctSettledTicketCompanion', 'importCustomers', 'savePrintSettings', 'saveAccountingCsv','correctRegisterCount',
     'saveAutoExtensionSettings', 'saveCardFeeSettings', 'savePayrollDraft', 'finalizePayroll', 'savePayrollSettings',
@@ -97,7 +102,11 @@ export function verifyCommand(role, command, state, profileId) {
   if(command.type==='saveCustomerRankSettings')requireCondition(command.settings&&validCustomerRankSettings(command.settings)&&typeof command.reason==='string'&&command.reason.trim().length>0&&command.reason.length<=120,400,'invalid-command','顧客ランク基準と変更理由を確認してください。');
   if(command.type==='saveAlertThresholds')requireCondition(command.thresholds&&validAlertThresholds(command.thresholds)&&typeof command.reason==='string'&&command.reason.trim().length>0&&command.reason.length<=120,400,'invalid-command','確認基準と変更理由を確認してください。');
   if(isHelpCompensationCommand(command.type))requireCondition(validHelpCompensationCommand(command),400,'invalid-command','ヘルプ手当の設定・承認を確認してください。');
+  if(terminalPaymentCommands.includes(command.type))requireCondition(validTerminalPaymentCommand(command),400,'invalid-command','端末決済の照合内容を確認してください。');
+  if(command.type==='settle')requireCondition(command.terminalPlanId===undefined||typeof command.terminalPlanId==='string'&&command.terminalPlanId.length>0&&command.terminalPlanId.length<=128,400,'invalid-command','端末決済の確認番号が無効です。');
   if(couponActions.includes(command.type))requireCondition(validCouponCommand(command),400,'invalid-command','クーポンの内容を確認してください。');
+  if(refundApprovalCommands.includes(command.type))requireCondition(validRefundApprovalCommand(command),400,'invalid-command','会計取消・返金の承認内容を確認してください。');
+  if(command.type==='savePayrollCarrySetting')requireCondition(typeof command.enabled==='boolean'&&typeof command.reason==='string'&&command.reason.trim().length>0&&command.reason.length<=120,400,'invalid-command','給与繰越設定と理由を確認してください。');
   if(command.type==='saveProfitInputs')requireCondition(validProfitInputs(command),400,'invalid-command','月次費用の入力内容を確認してください。');
   if(command.type==='saveInitialSetSchedule')requireCondition(isValidInitialSetSchedule(command.rules)&&Array.isArray(command.rules)&&isValidSeatPricing(command.seatPricing),400,'invalid-command','時間帯別セット・エリア別料金・フリータイムの設定を確認してください。');
   if (isCommissionCampaignCommand(command.type)) requireCondition(isValidCommissionCampaignCommand(command),
@@ -488,6 +497,7 @@ export function projectState(state, role, actorUid, profileId) {
   if (role === 'cast') return getCastWorkspace(state,actorUid);
   if (role !== 'manager' && role !== 'staff') return null;
   const next = structuredClone(state);
+  projectTerminalPayments(next,role,roleAllowsCommand(state,role,{type:'settle'},profileId),actorUid);
   if (!roleAllowsCommand(state,role,{type:'reviewGuestOrderRequest'},profileId)) delete next.guestOrders;
   if (role === 'staff' || !roleGroupAllowed(state,role,'staffing',profileId)) {
     const canAssign = ['order','editTicketLine'].some((type) => roleCommands[role].has(type)
@@ -509,9 +519,12 @@ export function projectState(state, role, actorUid, profileId) {
   delete next.operationalAlertReviews;
   delete next.profitInputs;
   delete next.coupons;
+  delete next.refundApproval;
   delete next.alertThresholds;
   delete next.customerRankSettings;
   delete next.payroll;
+  delete next.payrollCorrections;
+  delete next.payrollCarryEnabled;
   delete next.helpCompensation;
   delete next.staffPayroll;
   delete next.staffPayrollSelf;
@@ -937,6 +950,7 @@ export function validateSnapshot(state) {
     && validCustomerRankSettings(state.customerRankSettings)
     && validHelpCompensationSnapshot(state)
     && validCouponsSnapshot(state) && validProfitSnapshot(state)
+    && validRefundApprovalSnapshot(state)
     && validOperationalAlertReviews(state.operationalAlertReviews)
     && validControls(state.controls)
     && (state.autoExtensionSettings === undefined || isValidAutoExtensionSettings(state.autoExtensionSettings))
@@ -957,6 +971,7 @@ export function validateSnapshot(state) {
   requireCondition(validCommissionCampaignsSnapshot(state)&&validCampaignLineSources(state,allSnapshotTickets(state)),400,'invalid-snapshot','歩合キャンペーンの履歴を確認してください。');
   requireCondition(uniqueRecords(customers) && customers.every(validCustomer) && uniqueRecords(receivables),
     400, 'invalid-snapshot', message);
+  requireCondition(validTerminalPaymentSnapshot(state,{quote,fees:getSettlementPaymentFees}),400,'invalid-snapshot','端末決済の照合履歴を確認してください。');
   const operatingDates = new Set([state.day.date, ...state.closedDays.map(({ date }) => date)]);
   requireCondition((state.cashMovements === undefined || validCashMovements(state.cashMovements, operatingDates))
     && validPrintDocuments(state, operatingDates) && validStockPurchasePayments(state)
@@ -995,6 +1010,7 @@ export function validateSnapshot(state) {
     if (state.attendanceItems !== undefined) normalizeAttendanceItems(state.attendanceItems);
     requireCondition(state.calculationSettings === undefined || isValidCalculationSettings(state.calculationSettings),400,'invalid-snapshot',message);
     requireCondition(isValidInitialSetSchedule(state.initialSetSchedule),400,'invalid-snapshot',message);
+    validatePayrollCarrySnapshot(state);
     normalizedPayroll = normalizePayrollSnapshot(state);
     normalizedAttendances = normalizeAttendanceSnapshot(state);
     if (state.staffLabor !== undefined) normalizedLabor = normalizeStaffLabor(state.staffLabor);
@@ -1009,8 +1025,11 @@ export function validateSnapshot(state) {
   }
   const migrated = structuredClone(state);
   sanitizeImportedProcurement(migrated);
+  sanitizeImportedCarry(migrated);
   if(migrated.helpCompensation)for(const row of [...migrated.helpCompensation.rates,...migrated.helpCompensation.reviews])row.actor={id:'imported-browser',label:'ブラウザー移行記録',role:'admin'};
   sanitizeImportedCoupons(migrated);
+  sanitizeImportedTerminalPayments(migrated);
+  sanitizeImportedRefundApprovals(migrated);
   if(migrated.profitInputs)migrated.profitInputs=migrated.profitInputs.map(row=>({...row,actorId:'imported-browser',actorLabel:'ブラウザー移行記録'}));
   if(migrated.operationalAlertReviews)migrated.operationalAlertReviews=migrated.operationalAlertReviews.map(row=>({...row,actorId:'imported-browser',actorLabel:'ブラウザー移行記録'}));
   if (migrated.rolePolicy !== undefined) migrated.rolePolicy = normalizeRolePolicy(migrated.rolePolicy);

@@ -1,0 +1,71 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {apply,createDemo,quote,summary,getSettlementPaymentFees,previewPartialRefund} from '../docs/engine.mjs';
+import {openTerminalPlan,currentAttempt,terminalPlanReady,validTerminalPaymentSnapshot} from '../docs/terminal-payments.mjs';
+import {projectState,validateSnapshot,verifyCommand} from '../server/policy.mjs';
+import {writeDemoBackup,readDemoBackup} from '../docs/demo-backup.mjs';
+const date='2026-11-30',at=Date.parse(`${date}T21:00:00+09:00`);
+const admin={id:'test-admin',label:'管理者',role:'admin'},staff={id:'test-staff',label:'スタッフ',role:'staff'};
+const step=(s,cmd,offset=0,actor=admin)=>{verifyCommand(actor.role,cmd,s);return apply(s,cmd,at+offset,actor);};
+const fixture=()=>{let s=step(createDemo('closed',at),{type:'open',date,openingCash:20000});s=step(s,{type:'seat',tableIds:['a1'],guests:1,setId:'set60'});s=step(s,{type:'seat',tableIds:['a2'],guests:1,setId:'set60'});return s;};
+const on=s=>step(s,{type:'saveTerminalPaymentControl',enabled:true,reason:'端末照合の開始'});
+const begin=(s,id,payments)=>step(s,{type:'beginTerminalPlan',ticketId:id,payments,expectedDue:quote(s,id).remaining,expectedCardFee:getSettlementPaymentFees(s,payments).total},0,staff);
+const start=(s,p,index,offset=100)=>step(s,{type:'beginTerminalAttempt',planId:p.id,rowIndex:index},offset,staff);
+const resolve=(s,p,index,ref,offset=200,result='confirmed')=>step(s,{type:'resolveTerminalAttempt',planId:p.id,attemptId:currentAttempt(openTerminalPlan(s,p.ticketId),index).id,reference:ref,result,reason:'端末明細で確認'},offset,staff);
+const settle=(s,p,payments,offset=500)=>step(s,{type:'settle',ticketId:p.ticketId,terminalPlanId:p.id,payments,expectedCardFee:getSettlementPaymentFees(s,payments).total},offset,staff);
+const valid=s=>validTerminalPaymentSnapshot(s,{quote,fees:getSettlementPaymentFees});
+
+test('mixed payments freeze exact surcharge-inclusive rows and consume once only after terminal confirmation',async()=>{
+ let s=on(fixture());const id=s.tickets[0].id,due=quote(s,id).remaining;
+ s=step(s,{type:'saveCardFeeSettings',settings:{enabled:true,rateBps:775}});
+ const payments=[{method:'card',amount:1001},{method:'card',amount:1002},{method:'qr',amount:500},{method:'cash',amount:due-2503}],fee=getSettlementPaymentFees(s,payments).total;
+ assert.throws(()=>step(s,{type:'settle',ticketId:id,payments,expectedCardFee:fee}),/端末結果/);
+ s=begin(s,id,payments);const p=openTerminalPlan(s,id),sales=summary(s).sales;
+ assert.equal(p.rows.reduce((sum,row)=>sum+row.payment.amount+row.fee,0),due+fee);
+ assert.ok(valid(s));assert.throws(()=>settle(s,p,payments),/全て/);
+ assert.throws(()=>step(s,{type:'order',ticketId:id,items:[{menuId:'highball',quantity:1}]}),/確認中/);
+ assert.throws(()=>step(s,{type:'resumeVisitAutoExtension',ticketId:id}),/確認中/);
+ assert.throws(()=>step(s,{type:'saveCardFeeSettings',settings:{enabled:true,rateBps:0}}),/決済加算/);
+ s=start(s,p,0);assert.throws(()=>start(s,p,1),/未確認/);
+ assert.throws(()=>step(s,{type:'abandonTerminalPlan',planId:p.id,reason:'中止'}),/確認中/);
+ s=resolve(s,p,0,'TX-1');assert.equal(summary(s).sales,sales);assert.equal(s.tickets.find(t=>t.id===id).payments.length,0);
+ s=start(s,p,1,300);assert.throws(()=>resolve(s,p,1,'tx-1',400),/既に記録/);
+ s=resolve(s,p,1,'TX-2',400);s=start(s,p,2,450);s=resolve(s,p,2,'QR-3',480);
+ assert.ok(terminalPlanReady(openTerminalPlan(s,id)));
+ assert.throws(()=>settle(s,p,[{method:'cash',amount:due}]),/一致/);
+ const before=s;
+ s=settle(s,p,payments);assert.equal(s.terminalPaymentPlans[0].status,'consumed');
+ assert.equal(s.tickets[0].terminalPlanId,p.id);assert.equal(summary(s).sales,sales+due+fee);assert.ok(valid(s));
+ assert.throws(()=>settle(s,p,payments),/会計前/);assert.equal(projectState(s,'staff','test-staff').terminalPaymentPlans.length,0);
+ assert.equal(validateSnapshot(s).terminalPaymentPlans[0].createdBy.id,'imported-browser');
+ const restored=(await readDemoBackup(await writeDemoBackup(s))).snapshot;assert.deepEqual(restored.terminalPaymentPlans,s.terminalPaymentPlans);
+ const invalid=structuredClone(s);invalid.terminalPaymentPlans[0].rows[0].fee++;assert.equal(valid(invalid),false);
+ assert.ok(before.auditLog.some(row=>row.action==='resolveTerminalAttempt'));assert.ok(s.auditLog.some(row=>row.action==='settle'));
+});
+
+test('failed attempt retry, confirmed reversal and definite release; references cannot be used on another ticket',()=>{
+ let s=on(fixture());const [a,b]=s.tickets.map(row=>row.id);const payments=[{method:'card',amount:quote(s,a).remaining}];
+ s=begin(s,a,payments);const p=openTerminalPlan(s,a);s=start(s,p,0);s=resolve(s,p,0,'FAIL-1',200,'failed');
+ s=start(s,p,0,300);s=resolve(s,p,0,'TX-2',400);
+ const attempt=currentAttempt(openTerminalPlan(s,a),0);
+ assert.throws(()=>step(s,{type:'reverseTerminalAttempt',planId:p.id,attemptId:attempt.id,reference:'REV-3',reason:'取消明細確認'},450,staff),/権限/);
+ s=step(s,{type:'reverseTerminalAttempt',planId:p.id,attemptId:attempt.id,reference:'REV-3',reason:'取消明細確認'},450);
+ s=step(s,{type:'abandonTerminalPlan',planId:p.id,reason:'現金会計に変更'},500,staff);assert.ok(!openTerminalPlan(s,a));assert.equal(s.tickets[0].autoExtensionPausedAt,undefined);assert.ok(valid(s));
+ s=begin(s,b,[{method:'qr',amount:quote(s,b).remaining}]);const p2=openTerminalPlan(s,b);s=start(s,p2,0);
+ assert.throws(()=>resolve(s,p2,0,'REV-3'),/既に記録/);
+ assert.throws(()=>step(s,{type:'saveTerminalPaymentControl',enabled:false,reason:'解除'}),/確認中/);
+ assert.throws(()=>step(s,{type:'deposit',ticketId:a,method:'card',amount:100}),/現金のみ/);
+ s=resolve(s,p2,0,'QR-4');assert.ok(valid(s));
+});
+
+test('tracked receipt permits actual refund while keeping original terminal evidence, local default remains backward compatible',()=>{
+ let legacy=fixture(),id=legacy.tickets[0].id;legacy=step(legacy,{type:'settle',ticketId:id,payments:[{method:'card',amount:quote(legacy,id).remaining}]});assert.equal(legacy.tickets[0].status,'paid');
+ let s=on(fixture());id=s.tickets[0].id;s=step(s,{type:'order',ticketId:id,items:[{menuId:'highball',quantity:2}]});
+ const payments=[{method:'card',amount:quote(s,id).remaining}];s=begin(s,id,payments);const p=openTerminalPlan(s,id);s=start(s,p,0);s=resolve(s,p,0,'TX-ORIGINAL');s=settle(s,p,payments);
+ assert.throws(()=>step(s,{type:'cancelSettlement',ticketId:id,mode:'accountingCorrection',reason:'帳簿訂正'},600),/実返金/);
+ const t=s.tickets[0],line=t.lines.find(row=>row.menuId==='highball'),{amount,totals}=previewPartialRefund(s,t,line.id,at+600);
+ const refunded=step(s,{type:'refundSettledLine',ticketId:id,lineId:line.id,method:'card',reason:'外部返金済み',expectedAmount:amount,expectedTotal:totals.total,expectedRevision:t.settlementRevision??0,expectedPaymentsCorrectedAt:t.paymentsCorrectedAt??0},600);
+ assert.ok(valid(refunded));assert.equal(refunded.terminalPaymentPlans[0].attempts[0].reference,'TX-ORIGINAL');
+ const cancelled=step(s,{type:'cancelSettlement',ticketId:id,mode:'actualRefund',reason:'外部返金済み'},600);
+ assert.ok(valid(cancelled));assert.ok(validateSnapshot(cancelled));
+});

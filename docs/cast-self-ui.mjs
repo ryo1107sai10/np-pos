@@ -104,7 +104,7 @@ export function readManagedAttendance(data) {
 function payslip(pay,api,isFinal) {
   const {escape,yen} = api;
   const rows = [['時給分',pay.hourlyPay],['確定歩合',pay.commission],['ポイント換金',pay.pointPay],
-    ...(pay.helpPay!==undefined?[['ヘルプ手当',pay.helpPay],['その他の手当',pay.allowanceTotal-pay.helpPay]]:[['手当',pay.allowanceTotal]]),['控除',-pay.deductionTotal],['日払い済み',-pay.advance]];
+    ...(pay.helpPay!==undefined?[['ヘルプ手当',pay.helpPay],['その他の手当',pay.allowanceTotal-pay.helpPay]]:[['手当',pay.allowanceTotal]]),['控除',-pay.deductionTotal],['日払い済み',-pay.advance],...(pay.carryForwardAmount!==undefined?[['前月会計訂正',pay.carryForwardAmount]]:[])];
   return `<details class="cast-payslip"${isFinal ? ` id="cast-payslip-${escape(pay.month)}"` : ' open'}><summary>${escape(pay.month)} ${isFinal ? '確定明細' : '試算'} <strong>${yen(pay.net)}</strong></summary>
     <dl class="lr-money-list">${rows.map(([label,amount])=>`<div><dt>${label}</dt><dd>${yen(amount)}</dd></div>`).join('')}</dl>
     <p class="field-help">実働時間 ${duration(pay.minutes)}</p>${pay.helpPendingCount?`<p class="notice">未確認・接客中のヘルプ手当 ${pay.helpPendingCount}件は試算に含まれません。</p>`:''}

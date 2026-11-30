@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, changeMember, createStore, getStoreOverview, inviteMember, listAudit, listMembers, listStores, migrateState, readState, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
+import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listAudit, listMembers, listStores, migrateState, readState, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
 import { changeGroupMember, createStoreGroup, inviteGroupMember, listStoreGroups, renameStoreGroup, revokeGroupInvite, setGroupStore } from './store-groups.mjs';
 import { maxStoreSnapshotBytes } from './state-storage.mjs';
 import { listSecurityEvents } from './security-events.mjs';
@@ -126,6 +126,17 @@ function securityPage(search) {
   return {before:search.get('before'),limit:search.has('limit')?Number(search.get('limit')):50};
 }
 
+function archiveQuery(search,date){
+  const number=key=>{
+    if(!search.has(key))return undefined;
+    const value=search.get(key);
+    requireCondition(/^\d+$/.test(value)&&Number.isSafeInteger(Number(value)),400,'invalid-archive-query','履歴の表示位置を確認してください。');
+    return Number(value);
+  };
+  return {date:date??null,before:search.get('before'),start:search.get('start'),end:search.get('end'),
+    limit:number('limit'),after:number('after'),revision:number('revision')};
+}
+
 function validPathId(value) {
   try {
     const id = decodeURIComponent(value);
@@ -186,7 +197,7 @@ async function route(request, env, url) {
   }
   const overview = method === 'GET' && url.pathname === '/api/stores/overview';
   const groupMatch = /^\/api\/groups(?:\/([^/]+)(?:\/(stores|members|invites|security-audit)(?:\/([^/]+))?)?)?$/.exec(url.pathname);
-  const match = /^\/api\/stores(?:\/([^/]+)\/(state|commands|migrate|members|invites|audit|security-audit|guide|line-notifications|settlement-facts)(?:\/([^/]+))?)?$/.exec(url.pathname);
+  const match = /^\/api\/stores(?:\/([^/]+)\/(state|commands|migrate|members|invites|audit|archive|security-audit|guide|line-notifications|settlement-facts)(?:\/([^/]+))?)?$/.exec(url.pathname);
   if (!overview && !match && !groupMatch) throw new ApiError(404, 'not-found', 'ページが見つかりません。');
   const actor = await firebaseActor(request, env);
   const db = env.DB.withSession?.('first-primary') ?? env.DB;
@@ -228,6 +239,7 @@ async function route(request, env, url) {
     if (method === 'POST' && id === 'test') return queueLineTest(db,env,actor,storeId);
   }
   if (section === 'settlement-facts' && method === 'GET' && !id) return readSettlementFacts(db,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')});
+  if (section === 'archive' && method === 'GET') return listArchiveHistory(db,actor,storeId,archiveQuery(url.searchParams,id));
   if (section === 'state' && method === 'GET' && !id) return readState(db, actor, storeId, sinceRevision(url.searchParams));
   if (section === 'security-audit' && method === 'GET' && !id) return listSecurityEvents(db,actor,'store',storeId,securityPage(url.searchParams),securityVault);
   if (section === 'audit' && method === 'GET' && !id) return listAudit(db, actor, storeId, auditPage(url.searchParams),{

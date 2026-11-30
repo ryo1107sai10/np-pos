@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { apply, createDemo } from '../docs/engine.mjs';
 import { applyCommand, createStore, inviteMember, listStores, migrateState, readState } from './database.mjs';
 
+const tableCount=Number(process.env.NP_POS_PEAK_TABLES??30),terminalCount=Number(process.env.NP_POS_PEAK_TERMINALS??5);
+assert(Number.isInteger(tableCount)&&tableCount>=10&&tableCount<=60&&Number.isInteger(terminalCount)&&terminalCount>=2&&terminalCount<=10&&tableCount%terminalCount===0,'Choose 10–60 tables and 2–10 terminals, with an even number of rounds.');
 const configPath = fileURLToPath(new URL('../wrangler.jsonc',import.meta.url));
 const proxy = await getPlatformProxy({configPath,persist:false,remoteBindings:false});
 
@@ -20,7 +22,7 @@ try {
   } finally { parser.close(); }
   await db.batch(statements.map(({sql}) => db.prepare(sql)));
 
-  const operators = Array.from({length:5},(_,index) => ({uid:`peak-${index}`,email:`peak-${index}@example.test`}));
+  const operators = Array.from({length:terminalCount},(_,index) => ({uid:`peak-${index}`,email:`peak-${index}@example.test`}));
   const [owner,...staff] = operators;
   const {store:{id:storeId}} = await createStore(db,owner,'NP POS 負荷試験');
   for (const actor of staff) {
@@ -29,21 +31,21 @@ try {
   }
   const time = Date.now();
   let state = apply(createDemo('closed',time),{type:'open',openingCash:0},time);
-  state.layoutAreas = ['フロア1','フロア2','フロア3'];
-  state.tables = Array.from({length:30},(_,index) => ({id:`table-${crypto.randomUUID()}`,name:`卓${index + 1}`,
+  state.layoutAreas = Array.from({length:Math.ceil(tableCount/10)},(_,i)=>`フロア${i+1}`);
+  state.tables = Array.from({length:tableCount},(_,index) => ({id:`table-${crypto.randomUUID()}`,name:`卓${index + 1}`,
     area:state.layoutAreas[Math.floor(index / 10)],capacity:4,x:index % 10 % 4 * 3,y:Math.floor(index % 10 / 4) * 2}));
   for (const table of state.tables) state = apply(state,{type:'seat',tableIds:[table.id],guests:1,setId:'set60'},time);
   const {revision:start} = await migrateState(db,owner,storeId,{operationId:'peak-migration-fixture',snapshot:state});
 
   const durations = [];
-  const rounds = 6;
+  const rounds = tableCount / terminalCount;
   const orderCount = rounds * operators.length;
   for (let round = 0; round < rounds; round++) {
     const expectedRevision = start + round * operators.length;
-    const ticketId = state.tickets[round === 0 ? 0 : round * 5].id;
+    const ticketId = state.tickets[round === 0 ? 0 : round * terminalCount].id;
     const results = await Promise.all(operators.map(async (actor,index) => {
       const began = performance.now();
-      const currentTicket = round === 0 ? ticketId : state.tickets[round * 5 + index].id;
+      const currentTicket = round === 0 ? ticketId : state.tickets[round * terminalCount + index].id;
       const result = await applyCommand(db,actor,storeId,{operationId:`peak-round-${round}-actor-${index}`,
         expectedRevision,allowConcurrentOrder:true,command:{type:'order',ticketId:currentTicket,items:[{menuId:'highball',quantity:1,castIds:[]}]}});
       durations.push(performance.now() - began);
@@ -53,7 +55,7 @@ try {
   }
   const {revision,state:saved} = await readState(db,owner,storeId);
   assert.equal(revision,start + orderCount);
-  assert.equal(saved.tickets.length,30);
+  assert.equal(saved.tickets.length,tableCount);
   const lines = saved.tickets.flatMap(({lines}) => lines).filter(({menuId}) => menuId === 'highball');
   assert.equal(lines.length,orderCount);
   assert.equal(new Set(lines.map(({id}) => id)).size,orderCount);

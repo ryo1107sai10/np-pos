@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
-import { applyCommand, createStore, inviteMember, listStores, migrateState, readState } from './database.mjs';
+import { applyCommand, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
 import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
@@ -108,6 +108,7 @@ test('legacy chunked snapshot is still readable, backed up, and migrates in one 
   const oldRows=sqlite.prepare('SELECT * FROM np_state_chunks WHERE store_id = ? ORDER BY position').all(storeId);
   assert.ok(oldRows.length>1);
   assert.deepEqual((await readState(db,owner,storeId)).state,state);
+  assert.equal((await listArchiveHistory(db,owner,storeId)).source,'canonical-fallback');
   const restored=await restoreFixture(t,db,storeId);
   assert.deepEqual((await readState(restored,owner,storeId)).state,state);
   await assert.rejects(command(db,owner,storeId,1,{type:'stockAdjust',stockId:'nonexistent',quantity:1,reason:'検証'}),{code:'rejected-command'});
@@ -125,6 +126,7 @@ test('legacy chunked snapshot is still readable, backed up, and migrates in one 
   assert.equal(saved.revision,2);
   assert.deepEqual(saved.state.customers,state.customers);
   assert.equal(saved.state.day.openingCash,1000);
+  assert.equal((await listArchiveHistory(db,owner,storeId)).source,'indexed');
   const marker=sqlite.prepare('SELECT payload FROM np_state_chunks WHERE store_id = ?').all(storeId);
   assert.equal(marker.length,1);assert.ok(marker[0].payload.startsWith(sectionManifestPrefix));
   // An old Worker cannot interpret a v2 marker as a valid business snapshot.
@@ -146,10 +148,24 @@ test('one year, 640 customer photos, 30 occupied tables and five concurrent orde
   const orderId='large-state-order-retry';
   const added=await command(db,owner,storeId,migrated.revision,{type:'saveCustomer',customer:{name:'追加合成顧客',photo}});
   assert.equal(added.state.customers.length,641);
+  const statements=[];
+  const traced={...db,prepare(sql){statements.push(sql);return db.prepare(sql);}};
+  const firstArchive=await listArchiveHistory(traced,owner,storeId,{limit:30});
+  assert.equal(firstArchive.source,'indexed');assert.equal(firstArchive.days.length,30);
+  assert.ok(firstArchive.nextBefore);
+  assert.ok(Buffer.byteLength(JSON.stringify(firstArchive))<12_000);
+  t.diagnostic(`30営業日の索引応答 ${Buffer.byteLength(JSON.stringify(firstArchive))} bytes; 正本 ${added.storage.bytes} bytes`);
+  assert.ok(statements.every(sql=>!sql.includes('np_state_sections')&&!sql.includes('np_state_chunks')));
+  assert.deepEqual(firstArchive.days.map(({date,sales,ticketCount})=>({date,sales,ticketCount})),
+    added.state.closedDays.slice(0,30).map(({date,sales,tickets})=>({date,sales,ticketCount:tickets})));
   // Confirm ordinary order writes do not rewrite bulky customer/history sections.
   sqlite.exec(`CREATE TABLE storage_write_log (section TEXT);
     CREATE TRIGGER storage_update_log AFTER UPDATE ON np_state_sections BEGIN INSERT INTO storage_write_log VALUES (NEW.section); END;
-    CREATE TRIGGER storage_insert_log AFTER INSERT ON np_state_sections BEGIN INSERT INTO storage_write_log VALUES (NEW.section); END;`);
+    CREATE TRIGGER storage_insert_log AFTER INSERT ON np_state_sections BEGIN INSERT INTO storage_write_log VALUES (NEW.section); END;
+    CREATE TRIGGER archive_insert_log AFTER INSERT ON np_archive_days BEGIN INSERT INTO storage_write_log VALUES ('archive-days'); END;
+    CREATE TRIGGER archive_delete_log AFTER DELETE ON np_archive_days BEGIN INSERT INTO storage_write_log VALUES ('archive-days'); END;
+    CREATE TRIGGER archive_ticket_insert_log AFTER INSERT ON np_archive_tickets BEGIN INSERT INTO storage_write_log VALUES ('archive-tickets'); END;
+    CREATE TRIGGER archive_ticket_delete_log AFTER DELETE ON np_archive_tickets BEGIN INSERT INTO storage_write_log VALUES ('archive-tickets'); END;`);
   const actors=[owner,...Array.from({length:4},(_,i)=>({uid:`storage-order-${i}`,email:`storage-order-${i}@example.test`}))];
   for(const actor of actors.slice(1)){await inviteMember(db,owner,storeId,actor.email,'staff');await listStores(db,actor);}
   const results=await Promise.all(actors.map((actor,i)=>command(db,actor,storeId,added.revision,
@@ -157,16 +173,31 @@ test('one year, 640 customer photos, 30 occupied tables and five concurrent orde
   assert.equal(new Set(results.map(({revision})=>revision)).size,5);
   const saved=await readState(db,owner,storeId);
   assert.equal(saved.revision,added.revision+5);
+  const secondArchive=await listArchiveHistory(db,owner,storeId,{limit:30,before:firstArchive.nextBefore,revision:firstArchive.revision});
+  // Live orders do not invalidate archive cursors or rewrite frozen days.
+  assert.equal(secondArchive.revision,firstArchive.revision);
+  assert.equal(secondArchive.days.length,30);
+  assert.ok(secondArchive.days.every(row=>row.date<firstArchive.nextBefore));
+  await assert.rejects(listArchiveHistory(db,actors[1],storeId),{code:'forbidden'});
+  const archived=await listArchiveHistory(db,owner,storeId,{date:firstArchive.days[0].date,revision:firstArchive.revision});
+  assert.equal(archived.day.detailsComplete,true);assert.equal(archived.tickets.length,1);
+  assert.equal(archived.tickets[0].total,archived.day.sales);
   assert.equal(saved.state.tickets[0].lines.filter(({menuId})=>menuId==='highball').length,5);
   assert.deepEqual(saved.state.customers,added.state.customers);
   assert.deepEqual(saved.state.closedDays,large.closedDays);
   assert.equal(sqlite.prepare("SELECT count(*) AS n FROM storage_write_log WHERE section IN ('customers','closedDays')").get().n,0);
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM storage_write_log WHERE section IN ('archive-days','archive-tickets')").get().n,0);
   assert.equal((await readState(db,actors[1],storeId)).storage,undefined);
   const retry=await command(db,owner,storeId,added.revision,{type:'order',ticketId:large.tickets[0].id,items:[{menuId:'highball',quantity:1,castIds:[]}]},`${orderId}-0`,{allowConcurrentOrder:true});
   assert.equal(retry.revision,saved.revision);
   const restored=await restoreFixture(t,db,storeId);
   assert.deepEqual(await readState(restored,owner,storeId),saved);
   assert.deepEqual(await readState(restored,actors[1],storeId),await readState(db,actors[1],storeId));
+  const rebuilt=await listArchiveHistory(restored,owner,storeId,{limit:30});
+  assert.equal(rebuilt.source,'indexed');assert.deepEqual(rebuilt.days,firstArchive.days);
+  // Restored cursors are invalidated; data and administrator scope survive.
+  assert.equal(rebuilt.revision,saved.revision);
+  await assert.rejects(listArchiveHistory(restored,actors[1],storeId),{code:'forbidden'});
   t.diagnostic(`合成データ ${saved.storage.bytes} bytes・365日・写真641件・30卓・5端末・復元一致`);
 });
 
@@ -216,5 +247,7 @@ test('real local D1 persists and updates a store larger than 7 MiB',{skip:proces
   assert.deepEqual((await readState(db,owner,storeId)).state,saved.state);
   assert.equal(saved.state.customers.length,641);
   assert.equal(saved.state.closedDays.length,365);
+  const archive=await listArchiveHistory(db,owner,storeId,{limit:30});
+  assert.equal(archive.source,'indexed');assert.equal(archive.days.length,30);
   t.diagnostic(`real local workerd D1: ${saved.storage.bytes} bytes, revision ${saved.revision}`);
 });

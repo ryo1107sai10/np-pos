@@ -1,3 +1,4 @@
+import { terminalCheckoutCommands } from './terminal-payments.mjs';
 export const roleLabels = Object.freeze({
   admin:'店舗管理者', manager:'マネージャー', staff:'スタッフ', cast:'キャスト', trainee:'体入',
 });
@@ -27,8 +28,8 @@ const groups = {
   },
   checkout:{
     title:'会計の操作', detail:'会計確定、値引き、前受金、伝票取消',
-    commands:['deposit','editDeposit','cancelDeposit','discount','settle','void','splitTicket','mergeTicket'],
-    actions:['settle','auto-extension-checkout','deposit','edit-deposit','cancel-deposit','discount','void','ticket-split','ticket-merge','payment-add','payment-remove','payment-equal-split'],
+    commands:['deposit','editDeposit','cancelDeposit','discount','settle','void','splitTicket','mergeTicket',...terminalCheckoutCommands],
+    actions:['settle','auto-extension-checkout','deposit','edit-deposit','cancel-deposit','discount','void','ticket-split','ticket-merge','payment-add','payment-remove','payment-equal-split','terminal-attempt','terminal-result','terminal-abandon'],
   },
   printing:{
     title:'帳票の発行', detail:'確認伝票、レシート、領収書、延長見積書',
@@ -79,7 +80,7 @@ const permissions = {
   ticketNotes:{title:'伝票メモ',commands:['saveTicketNote'],actions:['ticket-note']},
   addOrders:{title:'注文・提供済みの登録',commands:['issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','order','serve','kitchenStage'],pages:['kitchen'],actions:['guest-orders','guest-issue','guest-revoke','guest-approve','guest-reject','guest-refresh','guest-copy','order','category','product','serve','kitchen-stage','order-line-stage','order-line-reset']},
   editOrders:{title:'注文の訂正・取消',commands:['cancelLine','editTicketLine','setMenuSoldOut'],actions:['cancel-line','edit-ticket-line','order-line-edit','order-line-remove','menu-sold-out','menu-sold-out-change']},
-  takePayment:{title:'会計確定',commands:['settle'],actions:['settle','auto-extension-checkout','payment-add','payment-remove','payment-equal-split']},
+  takePayment:{title:'会計確定',commands:['settle',...terminalCheckoutCommands],actions:['settle','auto-extension-checkout','payment-add','payment-remove','payment-equal-split','terminal-attempt','terminal-result','terminal-abandon']},
   deposits:{title:'前受金の登録・訂正',commands:['deposit','editDeposit','cancelDeposit'],actions:['deposit','edit-deposit','cancel-deposit']},
   discounts:{title:'値引きの登録・申請',commands:['discount'],actions:['discount']},
   transferTickets:{title:'伝票の分割・統合',commands:['splitTicket','mergeTicket'],actions:['ticket-split','ticket-merge']},
@@ -176,6 +177,9 @@ function roleAllows(state, role, kind, value, profileId) {
 }
 
 export function roleAllowsCommand(state, role, command, profileId) {
+  if(['saveTerminalPaymentControl','reverseTerminalAttempt'].includes(command.type))return role==='admin';
+  if(command.type==='savePayrollCarrySetting')return role==='admin';
+  if(['enableRefundApproval','requestRefundApproval','reviewRefundApproval','executeRefundApproval'].includes(command.type))return role==='admin';
   if(command.type==='saveCustomerRankSettings')return role==='admin';
   if(['issueCoupon','revokeCoupon','applyCoupon','removeCoupon'].includes(command.type))return role==='admin';
   if(['saveHelpRate','reviewHelpInterval'].includes(command.type))return role==='admin';
@@ -200,6 +204,7 @@ export function roleAllowsCommand(state, role, command, profileId) {
 }
 
 export function roleAllowsAction(state, role, action, profileId) {
+  if(['terminal-settings','terminal-reverse'].includes(action))return role==='admin';
   if(['customer-rank-settings','customer-cohort-csv','customer-insights-prev','customer-insights-next'].includes(action))return role==='admin';
   return roleAllows(state,role,'actions',action,profileId)
     && (!action.startsWith('attendance-') && !action.startsWith('shift-') || roleGroupAllowed(state,role,'staffing',profileId));

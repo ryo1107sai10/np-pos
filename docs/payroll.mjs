@@ -1,3 +1,4 @@
+import {carrySummary,planPayrollCorrections,validateCarryLedger} from './payroll-carry.mjs';
 import { helpPayFor } from './help-compensation.mjs';
 import { normalizeEmployeeProfiles, payrollAttendanceItems, replaceAttendanceItems, saveEmployeeProfile } from './payroll-records.mjs';
 import { advancedPayrollBases, calculateAdvancedPayrollRule, ensurePayrollVariableReferences, getPayrollVariables, getPayrollVariableValues,
@@ -339,6 +340,25 @@ export function calculatePayrollHourlyPay(work) {
   return hourlyPay;
 }
 
+function actualCarryTotals(state,month,castId){
+  const unavailable=[];const tickets=settledTickets(state,month,undefined,unavailable);
+  check(!unavailable.length&&!tickets.some(row=>row.legacyDate),'元給与月の伝票明細が不足しているため、繰越調整できません。');
+  const {rawCommission,pointUnits}=confirmedCommission(tickets,castId);return {raw:rawCommission,points:pointUnits};
+}
+function repriceFrozenPayroll(snapshot,{raw,points}){
+  const settings=normalizeSettings(snapshot.settings);
+  check(!settings.statementRules.some(({basis})=>advancedPayrollBases.has(basis)),'確定済み給与に実績依存の高度な計算式があります。自動繰越はできません。');
+  const attendanceItems=snapshot.attendanceItems??[];
+  const recalculated=calculateDatedPay(snapshot.work,{rawCommission:raw,pointUnits:points},attendanceItems,settings);
+  const {commission,pointPay,minutes}=recalculated;
+  const statementItems=calculateStatementItems(settings,snapshot.hourlyPay,commission,pointPay,{minutes,points:recalculated.points},payrollCalculationVersion(snapshot.calculationVersion));
+  const {allowanceTotal,deductionTotal}=adjustmentTotals(snapshot.allowances,snapshot.deductions,[...statementItems,...attendanceItems]);
+  const amount=netPay(snapshot.hourlyPay,commission,pointPay,allowanceTotal+(snapshot.helpPay??0),deductionTotal,snapshot.advance)+(snapshot.carryForwardAmount??0);
+  check(Number.isSafeInteger(amount),'給与繰越調整の計算範囲を確認してください。');return amount;
+}
+export function planFinalPayrollCorrection(state,sourceDate,before,after){return planPayrollCorrections(state,{sourceDate,before,after},{actualTotals:actualCarryTotals,reprice:repriceFrozenPayroll});}
+export function validatePayrollCarrySnapshot(state){validateCarryLedger(state,{actualTotals:actualCarryTotals,reprice:repriceFrozenPayroll});}
+
 export function previewPayroll(state, input) {
   const record = normalizeInputs(state, input);
   const { month, castId, allowances, deductions, manualAdvance } = record;
@@ -367,10 +387,12 @@ export function previewPayroll(state, input) {
   const paidDailyPay = getPayrollDailyPays(state,{month,castId}).filter(({status}) => status === 'paid')
     .reduce((sum,row) => sum + row.amount, 0);
   const advance = manualAdvance + paidDailyPay;
-  const net = netPay(hourlyPay,commission,pointPay,allowanceTotal,deductionTotal,advance);
+  const carry=carrySummary(state,month,castId);
+  const net = netPay(hourlyPay,commission,pointPay,allowanceTotal,deductionTotal,advance)+carry.amount;
+  check(Number.isSafeInteger(net),'給与の計算範囲を超えています。');
   return { month, castId, calculationVersion:currentPayrollCalculationVersion, castName:castById(state, castId).name, work, minutes, hourlyPay, rawCommission, commission,
     commissionDetails, points, pointPay, allowances, deductions, statementItems, allowanceTotal, deductionTotal, manualAdvance,
-    paidDailyPay, advance, net, settings, ...(formulaContext && {formulaContext}),
+    paidDailyPay, advance, net, settings, ...(carry.rows.length&&{carryForwardAmount:carry.amount,carryForwardAdjustments:carry.rows}), ...(formulaContext && {formulaContext}),
     ...(helpCompensation.details.length||helpCompensation.pendingCount?{helpPay,helpCompensation}:{}),
     ...(attendanceItems.length && {attendanceItems}), ...(template && {templateName:template.name}),
     ...(template?.columns !== undefined && {templateColumns:template.columns}) };
@@ -452,7 +474,8 @@ export function getDailyPayLimit(state, month, castId) {
   const draft = getPayrollDraft(state,month,castId);
   const pay = draft?.snapshot ?? previewPayroll(state,draft ?? {month,castId});
   const rateBps = getPayrollSettings(state).dailyPayLimitBps;
-  const limit = Number(BigInt(pay.commission + pay.hourlyPay) * BigInt(rateBps) / 10000n);
+  const baseLimit = Number(BigInt(pay.commission + pay.hourlyPay) * BigInt(rateBps) / 10000n);
+  const limit=(pay.carryForwardAmount??0)<0?Math.max(0,Math.min(baseLimit,pay.net+(pay.paidDailyPay??0))):baseLimit;
   const committed = getPayrollDailyPays(state,{month,castId}).filter(({status}) => status !== 'rejected')
     .reduce((sum,row) => sum + row.amount, 0);
   return { limit, committed, rateBps };
@@ -608,12 +631,14 @@ function normalizeFinalSnapshot(state, record, snapshot) {
     && statementItems.every((expected,index) => isRecord(savedItems[index])
       && Object.entries(expected).every(([key,value]) => savedItems[index][key] === value)),
   '確定済みの支給明細の計算項目を確認してください。');
+  const carry=carrySummary(state,record.month,record.castId);
+  check((snapshot.carryForwardAmount??0)===carry.amount&&JSON.stringify(snapshot.carryForwardAdjustments??[])===JSON.stringify(carry.rows),'確定済みの繰越調整明細を確認してください。');
   const paidDailyPay = snapshot.paidDailyPay ?? 0;
   check([hourlyPay,rawCommission,commission,pointPay,advance,net].every((value) => Number.isSafeInteger(value) && value >= 0)
     && Number.isFinite(points) && points >= 0 && Array.isArray(commissionDetails)
     && snapshot.minutes === minutes
     && Number.isSafeInteger(paidDailyPay) && paidDailyPay >= 0 && advance === record.manualAdvance + paidDailyPay
-    && net === netPay(hourlyPay,commission,pointPay,allowanceTotal,deductionTotal,advance), '確定済みの支給額を確認してください。');
+    && net === netPay(hourlyPay,commission,pointPay,allowanceTotal,deductionTotal,advance)+carry.amount, '確定済みの支給額を確認してください。');
   const detail = commissionDetails.map((row) => {
     check(isRecord(row) && Number.isSafeInteger(row.amount) && row.amount >= 0 && Number.isFinite(row.points) && row.points >= 0,
       '確定済みの歩合を確認してください。');
@@ -623,6 +648,7 @@ function normalizeFinalSnapshot(state, record, snapshot) {
     castName, work:normalizedWork, minutes, hourlyPay, rawCommission, commission,
     commissionDetails:detail, points, pointPay, allowances:record.allowances, deductions:record.deductions, statementItems,
     allowanceTotal, deductionTotal, manualAdvance:record.manualAdvance, paidDailyPay, advance, net, settings,
+    ...(carry.rows.length&&{carryForwardAmount:carry.amount,carryForwardAdjustments:carry.rows}),
     ...(helpCompensation&&{helpPay,helpCompensation}),
     ...(normalizedAttendanceItems.length && {attendanceItems:normalizedAttendanceItems}),
     ...(formulaContext && {formulaContext}),

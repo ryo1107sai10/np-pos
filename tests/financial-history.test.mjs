@@ -171,3 +171,13 @@ test('period commission reports add preserved daily totals and export open and c
   assert.match(print,/銀座店 ／ 営業日 2026-11-16 〜 2026-11-17 ／ 凛/);
   assert.doesNotMatch(print,/<button|本指名/);
 });
+
+
+test('spec V-4 exact synthetic ¥36,000 subtotal with 20% service and no extra tax produces ¥43,200',()=>{
+ let state=opened();const settings=getStoreSettings(state);
+ for(const [id,price] of [['set60',4000],['nomination',2000],['champagne',30000]]){const item=settings.menu.find(row=>row.id===id);Object.assign(item,{price,taxRate:0});}
+ state=app(state,{type:'saveStoreSettings',settings});state=seat(state,'a1',1);const ticketId=state.tickets[0].id;
+ state=add(state,ticketId,'nomination',['cast3']);state=add(state,ticketId,'champagne',['cast3']);
+ const q=quote(state,ticketId);assert.deepEqual([q.subtotal,q.service,q.tax,q.total],[36000,7200,0,43200]);
+ state=app(state,{type:'settle',ticketId,payments:[{method:'cash',amount:43200}]});assert.equal(summary(state).sales,43200);assert.equal(quote(state,ticketId).remaining,0);
+});

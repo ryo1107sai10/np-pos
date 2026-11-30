@@ -1,4 +1,4 @@
-import { apply, createDemo, quote, summary } from './engine.mjs';
+import { apply, createDemo, quote, summary,previewPartialRefund } from './engine.mjs';
 import {getStoreSettings} from './store-settings.mjs';
 import { getCalculationSettings } from './calculation-settings.mjs';
 import { getPayrollDraft, previewPayroll } from './payroll.mjs';
@@ -298,4 +298,24 @@ export function createCustomerInsightsDemo(now=Date.now()) {
     if(offset!==0)step({type:'close',actualCash:summary(state).expectedCash},at+minute);
   }
   return state;
+}
+
+export function createPayrollCarryDemo(now=Date.now()){
+  const current=createDemo('closed',now).day.date;
+  const [year,month]=current.slice(0,7).split('-').map(Number);
+  const previous=new Date(Date.UTC(year,month-1,0)).toISOString().slice(0,10);
+  let at=Date.parse(`${previous}T20:00:00+09:00`),state=createDemo('closed',at);
+  const castId='cast2',step=cmd=>{state=apply(state,cmd,++at,demoAdmin);};
+  step({type:'open',date:previous,openingCash:20000});step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+  const ticketId=state.tickets[0].id;
+  step({type:'order',ticketId,items:[{menuId:'castDrink',quantity:1,castIds:[castId]}]});
+  step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]});step({type:'depart',ticketId});step({type:'close',actualCash:summary(state).expectedCash});
+  step({type:'savePayrollRate',castId,effectiveDate:previous,hourlyRate:3000});
+  step({type:'savePayrollSettings',settings:{pointRate:100,commissionRounding:'nearest',commissionUnit:1,statementRules:[]}});
+  const draft=(date)=>({type:'savePayrollDraft',castId,month:date.slice(0,7),work:[{date,minutes:60}],allowances:[],deductions:[],manualAdvance:0});
+  step(draft(previous));const source=previous.slice(0,7);step({type:'finalizePayroll',castId,month:source,expectedNet:previewPayroll(state,getPayrollDraft(state,source,castId)).net});
+  at=Math.max(now-60_000,at+1);step({type:'open',date:current,openingCash:20000});step({type:'savePayrollCarrySetting',enabled:true,reason:'デモ 確定給与を保ったまま調整'});
+  const ticket=state.closedDays[0].ticketSnapshots.find(row=>row.id===ticketId),lineId=ticket.lines.find(row=>row.menuId==='castDrink').id;
+  const preview=previewPartialRefund(state,ticket,lineId,at+1);step({type:'refundSettledLine',ticketId,lineId,method:'cash',reason:'デモ 前月のキャストドリンク返金記録',expectedRevision:ticket.settlementRevision??0,expectedPaymentsCorrectedAt:ticket.paymentsCorrectedAt??0,expectedAmount:preview.amount,expectedTotal:preview.totals.total});
+  step(draft(current));return state;
 }
