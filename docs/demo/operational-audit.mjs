@@ -19,7 +19,7 @@ import { getStaffLabor, isStaffLaborCommand } from './labor-workspace.mjs';
 import { getStaffPayrollDraft, isStaffPayrollCommand } from './staff-payroll.mjs';
 import { attendanceBatchSnapshot } from './attendance-batch.mjs';
 import { isCastAttendanceReview, linkedCastForActor } from './cast-self.mjs';
-import { getCalculationSettings } from './calculation-settings.mjs';
+import { getCalculationSettings,calculationRuleAt } from './calculation-settings.mjs';
 import { getOrderLineDiscountAmount } from './order-line-discount.mjs';
 import { getEmployeeProfile } from './payroll-records.mjs';
 import { getCastDutyMode } from './cast-duty.mjs';
@@ -101,6 +101,8 @@ function auditSettings(before, after, action) {
     beforeInfo.calculationSettings = previousCalculation;
     afterInfo.calculationSettings = nextCalculation;
   }
+  const newCalculationRules=after.calculationRuleHistory?.versions?.slice(before.calculationRuleHistory?.versions?.length??0)??[];
+  if(newCalculationRules.length){beforeInfo.calculationVersions=before.calculationRuleHistory?.versions?.length??0;afterInfo.calculationVersions={count:after.calculationRuleHistory.versions.length,added:newCalculationRules.map(({id,effectiveFrom})=>({id,effectiveFrom}))};}
   if ((before.bulkExtensionEnabled !== false) !== (after.bulkExtensionEnabled !== false)) {
     beforeInfo.bulkExtensionEnabled = before.bulkExtensionEnabled !== false;
     afterInfo.bulkExtensionEnabled = after.bulkExtensionEnabled !== false;
@@ -624,7 +626,7 @@ export function buildOperationAudit(before, after, action, at, actor) {
     details={businessDate:refund.refundDate,target:target('ticket',action.ticketId,`伝票 No. ${refund.ticketNumber}`),
       before:{...ticketValues(old.ticket),line:auditLine(old.ticket.lines.find(row=>row.id===action.lineId))},
       after:{...ticketValues(current.ticket),line:auditLine(current.ticket.lines.find(row=>row.id===action.lineId)),
-        refund:{id:refund.id,originalDate:refund.date,date:refund.refundDate,payments:refund.refundPayments,...(refund.depositChange&&{depositReduction:refund.depositChange.reduction}),...(refund.paymentChange&&{paymentReductions:refund.paymentChange.reductions,...(refund.paymentChange.allocation&&{paymentAllocation:refund.paymentChange.allocation}),...(refund.paymentChange.terminalEvidence&&{paymentTerminalEvidence:refund.paymentChange.terminalEvidence})}),...(refund.quantityChange&&{refundQuantity:refund.quantityChange.refundQuantity,remainingQuantity:refund.quantityChange.remainingQuantity,previousQuantity:refund.quantityChange.before.quantity}),...(refund.cashMovementId&&{cashMovementId:refund.cashMovementId})},
+        refund:{id:refund.id,originalDate:refund.date,date:refund.refundDate,payments:refund.refundPayments,...(refund.depositChange?.reduction&&{depositReduction:refund.depositChange.reduction}),...(refund.tenderAllocation&&{tenderAllocation:refund.tenderAllocation,depositReductions:refund.depositChange.reductions}),...(refund.paymentChange&&{paymentReductions:refund.paymentChange.reductions,...(refund.paymentChange.allocation&&{paymentAllocation:refund.paymentChange.allocation}),...(refund.paymentChange.terminalEvidence&&{paymentTerminalEvidence:refund.paymentChange.terminalEvidence})}),...(refund.quantityChange&&{refundQuantity:refund.quantityChange.refundQuantity,remainingQuantity:refund.quantityChange.remainingQuantity,previousQuantity:refund.quantityChange.before.quantity}),...(refund.cashMovementId&&{cashMovementId:refund.cashMovementId})},
         stockMovements:auditMovements(before,after)},reason:textReason(action.reason)};
   } else if (action.type === 'correctSettledContents') {
     const old = findSettledCustomerTicket(before,action.ticketId);
@@ -720,10 +722,11 @@ export function buildOperationAudit(before, after, action, at, actor) {
     if (!sameValue(previous,current)) details = {target:target('settings',null,'会計CSV設定'),
       before:previous,after:current,reason:'会計CSVの列と文字コードを更新'};
   } else if (action.type === 'saveCalculationSettings') {
-    const previous = getCalculationSettings(before);
-    const current = getCalculationSettings(after);
-    if (!sameValue(previous,current)) details = {target:target('settings',null,'税とサービス料'),
-      before:previous,after:current,reason:'新規来店の会計計算設定を更新'};
+    const previous = getCalculationSettings(before),current=getCalculationSettings(after),rule=after.calculationRuleHistory?.versions?.at(-1);
+    if(rule)details={target:target('settings',rule.id,'税とサービス料の適用版'),before:previous,after:{...current,rule},reason:rule.reason};
+  } else if(action.type==='open'&&after.calculationRuleHistory&&!sameValue(getCalculationSettings(before),getCalculationSettings(after))){
+    const current=getCalculationSettings(after),rule=calculationRuleAt(after.calculationRuleHistory,after.day.date);
+    details={target:target('settings',rule?.id??null,'営業日指定の会計計算設定'),before:getCalculationSettings(before),after:{...current,effectiveFrom:rule?.effectiveFrom??null},reason:'開店営業日の会計計算設定を適用'};
   } else if (isProcurementCommand(action.type)) {
     const previous=getProcurement(before),latest=getProcurement(after);
     const suppliers=action.type==='saveSupplier';

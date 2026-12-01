@@ -690,4 +690,15 @@
   :where(html[data-theme="dark"]) .guest-footer { border-top-color: #405e87; background: rgba(250,252,255,.94); }
   :where(html[data-theme="dark"]) .guest-footer span { color: #b5d4ff; }
   :where(html[data-theme="dark"]) .guest-footer button { background: #405de0; color: #ffffff; }
+  /* accessibility.css */
+  @media (prefers-contrast: more) {
+    :where(html[data-theme="dark"]) .btn, :where(html[data-theme="dark"]) .icon-btn, :where(html[data-theme="dark"]) .nav-link, :where(html[data-theme="dark"]) .workspace-menu-trigger, :where(html[data-theme="dark"]) .seat, :where(html[data-theme="dark"]) .choice, :where(html[data-theme="dark"]) .field input, :where(html[data-theme="dark"]) .field select, :where(html[data-theme="dark"]) .field textarea { border-color: currentColor; }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    :where(html[data-theme="dark"]) :where(.sidebar,.workspace-top,.glass,.modal,.workspace-menu,.detail,.seg,.np-cloud-banner) { background: var(--panel) !important; }
+    :where(html[data-theme="dark"]) dialog::backdrop { background: #141827b8; }
+  }
+  @media (forced-colors: active) {
+    :where(html[data-theme="dark"]) .btn:disabled, :where(html[data-theme="dark"]) button:disabled { color: GrayText; border-color: GrayText; }
+  }
 }

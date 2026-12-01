@@ -79,8 +79,15 @@ export function expectedMerchantRows(state,{start,end}){
  for(const row of state.partialRefunds??[]){
   for(const method of ['card','qr']){const amount=row.refundPayments?.[method]??0;if(!amount)continue;
    const linked=(row.paymentChange?.reductions??[]).filter(r=>r.method===method).map(r=>({reduction:r,evidence:row.paymentChange?.terminalEvidence?.find(e=>e.paymentId===r.paymentId)}));
-   if(linked.length&&linked.reduce((s,x)=>s+x.reduction.amount,0)===amount&&linked.every(x=>{const p=plans.get(x.evidence?.planId),attempt=p?.attempts.find(a=>a.id===x.evidence?.attemptId&&a.rowIndex===x.evidence?.rowIndex);return p?.status==='consumed'&&p.ticketId===row.ticketId&&p.rows[x.evidence.rowIndex]?.payment?.method===method&&attempt?.status==='confirmed'&&reference(x.evidence.reference)&&attempt.reference===x.evidence.reference;})){for(const x of linked)add({date:row.refundDate,ticketId:row.ticketId,number:row.ticketNumber,method,kind:'refund',amount:x.reduction.amount,reference:x.evidence.reference});}
-   else add({date:row.refundDate,ticketId:row.ticketId,number:row.ticketNumber,method,kind:'refund',amount,reference:null},'部分返金の元取引参照を照合できない');
+   const deposits=(row.depositChange?.reductions??[]).filter(r=>r.method===method);
+   if(linked.reduce((s,x)=>s+x.reduction.amount,0)+deposits.reduce((s,x)=>s+x.amount,0)===amount){
+    // Local deposit IDs are immutable evidence in NP POS, not processor references.
+    // Preserve valid terminal matches even when another refund row has no external reference.
+    for(const x of deposits)add({date:row.refundDate,ticketId:row.ticketId,number:row.ticketNumber,method,kind:'refund',amount:x.amount,reference:null,depositId:x.depositId},'前受金の部分返金・元取引は手動照合');
+    for(const x of linked){const p=plans.get(x.evidence?.planId),attempt=p?.attempts.find(a=>a.id===x.evidence?.attemptId&&a.rowIndex===x.evidence?.rowIndex);
+      const proved=p?.status==='consumed'&&p.ticketId===row.ticketId&&p.rows[x.evidence.rowIndex]?.payment?.method===method&&attempt?.status==='confirmed'&&reference(x.evidence.reference)&&attempt.reference===x.evidence.reference;
+      add({date:row.refundDate,ticketId:row.ticketId,number:row.ticketNumber,method,kind:'refund',amount:x.reduction.amount,reference:proved?x.evidence.reference:null},proved?undefined:'部分返金の元取引参照を照合できない');}
+   }else add({date:row.refundDate,ticketId:row.ticketId,number:row.ticketNumber,method,kind:'refund',amount,reference:null},'部分返金の元取引参照を照合できない');
   }
  }
  check(expected.length+unresolved.length<=15000,'対象明細が多いため営業日範囲を短くしてください。');return {expected,unresolved};

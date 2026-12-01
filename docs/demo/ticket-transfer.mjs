@@ -219,7 +219,7 @@ function split(next,source,action,now,deps) {
     tableHistory:tableIds.map(tableId=>({tableId,attachedAt:now,releasedAt:null})),
     createdAt:source.createdAt,status:'open',endsAt:source.endsAt,lines:movedLines,discount:0,
     deposits:source.deposits.filter(row=>depositIds.has(row.id)),payments:[],settledAt:null,departedAt:null,
-    serviceRate:source.serviceRate,calculationSettings:structuredClone(getTicketCalculationSettings(source)),settlement:null,
+    serviceRate:source.serviceRate,calculationSettings:structuredClone(getTicketCalculationSettings(source)),...(source.calculationRuleId&&{calculationRuleId:source.calculationRuleId}),settlement:null,
     splitFrom:{ticketId:source.id,ticketNumber:source.number,at:now},
     ...(partial&&{sameTableCheckout:true}),
     ...(source.setStartedAt!==undefined&&{setStartedAt:source.setStartedAt}),
