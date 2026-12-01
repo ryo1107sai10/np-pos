@@ -62,6 +62,7 @@ import { accountingCsvColumns, accountingCsvEditor, accountingCsvPreview, buildC
 import { bindLayoutEditor, commitLayoutFields, floorLayoutStage, handleLayoutEditorAction, layoutAreaTabs, newLayoutDraft, renderLayoutEditor } from './floor-layout.mjs';
 import { renderLayoutTransfer } from './layout-transfer.mjs';
 import { catalogDeletionBlocker, getOrderCategories, getStoreSettings, stockDeletionBlocker } from './store-settings.mjs';
+import {menuPriceBook,effectiveMenuPriceVersions,pendingMenuPriceVersions} from './menu-price-history.mjs';
 import { commitStoreSettingsEditor, handleStoreSettingsEditorAction, renderStoreSettingsEditor } from './store-settings-editor.mjs';
 import { openBarcodeScanner } from './barcode-scanner.mjs';
 import { cloudConfig } from './cloud-config.mjs';
@@ -106,7 +107,8 @@ import { renderTicketHistory, bindTicketHistory, selectTicketHistoryTable } from
 import { archivePage,buildArchiveProjection } from './archive-history.mjs';
 import { renderArchiveHistory,demoClosedLedgerPage,demoArchiveCapacity } from './archive-history-ui.mjs';
 import { demoClosedPeriod,validClosedPeriodRange,buildClosedPeriodCsv,closedPeriodSelection } from './closed-period.mjs';
-import {scopedOpeningCash} from './live-scope.mjs';
+import {scopedOpeningCash,scopedRegisterRecord,scopedEditableCash} from './live-scope.mjs';
+import {renderScopedTodayReport,renderScopedInventory,scopedTodayReportCsv,scopedTodayCashCsv,scopedTodayCashRows,scopedTodayReceipts} from './scoped-today-report.mjs';
 import { readShiftForm, renderShiftEditor, renderShifts } from './shifts-ui.mjs';
 import { castDutyModes, getAssignableCast, getCastDutyMode } from './cast-duty.mjs';
 import { activeCastAssignments, splitCastRotation } from './cast-rotation.mjs';
@@ -174,7 +176,7 @@ const orderCategoryNames = () => ['よく使う',...getOrderCategories(state)];
 const dateTime = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const prettyDate = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', month: 'long', day: 'numeric', weekday: 'short' });
 const number = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 6 });
-const ownerActions = new Set(['coupon-new','coupon-apply','coupon-revoke','coupon-remove','coupon-history','coupon-csv','alert-thresholds','profit-inputs','profit-csv','settlement-facts-export','store-settings', 'stock-settings', 'edit-layout', 'layout-transfer', 'layout-export',
+const ownerActions = new Set(['coupon-new','coupon-apply','coupon-revoke','coupon-remove','coupon-history','coupon-csv','alert-thresholds','profit-inputs','profit-csv','settlement-facts-export','store-settings', 'stock-settings','menu-price-settings','menu-price-cancel','menu-price-history-more', 'edit-layout', 'layout-transfer', 'layout-export',
   'discount-review', 'discount-reject', 'cancel-settlement', 'partial-refund', 'partial-refund-line', 'reopen-ticket', 'audit-log', 'audit-more', 'ops-settings', 'print-settings', 'billing-settings', 'billing-settings-tab', 'calculation-settings', 'customer-merge', 'customer-link', 'customer-import', 'settled-ticket-customer', 'settled-ticket-payment', 'set-schedule',
   'accounting-settings', 'accounting-add-column', 'accounting-remove-column','correct-register-count','role-policy',
   'cash-accounts','cash-account-add','cash-account-remove-new','settled-ticket-companions','demo-backup','demo-backup-download']);
@@ -205,6 +207,7 @@ let filter = 'all';
 let showHiddenStock = false;
 let reportDate = '';
 let reportInterval = {mode:'day'};
+let scopedReportPages={reports:0,cash:0,stock:0};
 let cashReportInterval = {mode:'day'};
 let analyticsRange = {};
 let profitMonth = '';
@@ -551,7 +554,13 @@ function timer(endsAt, now = Date.now()) {
 function canOpenPage(key) {
   const role = currentRole();
   if(cloudState?.historyReadOnly)return false;
-  if(cloudState?.liveScope)return key==='floor'&&['admin','manager','staff'].includes(role);
+  if(cloudState?.liveScope){
+    if(!['admin','manager','staff'].includes(role))return false;
+    if(key==='floor')return true;
+    if(key==='kitchen')return roleGroupAllowed(state,role,'orders')&&roleAllowsPage(state,role,key);
+    if(key==='stock')return roleGroupAllowed(state,role,'inventory')&&roleAllowsPage(state,role,key);
+    return (key==='reports'||key==='cash'&&role!=='staff')&&Boolean(cloudState.liveScope.todayReport)&&roleGroupAllowed(state,role,'reports');
+  }
   if (cloudState?.coldOffline && key !== 'floor') return false;
   if (key === 'staff-payroll' && !Object.values(staffPayrollGrants()).some(Boolean)) return false;
   return Object.hasOwn(pages,key) && roleAllowsPage(state,role,key,currentProfileId())
@@ -589,7 +598,7 @@ function currentRoleLabel() {
 }
 
 function currentRoleAllows(group) {
-  if(cloudState?.liveScope&&group==='customers')return false;
+  if(cloudState?.liveScope&&group==='customers'&&!cloudState.liveScope.commands.includes('setTicketCustomer'))return false;
   if (cloudState?.coldOffline && (['reports','staffing','inventory'].includes(group)
     || group === 'customers' && !state.offlineCustomerSearch)) return false;
   return roleGroupAllowed(state,currentRole(),group,currentProfileId());
@@ -609,12 +618,19 @@ const offlineWorkspaceActions = new Set([
   'rotation-board','rotation-ticket','rotation-change','rotation-transfer',
 ]);
 
-const scopedViewActions=new Set(['dismiss','navigate','open-workspace-menu','close-workspace-menu','floor-view','layout-view-area','table','filter','hide-detail','open-ticket','auto-extension-focus','visit-end-focus','receipt','device-lock-now']);
+const scopedViewActions=new Set(['dismiss','navigate','open-workspace-menu','close-workspace-menu','floor-view','layout-view-area','table','filter','hide-detail','open-ticket','auto-extension-focus','visit-end-focus','receipt','device-lock-now','receipt-printer-browser']);
 const scopedCloudActions=new Set(['cloud-open','cloud-refresh','cloud-select-store','cloud-sign-out','cloud-demo','cloud-sync-review','cloud-sync-retry','cloud-sync-close','cloud-sync-discard']);
 const scopedActionCommand=Object.freeze({
   open:'open',seat:'seat',move:'move',order:'order',category:'order',product:'order','order-line-stage':'order','order-line-edit':'order','order-line-remove':'order','order-line-reset':'order','order-draft-confirm':'order','order-draft-discard':'order',
   extend:'extend','extend-overdue':'extendOverdue',deposit:'deposit',settle:'settle','payment-equal-split':'settle','individual-custom':'settle','individual-clear':'settle','add-payment':'settle','remove-payment':'settle',
   depart:'depart',close:'close','auto-extension-pause':'pauseVisitAutoExtension','auto-extension-checkout':'pauseVisitAutoExtension','auto-extension-resume':'resumeVisitAutoExtension','table-auto-extension':'setTableAutoExtension','ticket-note':'saveTicketNote',serve:'serve','kitchen-stage':'kitchenStage',
+  'record-cash':'recordCashMovement','edit-cash-movement':'editCashMovement','void-cash-movement':'voidCashMovement','print-document':'issuePrintDocument','print-history-result':'recordPrintResult',
+  'edit-ticket-line':'editTicketLine','cancel-line':'cancelLine','cancel-ticket-extension':'cancelTicketExtension','ticket-end':'adjustTicketEnd','ticket-set-time':'adjustTicketEnd','ticket-guests':'adjustTicketGuests',
+  discount:'discount','discount-review':'approveDiscount','discount-reject':'rejectDiscount',void:'void','edit-deposit':'editDeposit','cancel-deposit':'cancelDeposit',
+  'ticket-split':'splitTicket','ticket-merge':'mergeTicket','ticket-partial-settle':'partialSettleTicket','menu-sold-out':'setMenuSoldOut','menu-sold-out-change':'setMenuSoldOut',
+  'stock-adjust':'recordStockOperation','correct-register-count':'correctRegisterCount',
+  'calculation-settings':'saveCalculationSettings','menu-price-settings':'saveMenuPrice','menu-price-cancel':'cancelMenuPrice','menu-price-history-more':'saveMenuPrice',
+  'ticket-customer':'setTicketCustomer','seat-customer-clear':'setTicketCustomer','ticket-companions':'setTicketCompanion','save-ticket-companion':'setTicketCompanion','seat-guest-primary':'seat','seat-guest-remove':'seat',
 });
 
 function refundActor(){return cloudState.store?{id:cloudState.user?.uid,label:cloudState.user?.email??'店舗管理者',role:currentRole()}:demoActor();}
@@ -622,15 +638,21 @@ function approvalPage(){page='refund-approvals';history.replaceState(null,'','#r
 function permittedAction(action) {
   if (isDeviceLocked()) return false;
   if(action.startsWith('stock-ledger-'))return currentRole()==='admin'&&!cloudState.coldOffline&&(!cloudState.store||(cloudState.status==='synced'||(cloudState.historyReadOnly||cloudState.liveScope)&&cloudState.status==='conflict')&&cloudState.store.hasState);
+  if(action==='archive-register-correct')return currentRole()==='admin'&&cloudState.liveScope?.commands.includes('correctRegisterCount')&&cloudState.status==='synced'&&!cloudState.pending&&!cloudState.coldOffline&&!cloudState.historyReadOnly&&cloudState.store?.hasState===true;
   if(action.startsWith('archive-'))return currentRole()==='admin'&&!cloudState.coldOffline&&(!cloudState.store||(cloudState.status==='synced'||(cloudState.historyReadOnly||cloudState.liveScope)&&cloudState.status==='conflict')&&cloudState.store.hasState);
   if(cloudState.historyReadOnly)return action==='dismiss'||action.startsWith('cloud-');
   if(cloudState.liveScope){
     if(action==='device-lock-now')return activeDeviceLock().snapshot.enabled;
+    if(['scope-today-receipt','scope-today-csv','scope-cash-csv'].includes(action))return cloudState.status==='synced'&&Boolean(cloudState.liveScope.todayReport)&&currentRoleAllows('reports')&&(action!=='scope-cash-csv'||currentRole()!=='staff');
+    if(['scope-report-prev','scope-report-next'].includes(action))return ['reports','cash','stock'].includes(page)&&canOpenPage(page);
+    if(['print-history','print-history-filter','print-history-more'].includes(action))return roleAllowsAction(state,currentRole(),action,currentProfileId())&&currentRoleAllows('printing');
     if(scopedViewActions.has(action)||scopedCloudActions.has(action))return true;
     if(cloudState.status!=='synced'||cloudState.pending)return false;
     const command=scopedActionCommand[action];
     if(!cloudState.liveScope.commands.includes(command)||!roleAllowsAction(state,currentRole(),action,currentProfileId()))return false;
-    if(['settle','auto-extension-checkout'].includes(action)&&(!cloudState.liveScope.commands.includes('settle')||terminalPaymentEnabled(state)))return false;
+    if(action==='stock-adjust'&&(!cloudState.liveScope.commands.includes('stockAdjust')||state.day.status!=='open'||currentRole()==='staff'))return false;
+    if(['settle','auto-extension-checkout','ticket-partial-settle'].includes(action)&&(!cloudState.liveScope.commands.includes('settle')||terminalPaymentEnabled(state)))return false;
+    if(['record-cash','edit-cash-movement','void-cash-movement'].includes(action)&&(!cloudState.liveScope.todayReport||state.day.status!=='open'||currentRole()==='staff'))return false;
     return true;
   }
   if(action.startsWith('merchant-'))return currentRole()==='admin'&&!cloudState.coldOffline&&(!cloudState.store||cloudState.status==='synced'&&cloudState.store.hasState);
@@ -789,17 +811,17 @@ function renderTop() {
   return `<div class="workspace-top"><div class="workspace-top-leading">${renderWorkspaceMenuTrigger()}<div class="open-meta"><span class="workspace-store">${icon('store',15)}<span class="store-label">${escape(cloudState.store?.name ?? '銀座店')}</span><span class="mobile-wordmark"><img src="np-pos.svg" width="20" height="20" alt="">NP POS</span></span><span class="meta-sep"></span>${icon('calendar',16)}<span>${date} 営業日</span></div></div><div class="workspace-time"><span class="live ${isOpen ? '' : 'closed'}"><span class="dot"></span>${isOpen ? '営業中' : '営業時間外'}</span><span class="meta-sep"></span><time id="workspace-time">${dateTime.format(Date.now())}</time><span>JST</span></div></div>
     <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div><div class="actions">
     ${page === 'floor' ? (isOpen ? button('閉店処理','close',{ glyph: 'checkout' }) + button('来店登録','seat',{ glyph: 'plus', tone: 'primary', disabled: state.tables.length === 0 }) : button('開店する','open',{ glyph: 'power', tone: 'primary' })) : ''}
-    ${isOpen && activeReport ? button('閉店処理','close',{glyph:'checkout'}) : ''}
+    ${isOpen && (activeReport||cloudState.liveScope&&['reports','cash'].includes(page)) ? button('閉店処理','close',{glyph:'checkout'}) : ''}
     ${page==='commission'?button('期間別歩合','commission-campaigns',{glyph:'settings'}):''}
     ${page==='tickets'?button('締め済み履歴を分割表示','archive-open',{glyph:'calendar'}):''}
-    ${['reports','cash'].includes(page)&&permittedAction('archive-open-period')?button('締め済み期間集計','archive-open-period',{glyph:'calendar'}):''}
-    ${['floor','tickets'].includes(page)?button('印刷結果管理','print-history',{glyph:'printer'}):''}
+    ${['reports','cash'].includes(page)&&!cloudState.liveScope&&permittedAction('archive-open-period')?button('締め済み期間集計','archive-open-period',{glyph:'calendar'}):''}
+    ${(['floor','tickets'].includes(page)||cloudState.liveScope&&page==='reports')?button('印刷結果管理','print-history',{glyph:'printer'}):''}
     ${['reports','cash'].includes(page)?button('決済明細照合','merchant-open',{glyph:'wallet'}):''}
     ${page === 'stock' ? button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'}) + button('発注・仕入先','procurement',{glyph:'box'}) + button('品目設定', 'stock-settings', { glyph: 'settings' }) : ''}${demoPractice ? '' : renderCloudEntry(cloudModel(), {escape, icon})}</div></header>`;
 }
 
 function renderMetrics() {
-  const totals = summary(state);
+  const totals = cloudState.liveScope?{paidTickets:state.tickets.filter(row=>row.status==='paid').length}:summary(state);
   const month = state.day.date.slice(0,7);
   const monthlySales = cloudState.liveScope ? state.floorMonthSales : state.floorMonthSales ?? getMonthlyReportSales(state,month,totals);
   const [year,monthNumber] = month.split('-').map(Number);
@@ -808,7 +830,7 @@ function renderMetrics() {
   const figures = [
     ...(currentRoleAllows('reports') ? [
       ['calendar', '月間売上', monthlySales==null?'取得不可':yen(monthlySales), `${year}年${monthNumber}月 · 確定売上`, 'blue'],
-      ['trend','営業売上',yen(totals.sales), `会計済み ${totals.tickets}組`, 'green'],
+      ['trend','営業売上',cloudState.liveScope?(cloudState.liveScope.todayReport?.sales==null?'取得不可':yen(cloudState.liveScope.todayReport.sales)):yen(totals.sales), `会計済み ${cloudState.liveScope?(cloudState.liveScope.todayReport?.tickets??'—'):totals.tickets}組`, 'green'],
     ] : []),
     ['clock','終了間近・超過', `${soon} <small>卓</small>`, '残り10分以下を表示', 'amber'],
     ['ticket','未会計の伝票', `${active} <small>件</small>`, `退店待ち ${totals.paidTickets ?? 0}組`, 'blue'],
@@ -1194,7 +1216,7 @@ function renderDetail(notices, now) {
 
 function customerUIApi() {
   const today = operationBusinessDate(state);
-  return {escape, icon, yen, role:currentRole(),canEdit:permittedAction('customer-edit'),
+  return {escape, icon, yen, role:currentRole(),canEdit:permittedAction('customer-edit'),liveOnly:Boolean(cloudState.liveScope),
     businessDate:state.day.status === 'closed' && today > state.day.date ? today : state.day.date};
 
 }
@@ -1246,8 +1268,8 @@ function render({ preserveFocus = false } = {}) {
   const size=value=>`${(value/1_048_576).toFixed(1)} MiB`;
   const splitUsage=storage?.normalizedHistory&&Number.isSafeInteger(storage.liveBytes);
   const capacityBanner = cloudState.store && storage?.warning === true
-    ? `<p class="notice" role="status">保存容量が上限に近づいています（全データ ${size(storage.bytes)} / ${size(storage.maxBytes)}${splitUsage?`、営業・設定 ${size(storage.liveBytes)} / ${size(storage.liveMaxBytes)}、締め済み履歴 ${size(storage.normalizedHistoryBytes)} / ${size(storage.historyMaxBytes)}`:''}）。営業データを消さずに管理者へご相談ください。</p>` : '';
-  const scopeBanner=cloudState.liveScope?`<section class="panel" aria-label="営業限定モード"><h3>営業限定モード（履歴は分割取得）</h3><p>営業に必要な最新データのみを取得しています。ホールでの対応操作はオンラインで確定できます。過去履歴への訂正・全体帳票・設定の変更・オフライン営業は利用できません。締め済み履歴は保持されています。</p>${cloudState.status==='synced'?'':`<p class="notice" role="status">同期完了まで営業操作はできません。</p>`}<div class="actions">${button('締め済み履歴を分割表示','archive-open',{glyph:'history'})}${button('締め済み期間集計','archive-open-period',{glyph:'calendar',tone:'primary'})}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'})}</div></section>`:'';
+    ? `<p class="notice" role="status">保存容量が上限に近づいています（全データ ${size(storage.bytes)} / ${size(storage.maxBytes)}${splitUsage?`、営業・設定 ${size(storage.liveBytes)} / ${size(storage.liveMaxBytes)}、締め済み履歴 ${size(storage.normalizedHistoryBytes)} / ${size(storage.historyMaxBytes)}${storage.mediaNormalized?`、顧客写真 ${size(storage.mediaBytes)} / ${size(storage.mediaMaxBytes)}`:''}`:''}）。営業データを消さずに管理者へご相談ください。</p>` : '';
+  const scopeBanner=cloudState.liveScope?`<section class="panel" aria-label="営業限定モード"><h3>営業限定モード（履歴は分割取得）</h3><p>営業に必要な最新データを取得しています。対応操作はオンラインで確定できます。過去履歴への訂正・全体帳票・設定の変更・オフライン営業は利用できません。締め済み履歴は保持されています。</p>${cloudState.status==='synced'?'':`<p class="notice" role="status">表示は最後に取得した保存版です。同期完了まで営業操作はできません。</p>`}<div class="actions">${page==='floor'&&canOpenPage('reports')?button('本営業日の日報','navigate',{id:'reports',glyph:'chart',tone:'primary'}):''}${button('締め済み履歴を分割表示','archive-open',{glyph:'history'})}${page==='floor'?button('締め済み期間集計','archive-open-period',{glyph:'calendar',tone:'primary'}):''}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'})}</div></section>`:'';
   const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + scopeBanner + offlineRestartNotice();
   const now = Date.now();
   let floorNotices = [];
@@ -1265,7 +1287,7 @@ function render({ preserveFocus = false } = {}) {
     content = `<header class="page-head"><h1>クラウド店舗</h1><div class="actions">${renderWorkspaceMenuTrigger()}${renderCloudEntry(model,{escape,icon})}</div></header>${banner}
       ${cloudState.restricted ? renderCloudRestricted(model,{escape,icon}) : '<p class="notice">店舗・アカウントから営業データを準備してください。</p>'}`;
   } else {
-    const tools = page === 'reports' && currentRole() === 'admin' ? `<div class="ops-tools">
+    const tools = page === 'reports' && currentRole() === 'admin' && !cloudState.liveScope ? `<div class="ops-tools">
       ${button('監査ログ','audit-log',{glyph:'history'})}${button('運用設定','ops-settings',{glyph:'settings'})}${button('印刷設定','print-settings',{glyph:'printer'})}${button('会計CSV設定','accounting-settings',{glyph:'download'})}</div>` : '';
     let view;
     const laborReport = page === 'analytics' && currentRole() === 'admin' ? getLaborReport(state,analyticsRange) : null;
@@ -1274,6 +1296,8 @@ function render({ preserveFocus = false } = {}) {
       visitEndNotices = getVisitEndNotices(state,now,floorNotices);
       view = renderFloor(floorNotices,visitEndNotices,now);
     }
+    else if(cloudState.liveScope&&['reports','cash'].includes(page))view=renderScopedTodayReport(page,state,cloudState.liveScope,cloudState.revision,{escape,yen,button,listPage:scopedReportPages[page],canEditCash:row=>scopedEditableCash(state,row.id)});
+    else if(cloudState.liveScope&&page==='stock')view=renderScopedInventory(state,cloudState.liveScope,cloudState.revision,{escape,yen,button,query:stockSearch,lowOnly:stockLowOnly,listPage:scopedReportPages.stock});
     else if (page === 'customers') view = customerUI.renderCustomers(customerWorkspaceState(),
       {...customerUIApi(),query:customersQuery,filter:customerFilters});
     else if(page==='refund-approvals')view=renderRefundApprovalPage(state,refundActor().id,{escape,yen,button,demo:!cloudState.store&&!demoPractice,identityLabel:demoRefundReviewer?'管理者B':'管理者A'},now);
@@ -1306,9 +1330,9 @@ function render({ preserveFocus = false } = {}) {
       canEditCash:(item) => permittedAction('edit-cash-movement') && Boolean(editableCashMovement(state,item.id))
         && (currentRole() === 'admin' || (state.day.date === item.date && state.day.status === 'open')),
       reportDate,commissionCast,commissionPeriod,canViewCommissionCost:currentRoleAllows('inventory'),reportInterval:currentReportInterval(),cashReportInterval,reportExportError,stockSearch,stockBarcodeExact,stockLowOnly,stockHistoryId,stockHistoryLimit});
-    if(page==='stock')view=renderStocktakeApprovals(state,{escape,button,actor:refundActor(),demo:!cloudState.store&&!demoPractice,canReview:permittedAction('stocktake-review'),canSettings:permittedAction('stocktake-settings')})+view;
+    if(page==='stock'&&!cloudState.liveScope)view=renderStocktakeApprovals(state,{escape,button,actor:refundActor(),demo:!cloudState.store&&!demoPractice,canReview:permittedAction('stocktake-review'),canSettings:permittedAction('stocktake-settings')})+view;
     if(page==='analytics'&&currentRole()==='admin')view+=renderSalesForecast(state,{escape,yen});
-    if (currentRole() === 'admin' && (page === 'analytics' || page === 'reports')) {
+    if (!cloudState.liveScope&&currentRole() === 'admin' && (page === 'analytics' || page === 'reports')) {
       const filters = page === 'analytics' ? analyticsRange : getReportPeriod(state,currentReportInterval());
       if (page === 'analytics' || filters.valid) view += renderLaborHighlights(state,filters,{escape,icon,yen,report:laborReport});
     }
@@ -1430,12 +1454,14 @@ function cloudUpdated(next) {
   else if(before.user?.uid&&next.user?.uid!==before.user.uid)orderDraftStore.retainCloudUser(next.user?.uid??null);
   if(next.store&&next.user?.uid&&contextChanged)orderDraftStore.discardCloudRole(next.user.uid,next.store.id,next.store.role,next.store.profileId??'');
   if((accountChanged||next.store&&!next.state)&&dialog.open&&modal?.type==='order')dialog.close();
-  if(dialog.open&&['archive-history','print-history','print-result','merchant-reconciliation','stock-ledger'].includes(modal?.type)&&(contextChanged||accountChanged||next.coldOffline||before.historyReadOnly!==next.historyReadOnly||next.store&&((!next.state&&!(['archive-history','stock-ledger'].includes(modal.type)&&next.historyReadOnly))||(next.status!=='synced'&&!(['archive-history','stock-ledger'].includes(modal.type)&&(next.historyReadOnly||next.liveScope)&&next.status==='conflict')))))dialog.close();
+  const ownPrintResult=committing&&modal?.type==='print-result'&&next.state&&next.store?.id===modal.storeId;
+  if(dialog.open&&['archive-history','print-history','print-result','merchant-reconciliation','stock-ledger'].includes(modal?.type)&&(contextChanged||accountChanged||next.coldOffline||before.historyReadOnly!==next.historyReadOnly||next.store&&((!next.state&&!(['archive-history','stock-ledger'].includes(modal.type)&&next.historyReadOnly))||(next.status!=='synced'&&!ownPrintResult&&!(['archive-history','stock-ledger'].includes(modal.type)&&(next.historyReadOnly||next.liveScope)&&next.status==='conflict')))))dialog.close();
   if (next.store && next.state && next.store.role !== 'cast') state = next.state;
   else if (next.store && (contextChanged || (before.state && before.store?.role !== 'cast'))) state = createDemo('closed');
   else if (before.store && !next.store) state = loadState();
   if(scopeChanged){
-    if(next.liveScope){page='floor';history.replaceState(null,'','#floor');}
+    scopedReportPages={reports:0,cash:0,stock:0};
+    if(next.liveScope&&!canOpenPage(page)){page='floor';history.replaceState(null,'','#floor');}
     if(dialog.open&&modal?.type!=='cloud'&&!committing)dialog.close();
     if(workspaceMenu.open)workspaceMenu.close();
   }
@@ -1447,7 +1473,9 @@ function cloudUpdated(next) {
     }
     if (dialog.open && modal?.type !== 'cloud') dialog.close();
   }
+  if(next.liveScope&&!canOpenPage(page)){page='floor';history.replaceState(null,'','#floor');}
   if (contextChanged) {
+    scopedReportPages={reports:0,cash:0,stock:0};
     activeBarcodeScan?.close();
     stockSearch = ''; stockBarcodeExact = false;stockHistoryId='';stockHistoryLimit=50;
     announcedAutoExtensions.clear();
@@ -1472,6 +1500,7 @@ function cloudUpdated(next) {
     if (before.store && !next.store && !before.coldOffline) rememberStore(null);
   }
   if (contextChanged || before.state !== next.state) syncFloorSelection();
+  if(before.state?.day?.date!==next.state?.day?.date)scopedReportPages={reports:0,cash:0,stock:0};
   if ((contextChanged || accountChanged) && dialog.open && modal?.type === 'cloud') paintDialog();
   if(dialog.open&&modal?.type==='guest-orders'&&!committing&&before.state!==next.state){
     modal.revision=next.revision;paintDialog();
@@ -2276,6 +2305,22 @@ async function inspectArchiveCapacity(){
   finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
 }
 
+async function compactStorageFromArchive(media){
+  const active=modal;if(active?.type!=='archive-history'||active.loading||!cloudState.store||cloudState.status!=='synced'||cloudState.pending||!(media?active.capacity?.mediaEligible:active.capacity?.eligible)||!permittedAction('archive-search'))return;
+  const reason=dialog.querySelector(media?'[name=mediaCompactionReason]':'[name=historyCompactionReason]')?.value.trim()??'';
+  if(!reason||reason.length>300){active.capacityError='切替理由を300文字以内で入力してください。';paintDialog();return;}
+  const revision=active.capacity.revision;
+  if(revision!==cloudState.revision){active.capacityError='保存番号が更新されました。保存方式の事前確認を再実行してください。';paintDialog();return;}
+  const kind=media?'media':'history',title=media?'顧客写真':'締め済み履歴';
+  if(!window.confirm(`全端末を最新版に更新し、独立バックアップを確認しましたか？ ${title}の保存方式を切り替えます。`))return;
+  const attempt=active.mediaAttempt?.kind===kind&&active.mediaAttempt.revision===revision&&active.mediaAttempt.reason===reason?active.mediaAttempt:{kind,revision,reason,operationId:crypto.randomUUID()};
+  active.mediaAttempt=attempt;active.loading=true;active.capacityError='';paintDialog();
+  try{await (media?cloud.compactCustomerMedia:cloud.compactClosedHistory)({expectedRevision:revision,reason,operationId:attempt.operationId});
+    if(modal===active&&dialog.open){active.capacity=await cloud.inspectClosedHistory();active.mediaAttempt=null;toast(`${title}の保存方式を切り替えました。`);}}
+  catch(error){if(modal===active&&dialog.open)active.capacityError=`${error.message}　保存方式の事前確認から現在の状態を確認してください。`;}
+  finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
+}
+
 function captureDemoLedger(date,source=state){return structuredClone({closedDays:(source.closedDays??[]).filter(day=>day?.date===date),
   cancelledSettlements:(source.cancelledSettlements??[]).filter(row=>row?.date===date)});}
 
@@ -2432,7 +2477,8 @@ function paintDialog(layoutFileInput) {
   if (isDeviceLocked() || !modal) return;
   if(modal.type==='archive-history'){
     if(currentRole()!=='admin'){present('締め済み営業日・伝票概要','<p class="notice">店舗管理者の権限が必要です。</p>',null);return;}
-    present('締め済み営業日・伝票概要',renderArchiveHistory(modal,{escape,yen,button}),null,{style:'ops-modal'});return;
+    const registerCorrection=permittedAction('archive-register-correct')?scopedRegisterRecord(cloudState.liveScope,state,modal.ledger?.header,cloudState.historyRevision):null;
+    present('締め済み営業日・伝票概要',renderArchiveHistory(modal,{escape,yen,button,registerCorrection}),null,{style:'ops-modal'});return;
   }
   const ticket = modal.ticketId ? state.tickets.find((item)=>item.id===modal.ticketId) : null;
   const id = modal.ticketId;
@@ -2747,7 +2793,7 @@ function paintDialog(layoutFileInput) {
     case 'merchant-reconciliation':
       present('決済明細照合',renderMerchantReconciliation(modal,{escape,button,yen},!cloudState.store),null,{style:'ops-modal modal-wide'});return;
     case 'print-history':
-      present('印刷結果管理',renderPrintHistory(state,modal.history,refundActor(),currentRole()!=='staff'&&currentRoleAllows('reports'),{escape,button}),null,{style:'ops-modal'});return;
+      present('印刷結果管理',renderPrintHistory(state,modal.history,refundActor(),!cloudState.liveScope&&currentRole()!=='staff'&&currentRoleAllows('reports'),{escape,button}),null,{style:'ops-modal'});return;
     case 'print-result': {
       const row=(state.printDocuments??[]).find(item=>item.id===modal.printDocumentId);
       if(!row||!canRecordPrintResult(row,refundActor(),state.day.date)){present('印刷結果の記録','<p class="notice">印刷結果を記録できません。</p>',null);return;}
@@ -2819,6 +2865,14 @@ function paintDialog(layoutFileInput) {
         '確定シフトでは、勤務時間内で欠勤の記録がない人が候補になります。勤怠では、出勤済みで退勤前の人が候補になります。')}`,
       '運用設定を保存',{style:'ops-modal'});
       return;
+    }
+    case 'menu-price-settings':
+      modal.priceMenuId=state.menu.some(row=>row.id===modal.priceMenuId)||menuPriceBook(state,modal.priceMenuId)?modal.priceMenuId:state.menu[0]?.id;
+      present('適用日別のメニュー料金',renderMenuPriceSettings(),state.menu.some(row=>row.id===modal.priceMenuId)?'料金の適用日を保存':null,{style:'ops-modal'});return;
+    case 'menu-price-cancel': {
+      const item=state.menu.find(row=>row.id===modal.priceMenuId),book=menuPriceBook(state,modal.priceMenuId),row=pendingMenuPriceVersions(book).find(row=>row.id===modal.priceVersionId);
+      if(!item||!row){present('料金変更の予約取消','<p class="form-copy">対象の未適用予約が更新されています。</p>',null);return;}
+      present('料金変更の予約取消',`<p class="ops-highlight">${escape(item.name)} ｜ ${escape(row.effectiveFrom)} ｜ ${yen(row.price)}</p><p class="form-copy">未適用の予約を取り消し、取消の履歴を保存します。同じ日の差替前の版は復活しません。実施済み伝票や料金履歴は変更しません。</p>${operationReason({title:'予約取消理由'})}`,'予約を取り消す',{style:'ops-modal'});return;
     }
     case 'calculation-settings':
       present('税とサービス料の計算設定',renderCalculationSettings(),'計算設定を保存',{style:'ops-modal'});
@@ -3381,12 +3435,16 @@ function paintDialog(layoutFileInput) {
     }
     case 'close': {
       const outstanding = state.tickets.filter((item)=>['open','paid'].includes(item.status));
-      const totals = state.offlineCloseSummary ?? summary(state);
+      const today=cloudState.liveScope?.todayReport,baseTotals=state.offlineCloseSummary ?? summary(state);
+      const totals=today?{...baseTotals,sales:today.sales,tickets:today.tickets,guests:today.guests,expectedCash:today.expectedCash,openingCash:today.openingCash, cashIn:today.cashIn,cashOut:today.cashOut,expenses:today.expenses,payments:{...baseTotals.payments,cash:today.cash}}:baseTotals;
       const offline = cloudState.store && cloudState.status === 'offline';
       const offlineNote = offline ? '<p class="field-help">接続回復後に締めを確定します。同期待ちの操作がある場合は、同期後に締めてください。</p>' : '';
       if (state.day.status !== 'open') {
         present('閉店処理','<p class="form-copy">この営業日は締め済みです。</p>',null,{style:'ops-modal'});
         return;
+      }
+      if(today&&['sales','tickets','guests','expectedCash','openingCash','cashIn','cashOut','expenses','cash'].some(key=>today[key]===null)){
+        present('閉店処理','<p class="notice">本営業日の金額の取得を確認できません。店舗の同期を確認してから閉店してください。</p>',null,{style:'ops-modal'});return;
       }
       const canViewAttendance = canOpenPage('attendance') && currentRoleAllows('staffing');
       if (outstanding.length) {
@@ -3410,6 +3468,7 @@ function paintDialog(layoutFileInput) {
     case 'edit-cash-movement':
     case 'void-cash-movement': {
       const entry = editableCashMovement(state,modal.movementId);
+      if(!entry||cloudState.liveScope&&!scopedEditableCash(state,modal.movementId)){present('入出金の訂正・取消','<p class="notice">この入出金は訂正・取消できません。</p>',null,{style:'ops-modal'});return;}
       const editing = modal.type === 'edit-cash-movement';
       present(editing ? '入出金を訂正' : '入出金を取り消す',
         (editing ? renderCashMovementForm(entry) : `<p class="form-copy">${escape(entry.date)}の入出金 ${yen(entry.amount)} を取り消します。</p>
@@ -3419,14 +3478,15 @@ function paintDialog(layoutFileInput) {
       return;
     }
     case 'correct-register-count': {
-      const record = state.closedDays.find(({date}) => date === modal.closeDate);
+      const record=modal.scopedCloseHeader?permittedAction('archive-register-correct')&&scopedRegisterRecord(cloudState.liveScope,state,modal.scopedCloseHeader,cloudState.historyRevision):state.closedDays.find(({date})=>date===modal.closeDate);
+      if(!record||record.date!==modal.closeDate||modal.scopedCloseHeader&&modal.scopedCloseHistoryRevision!==cloudState.historyRevision){present('閉店時の実残高を訂正','<p class="notice">締め済みレジの情報が更新されています。履歴を開き直してください。</p>',null,{style:'ops-modal cash-dialog'});return;}
       modal.expectedCash = record.expectedCash;
       present('閉店時の実残高を訂正',renderRegisterClose({expectedCash:record.expectedCash},record),'訂正を保存',
         {style:'ops-modal cash-dialog'});
       if (record.cashDenominations) {
         dialog.querySelector('[name=countByDenomination]').checked = true;
         updateCashDenominations();
-      }
+      }else updateCashCloseDifference(dialog.querySelector('[name=actualCash]'));
       return;
     }
     case 'stock-adjust': {
@@ -3586,6 +3646,7 @@ function buildExtensionQuote({ticketId, quotePlanIds, extensionMix, printWidth, 
 }
 
 function openPrintDocument(id, date, kind, personIndex) {
+  if(!permittedAction('print-document')||cloudState.liveScope&&(date!==state.day.date||!state.tickets.some(row=>row.id===id)))return;
   if (!Object.hasOwn(printDocumentTitles,kind)) return;
   if (currentRole() === 'staff' && date !== state.day.date) return;
   const ticket = findPrintableTicket(state,id,date);
@@ -3760,12 +3821,12 @@ async function settleAndPrint(command) {
 window.addEventListener('afterprint',clearPrintOutput);
 
 function cashCategoryOptions(kind, selected) {
-  return Object.entries(cashMovementCategories[kind] ?? {}).map(([value,text]) =>
+  return Object.entries(cashMovementCategories[kind] ?? {}).filter(([value])=>!cloudState.liveScope||value!=='safe').map(([value,text]) =>
     `<option value="${value}"${value === selected ? ' selected' : ''}>${text}</option>`).join('');
 }
 
 function cashAccountSelect(kind, category, selected, editing) {
-  const choices = !editing && category === 'safe' ? cashAccountOptions(state,'vault')
+  const choices = !cloudState.liveScope&&!editing && category === 'safe' ? cashAccountOptions(state,'vault')
     : ['expense','withdrawal'].includes(kind) ? cashAccountOptions(state,'payee') : [];
   if (!choices.length) return '';
   return label(category === 'safe' && !editing ? '移動する金庫' : '登録済みの出金先',
@@ -3789,11 +3850,13 @@ function renderCashMovementForm(entry) {
     <div data-cash-counterparty${counterparty ? '' : ' hidden'}>${counterparty}</div>
     ${label('相手先・移動先（任意）',`<input name="cashDestination" type="text" maxlength="80" value="${escape(entry?.destination ?? '')}" placeholder="例　金庫、仕入先">`)}
     </div>${label('具体的な理由',`<textarea name="reason" maxlength="120" rows="2" required>${escape(entry?.reason ?? '')}</textarea>`)}
-    <p class="field-help">レジで実際に出し入れした現金を記録します。</p>`;
+    <p class="field-help">レジで実際に出し入れした現金を記録します。${cloudState.liveScope?'営業限定モードでは金庫との移動は記録できません。':''}</p>`;
 }
 
 function renderRegisterClose(totals, archived) {
-  const rows = archived ? [] : [
+  const rows = archived ? [] : cloudState.liveScope?.todayReport ? [
+    ['釣銭準備金',totals.openingCash],['現金受取（前受金含む）',totals.payments.cash],['現金入金',totals.cashIn],['出金・経費',-totals.cashOut],
+  ]:[
     ['釣銭準備金',totals.openingCash ?? state.day.openingCash], ['会計・前受金の現金入金',totals.payments.cash],
     ['その他の現金入金',totals.cashIn + totals.recoveries.cash],
     ['出金・経費',-totals.cashOut],
@@ -3806,7 +3869,7 @@ function renderRegisterClose(totals, archived) {
     ${label('実際のレジ残高（円）',`<input name="actualCash" type="number" min="0" max="${cashEntryMaximum}" step="1" value="${archived?.actualCash ?? ''}" required inputmode="numeric" placeholder="数えた現金を入力">`)}
     <div id="cash-close-difference" class="result-bar" role="status"><span>差額（実残高 − 理論残高）</span><strong>—</strong></div>
     ${operationReason({title:archived ? '実残高を訂正する理由' : '差額の理由（差額がある場合は必須）',required:Boolean(archived)})}
-    <p class="field-help">閉店を確定すると、内訳と差額が営業日の日報に保存されます。</p>`;
+    <p class="field-help">${archived?'訂正を保存すると、その営業日の実残高・差額と訂正理由を記録します。当初の締め証跡は残ります。':'閉店を確定すると、内訳と差額が営業日の日報に保存されます。'}</p>`;
 }
 
 function readCashDenominations() {
@@ -4283,6 +4346,23 @@ function renderBillingSettings(tab) {
     <p class="field-help">時間を過ぎた伝票に複数回分の延長を登録できます。</p>`;
 }
 
+function renderMenuPriceSettings(){
+  const item=state.menu.find(row=>row.id===modal.priceMenuId),minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state));
+  const book=menuPriceBook(state,modal.priceMenuId),selectable=[...state.menu,...(state.menuPriceHistory??[]).filter(book=>!state.menu.some(item=>item.id===book.menuId)).map(book=>({id:book.menuId,name:book.versions.at(-1).name,category:'削除済み',archived:true}))];
+  if(!item&&!book)return '<p class="notice">メニューを先に登録してください。</p>';
+  const effective=effectiveMenuPriceVersions(book),pending=new Set(pendingMenuPriceVersions(book).map(row=>row.id)),latest=new Set(effective.map(row=>row.id)),cancelled=new Set((book?.versions??[]).filter(row=>row.kind==='cancel').map(row=>row.targetId));
+  const limit=modal.priceHistoryLimit??50,versions=[...(book?.versions??[])].reverse(),rows=versions.slice(0,limit).map(row=>{
+    const status=row.kind==='cancel'?'取消記録':cancelled.has(row.id)?'予約取消済':!latest.has(row.id)?'同日差替済':pending.has(row.id)?'将来適用予定':row.id===book.activeVersionId?'現在の適用版':'過去の適用版';
+    return `<details class="payroll-edit-section"><summary>${escape(row.effectiveFrom)} ｜ ${escape(status)}${row.kind==='price'?' ｜ '+yen(row.price):''}</summary><p class="field-help">${escape(row.name)} ・ ${escape(row.actor.label)} ・ ${escape(new Date(row.at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}))}<br>理由：${escape(row.reason)}<br>記録ID ${escape(row.id)}</p>${pending.has(row.id)&&permittedAction('menu-price-cancel')?button('予約を取り消す','menu-price-cancel',{id:row.id,data:`data-menu-id="${escape(modal.priceMenuId)}"`,tone:'quiet'}):''}</details>`;
+  }).join('');
+  return `<p class="form-copy">商品・セット・延長の基準料金を営業日ごとに変更できます。現在営業日の新しい注文には保存後から適用し、将来日はその日以降の開店時から適用します。既存の伝票明細、オプションの価格差、在庫レシピ・時間・歩合は変えません。</p>
+    ${label('料金を設定・履歴を確認するメニュー',`<select name="priceScheduleMenu" required>${selectable.map(row=>`<option value="${escape(row.id)}"${row.id===modal.priceMenuId?' selected':''}>${escape(row.category)} ｜ ${escape(row.name)}${row.enabled===false?'（非表示）':''}</option>`).join('')}</select>`)}
+    ${item?`<p class="ops-highlight">現在の基準料金 ${yen(item.price)}${book?.activeVersionId?' ｜ 適用版 '+escape(book.activeVersionId):''}</p>
+    ${label('適用開始営業日',`<input type="date" name="priceScheduleDate" min="${escape(minimumDate)}" value="${escape(modal.priceDraft?.date??minimumDate)}" required>`)}
+    ${label('新しい基準料金（円）',`<input type="number" name="priceScheduleAmount" min="0" max="100000000" step="1" inputmode="numeric" value="${escape(modal.priceDraft?.price??item.price)}" required>`)}
+    ${operationReason({title:'料金変更・予約理由'})}`:'<p class="ops-highlight">削除済みメニューの履歴です。新たな料金変更は登録できません。</p>'}
+    <section class="payroll-edit-section"><h3>このメニューの料金変更履歴</h3><p class="field-help">同日の版は新しいものが有効になります。未適用の予約は取り消せます。同日差替前の版は復活しません。正の料金を適用した商品はレシートに印字されます。</p>${book?`<p class="field-help">記録開始時の基準料金：${yen(book.baselinePrice)}</p>`:''}${rows||'<p class="field-help">まだ料金の変更履歴はありません。</p>'}${versions.length>limit?button('さらに履歴を表示','menu-price-history-more',{tone:'quiet'}):''}</section>`;
+}
 function renderCalculationSettings() {
   const settings = getCalculationSettings(state),minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state)),history=state.calculationRuleHistory;
   const active=calculationRuleAt(history,history?.appliedDate??minimumDate),latestByDate=new Map();
@@ -4716,9 +4796,22 @@ async function reviewGuestAction(command,message){
 function clickAction(target) {
   const {action,id} = target.dataset;
   if (!permittedAction(action)) return;
+  if(action==='scope-report-prev'||action==='scope-report-next'){const index=Number(id);if(Number.isSafeInteger(index)&&index>=0)scopedReportPages[page]=index;render({preserveFocus:true});return;}
+  if(action==='scope-today-receipt'){
+    const ticket=scopedTodayReceipts(state,cloudState.liveScope?.todayReport)?.find(row=>row.id===id);
+    if(ticket)openDialog('receipt',{ticketId:ticket.id});return;
+  }
+  if(action==='scope-today-csv'||action==='scope-cash-csv'){
+    const report=cloudState.liveScope?.todayReport,storeName=cloudState.store?.name??'';
+    if(!report||(action==='scope-today-csv'?page!=='reports':page!=='cash'))return;
+    try{
+      const data=action==='scope-today-csv'?scopedTodayReportCsv(report,storeName,cloudState.revision,currentRole()):scopedTodayCashCsv(scopedTodayCashRows(state,report),report,storeName,cloudState.revision);
+      downloadFile(`np-pos-${action==='scope-today-csv'?'current-day':'current-cash'}-${report.date}.csv`,data,'text/csv;charset=utf-8');toast('本営業日のCSVを書き出しました。');
+    }catch(error){toast(error.message,{error:true});}return;
+  }
   if(action==='archive-open'||action==='archive-open-period'){
     const direct=action==='archive-open-period',latest=cloudState.historyReadOnly?null:state.day.date;
-    const interval=direct?(page==='cash'?cashReportInterval:page==='reports'?currentReportInterval():{mode:'month'}):null;
+    const interval=direct?(cloudState.liveScope?{mode:'month'}:page==='cash'?cashReportInterval:page==='reports'?currentReportInterval():{mode:'month'}):null;
     const range=direct?closedPeriodSelection(interval,latest):{start:null,end:null};
     openDialog('archive-history',{start:range.start,end:range.end,localProjection:null,localLedger:null,historyReadOnly:cloudState.historyReadOnly===true,liveScope:cloudState.liveScope!=null});
     if(direct){if(range.valid)void loadArchivePeriod(range.start,range.end);return;}
@@ -4727,6 +4820,7 @@ function clickAction(target) {
   if(action.startsWith('archive-')&&modal?.type==='archive-history'&&!modal.loading){
     const result=modal.result;
     if(action==='archive-storage-check'){void inspectArchiveCapacity();return;}
+    if(action==='archive-media-compact'||action==='archive-history-compact'){void compactStorageFromArchive(action==='archive-media-compact');return;}
     if(action==='archive-period'){
       const start=dialog.querySelector('[name="archiveStart"]')?.value||'',end=dialog.querySelector('[name="archiveEnd"]')?.value||'';
       void loadArchivePeriod(start,end);return;
@@ -4741,6 +4835,11 @@ function clickAction(target) {
     if(action==='archive-period-prev'&&modal.periodPage>0){modal.periodPage--;paintDialog();return;}
     if(action==='archive-period-next'&&modal.period&&(modal.periodPage+1)*30<modal.period.rows.length){modal.periodPage++;paintDialog();return;}
 
+    if(action==='archive-register-correct'){
+      const header=modal.ledger?.header,record=permittedAction(action)&&scopedRegisterRecord(cloudState.liveScope,state,header,cloudState.historyRevision);
+      if(!record||modal.failed||modal.ledger.kind!=='tickets'||record.date!==id){toast('締め済みレジの情報が更新されています。履歴を再取得してください。',{error:true});return;}
+      openDialog('correct-register-count',{closeDate:record.date,scopedCloseHeader:structuredClone(header),scopedCloseHistoryRevision:cloudState.historyRevision});return;
+    }
     if(action==='archive-ledger-open'&&result?.day){void loadArchiveLedger({date:result.day.date,reset:true});return;}
     if(action.startsWith('archive-ledger-')&&modal.ledger){
       const ledger=modal.ledger;
@@ -4901,6 +5000,12 @@ function clickAction(target) {
   if (action === 'ops-guide') { void openOperationsGuide(); return; }
   if (action === 'ops-guide-explain') { void explainGuideTopic(id,target); return; }
   if (action.startsWith('line-notifications')) { void handleLineSettings(action,target); return; }
+  if(action==='menu-price-settings'){openDialog(action);return;}
+  if(action==='menu-price-cancel'){openDialog(action,{priceMenuId:target.dataset.menuId,priceVersionId:id});return;}
+  if(action==='menu-price-history-more'&&modal?.type==='menu-price-settings'){
+    modal.priceDraft={date:dialog.querySelector('[name=priceScheduleDate]')?.value,price:dialog.querySelector('[name=priceScheduleAmount]')?.value};
+    const reason=dialog.querySelector('[name=reason]')?.value;modal.priceHistoryLimit=(modal.priceHistoryLimit??50)+50;paintDialog();if(reason)dialog.querySelector('[name=reason]').value=reason;return;
+  }
   if (['ops-settings','print-settings','ops-notices','set-schedule','calculation-settings','role-policy'].includes(action)) { openDialog(action); return; }
   if(action==='stock-history-more'&&page==='stock'){stockHistoryLimit+=50;render({preserveFocus:true});return;}
   if(action==='stock-ledger-open'){
@@ -4937,13 +5042,13 @@ function clickAction(target) {
   if(action==='print-history'){openDialog('print-history',{history:{date:state.day.date,status:'all',limit:printHistoryPageSize}});return;}
   if(modal?.type==='print-history'){
     if(action==='print-history-filter'){
-      const date=currentRole()!=='staff'&&currentRoleAllows('reports')?(dialog.querySelector('[name=printHistoryDate]')?.value||state.day.date):state.day.date;
+      const date=!cloudState.liveScope&&currentRole()!=='staff'&&currentRoleAllows('reports')?(dialog.querySelector('[name=printHistoryDate]')?.value||state.day.date):state.day.date;
       const status=dialog.querySelector('[name=printHistoryStatus]')?.value||'all';modal.history={date,status,limit:printHistoryPageSize};paintDialog();return;
     }
     if(action==='print-history-more'){modal.history.limit+=printHistoryPageSize;paintDialog();return;}
     if(action==='print-history-result'){
       const row=(state.printDocuments??[]).find(item=>item.id===id);
-      if(row&&canRecordPrintResult(row,refundActor(),state.day.date)&&(row.date===state.day.date||currentRoleAllows('reports')))openDialog('print-result',{printDocumentId:id,history:modal.history});return;
+      if(row&&canRecordPrintResult(row,refundActor(),state.day.date)&&(row.date===state.day.date||!cloudState.liveScope&&currentRoleAllows('reports')))openDialog('print-result',{printDocumentId:id,history:modal.history});return;
     }
   }
   if (action === 'print-test' && modal?.type === 'print-settings' && permittedAction('print-settings')) {
@@ -6295,6 +6400,10 @@ function submitDialog(form) {
         register:{cutoff:value('registerCutoff'),hoursStart:value('hoursStart'),hoursEnd:value('hoursEnd'),
           openingMode:value('openingMode'),openingCash:numeric('openingDefault'),attendanceTimeUnit:numeric('attendanceTimeUnit')}},'運用設定を保存しました。');
       break;
+    case 'menu-price-settings':
+      commit({type:'saveMenuPrice',menuId:modal.priceMenuId,price:numeric('priceScheduleAmount'),effectiveFrom:value('priceScheduleDate'),reason:value('reason')},'適用日とメニュー料金を保存しました。');break;
+    case 'menu-price-cancel':
+      commit({type:'cancelMenuPrice',menuId:modal.priceMenuId,versionId:modal.priceVersionId,reason:value('reason')},'未適用の料金予約を取り消しました。');break;
     case 'calculation-settings': {
       const castAllocation = Object.fromEntries(Object.keys(castAllocationUnits).flatMap((key) => {
         const unit = Number(value(`allocationUnit-${key}`));
@@ -6493,6 +6602,7 @@ function submitDialog(form) {
       commit({type:'voidCashMovement',movementId:modal.movementId,correctionReason:value('cashCorrectionReason')},'入出金を取り消しました。');
       break;
     case 'correct-register-count': {
+      if(modal.scopedCloseHeader&&(!permittedAction('archive-register-correct')||modal.revision!==cloudState.revision||modal.scopedCloseHistoryRevision!==cloudState.historyRevision||!scopedRegisterRecord(cloudState.liveScope,state,modal.scopedCloseHeader,cloudState.historyRevision)))throw new Error('締め済みレジの情報が更新されています。履歴を再取得してください。');
       const counts = data.has('countByDenomination') ? readCashDenominations() : undefined;
       const actualCash = counts ? getCashCountTotal(counts) : numeric('actualCash');
       if (actualCash === null) throw new Error('金種別の合計金額を確認してください。');
@@ -6514,7 +6624,7 @@ function submitDialog(form) {
         '閉店しました。締め結果を日報に保存しました。',()=>{
         selected = null; mobileDetails = false; reportDate = ''; commissionCast = ''; commissionPeriod = {mode:'day'};
         reportInterval.mode = 'day'; reportExportError = '';
-        page = cloudState.liveScope?'floor':'reports'; history.replaceState(null, '', `#${page}`);
+        page = canOpenPage('reports')?'reports':'floor'; history.replaceState(null, '', `#${page}`);
       });
       window.scrollTo(0,0);
       break;
@@ -6608,6 +6718,7 @@ app.addEventListener('change',(event)=> {
     return;
   }
   if (page === 'stock' && ['stockSearch','stockLowOnly','stockHistoryId'].includes(event.target.name)) {
+    if(cloudState.liveScope)scopedReportPages.stock=0;
     const {name,value,checked} = event.target;
     if (name === 'stockSearch') { stockSearch = value; stockBarcodeExact = false; }
     if (name === 'stockLowOnly') stockLowOnly = checked;
@@ -6690,6 +6801,7 @@ dialog.addEventListener('invalid', (event) => {
   if (adjustments) adjustments.open = true;
 }, true);
 dialog.addEventListener('change', (event) => {
+  if(modal?.type==='menu-price-settings'&&event.target.name==='priceScheduleMenu'){modal.priceMenuId=event.target.value;modal.priceHistoryLimit=50;delete modal.priceDraft;paintDialog();return;}
   if(modal?.type==='order')queueMicrotask(()=>{if(modal?.type==='order'&&dialog.open)persistOrderDraft();});
   if(modal?.type==='partial-refund-line'&&event.target.name==='partialRefundQuantity'){
     const choice=modal.partialRefundChoices?.find(row=>row.quantity===Number(event.target.value));

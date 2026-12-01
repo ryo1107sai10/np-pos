@@ -177,7 +177,7 @@ function roleAllows(state, role, kind, value, profileId) {
 }
 
 export function roleAllowsCommand(state, role, command, profileId) {
-  if(['saveTerminalPaymentControl','reverseTerminalAttempt'].includes(command.type))return role==='admin';
+  if(['saveTerminalPaymentControl','reverseTerminalAttempt','saveMenuPrice','cancelMenuPrice'].includes(command.type))return role==='admin';
   if(command.type==='saveStocktakeApprovalSetting')return role==='admin';
   if(command.type==='reviewStocktake'&&command.decision!=='withdraw')return role==='admin';
   if(['requestStocktake','reviewStocktake'].includes(command.type)&&!['admin','manager'].includes(role))return false;
@@ -207,7 +207,7 @@ export function roleAllowsCommand(state, role, command, profileId) {
 }
 
 export function roleAllowsAction(state, role, action, profileId) {
-  if(['terminal-settings','terminal-reverse'].includes(action))return role==='admin';
+  if(['terminal-settings','terminal-reverse','menu-price-settings','menu-price-cancel'].includes(action))return role==='admin';
   if(['customer-rank-settings','customer-cohort-csv','customer-insights-prev','customer-insights-next'].includes(action))return role==='admin';
   return roleAllows(state,role,'actions',action,profileId)
     && (!action.startsWith('attendance-') && !action.startsWith('shift-') || roleGroupAllowed(state,role,'staffing',profileId));

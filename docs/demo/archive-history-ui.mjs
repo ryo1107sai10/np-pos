@@ -31,7 +31,7 @@ export function demoClosedLedgerPage(state,{date,kind='day',record,after=null,re
   return {...common,records,nextAfter:page.length>limit?records.at(-1).ordinal:null};
 }
 
-function renderLedger(modal,{escape,yen,button}){
+function renderLedger(modal,{escape,yen,button,registerCorrection}){
   const ledger=modal.ledger,result=ledger.result,header=ledger.header,selected=ledger.selected;
   const money=value=>value==null?'—':yen(value),count=value=>value==null?'—':escape(value);
   const table=(headers,rows)=>`<table class="np-history-table"><thead><tr>${headers.map(label=>`<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map((value,index)=>`<td data-label="${headers[index]}">${value}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
@@ -45,9 +45,10 @@ function renderLedger(modal,{escape,yen,button}){
   const page=result?`<p class="form-hint" role="status">ページ ${(ledger.trail?.length??0)+1} ／ 保存版 ${escape(result.revision)}</p>`:'';
   const back=button(modal.periodLedger?'期間集計へ戻る':'伝票概要へ','archive-ledger-back',{tone:'quiet'});
   const reload=modal.failed&&!modal.periodLedger?button('履歴を再取得','archive-ledger-reload',{tone:'primary'}):'';
+  const register=registerCorrection&&!modal.failed?`<section class="panel"><h3>締め時のレジ残高</h3><dl class="lr-money-list"><div><dt>理論残高</dt><dd>${money(registerCorrection.expectedCash)}</dd></div><div><dt>実残高</dt><dd>${money(registerCorrection.actualCash)}</dd></div><div><dt>差額</dt><dd>${money(registerCorrection.discrepancy)}</dd></div></dl><div class="actions">${button('実残高を訂正','archive-register-correct',{id:registerCorrection.date,tone:'quiet'})}</div></section>`:'';
   if(ledger.kind==='tickets'){
     const rows=(result?.records??[]).map(record=>[count(record.number),escape(record.kind==='cancellation'?statuses.cancelled:statuses[record.status]??'不明'),money(record.totalYen),button('明細を確認','archive-ledger-detail',{id:record.ordinal,tone:'quiet'})]);
-    return `${intro}${info}${page}${failed}${header&&!header.ticketSnapshotsPresent?'<p class="notice">旧日報には元伝票配列がありません。</p>':''}${rows.length?table(['伝票番号','状態','確定金額','詳細'],rows):modal.failed?'':'<p class="notice">取得できる伝票明細はありません。</p>'}
+    return `${intro}${info}${page}${failed}${register}${header&&!header.ticketSnapshotsPresent?'<p class="notice">旧日報には元伝票配列がありません。</p>':''}${rows.length?table(['伝票番号','状態','確定金額','詳細'],rows):modal.failed?'':'<p class="notice">取得できる伝票明細はありません。</p>'}
       <div class="actions">${back}${reload}${prev}${more}</div>`;
   }
   const tabs=Object.entries(sections).map(([kind,label])=>button(label,'archive-ledger-section',{id:kind,tone:ledger.kind===kind?'primary':'quiet'})).join('');
@@ -69,8 +70,11 @@ function renderCapacity(modal,{escape,button}){
   const reasons={'already-normalized':'正規化台帳を締め済み履歴の保存元として使用しています。','owner-required':'保存方式の変更は店舗作成者に限定されます。','no-history':'締め済み営業日がありません。','store-open':'営業を閉店してから適合検査を実行してください。','unsupported':'分割保存に適合しない旧履歴または容量超過があります。元データは保持されています。','eligible':'分割保存に必要な形式の検査に合格しました。実際の切替はバックアップと隔離検証後に管理者が実施します。','demo-estimate':'これは端末内のデモデータの概算です。実際のクラウド保存方式の適合検査・切替は行いません。'};
   const split=capacity?.normalized===true&&Number.isSafeInteger(capacity.liveBytes)&&Number.isSafeInteger(capacity.liveMaxBytes)&&Number.isSafeInteger(capacity.historyMaxBytes);
   const count=capacity?.closedDays===null?'件数の全取得を省略':`${escape(capacity?.closedDays??'—')}日`;
-  const splitRows=split?`<dl class="lr-money-list"><div><dt>営業中・設定等</dt><dd>${size(capacity.liveBytes)} / ${size(capacity.liveMaxBytes)}</dd></div><div><dt>締め済み正規化履歴</dt><dd>${size(capacity.historyBytes)} / ${size(capacity.historyMaxBytes)}</dd></div><div><dt>全データ（論理容量）</dt><dd>${size(capacity.aggregateBytes)} / ${size(capacity.maxBytes)}</dd></div><div><dt>全体取得の上限</dt><dd>${size(capacity.fullStateMaxBytes)}</dd></div></dl>${capacity.fullStateAvailable===false?`<p class="notice">全体取得は上限を超えています。${modal.liveScope?'履歴は分割閲覧し、営業限定モードで対応操作を行います。':'履歴の分割閲覧のみ可能です。'}</p>`:''}`:'';
-  return `<div class="panel" style="margin-top:12px"><h3>締め済み履歴の保存方式</h3><p class="form-hint">履歴の重複保存を分離できるかを確認します。データは変更しません。</p><div class="actions">${button('保存方式の事前確認','archive-storage-check',{tone:'quiet'})}</div>${modal.capacityError?`<p class="notice" role="alert">${escape(modal.capacityError)}</p>`:''}${capacity?`<p role="status">締め済み営業日 ${count} ／ 履歴 ${size(capacity.historyBytes)} ／ 全データ ${size(capacity.aggregateBytes)}</p>${splitRows}<p class="form-hint">${escape(reasons[capacity.reason]??'最新の保存状態を確認してください。')}</p><p class="form-hint">全状態の取得には引き続き容量制限があります。データの削除は不要です。</p>`:''}</div>`;
+  const splitRows=split?`<dl class="lr-money-list"><div><dt>営業中・設定等</dt><dd>${size(capacity.liveBytes)} / ${size(capacity.liveMaxBytes)}</dd></div><div><dt>締め済み正規化履歴</dt><dd>${size(capacity.historyBytes)} / ${size(capacity.historyMaxBytes)}</dd></div>${capacity.mediaNormalized?`<div><dt>顧客写真（独立保存）</dt><dd>${size(capacity.mediaBytes)} / ${size(capacity.mediaMaxBytes)} ／ ${escape(capacity.mediaCount??'—')}件</dd></div>`:''}<div><dt>全データ（論理容量）</dt><dd>${size(capacity.aggregateBytes)} / ${size(capacity.maxBytes)}</dd></div><div><dt>全体取得の上限</dt><dd>${size(capacity.fullStateMaxBytes)}</dd></div></dl>${capacity.fullStateAvailable===false?`<p class="notice">全体取得は上限を超えています。${modal.liveScope?'履歴は分割閲覧し、営業限定モードで対応操作を行います。':'履歴の分割閲覧のみ可能です。'}</p>`:''}`:'';
+  const mediaReasons={'media-eligible':'顧客写真を独立した領域に移し、通常の営業データ読み込みから分離できます。','media-already-normalized':'顧客写真は独立して保存されています。','media-owner-required':'画像保存方式の変更は店舗作成者のみ行えます。','media-store-open':'閉店してから画像保存方式を変更してください。','media-unsupported':'現在のデータでは画像の分割保存を開始できません。元データは保持されています。'};
+  const historyAction=capacity?.eligible?`<p>閉店済みの履歴を独立した台帳に移します。最新版の全端末と独立バックアップを確認してください。</p><label class="field"><span>切替理由（必須）</span><input name="historyCompactionReason" maxlength="300" value="${escape(modal.mediaAttempt?.kind==='history'?modal.mediaAttempt.reason:'')}" placeholder="例：締め履歴を分離する"></label><div class="actions">${button('締め履歴の保存方式を切り替える','archive-history-compact',{tone:'primary',disabled:modal.loading})}</div>`:'';
+  const media=capacity?.mediaReason?`<h4>顧客写真の独立保存</h4><p class="form-hint">${escape(mediaReasons[capacity.mediaReason]??'')}</p>${capacity.mediaEligible?`<p>分離予定：${escape(capacity.mediaPreviewCount??0)}件 ／ ${size(capacity.mediaPreviewBytes)}。切替後は旧保存方式のサーバーに戻せません。全端末を最新版に更新し、独立バックアップを確認してから実行してください。</p><label class="field"><span>切替理由（必須）</span><input name="mediaCompactionReason" maxlength="300" value="${escape(modal.mediaAttempt?.kind==='media'?modal.mediaAttempt.reason:'')}" placeholder="例：写真を独立保存する"></label><div class="actions">${button('写真の保存方式を切り替える','archive-media-compact',{tone:'primary',disabled:modal.loading})}</div>`:''}`:'';
+  return `<div class="panel" style="margin-top:12px"><h3>締め済み履歴の保存方式</h3><p class="form-hint">履歴の重複保存を分離できるかを確認します。データは変更しません。</p><div class="actions">${button('保存方式の事前確認','archive-storage-check',{tone:'quiet'})}</div>${modal.capacityError?`<p class="notice" role="alert">${escape(modal.capacityError)}</p>`:''}${capacity?`<p role="status">締め済み営業日 ${count} ／ 履歴 ${size(capacity.historyBytes)} ／ 全データ ${size(capacity.aggregateBytes)}</p>${splitRows}<p class="form-hint">${escape(reasons[capacity.reason]??'最新の保存状態を確認してください。')}</p>${historyAction}${media}<p class="form-hint">全状態の取得には引き続き容量制限があります。データの削除は不要です。</p>`:''}</div>`;
 }
 
 function renderPeriod(modal,{escape,yen,button}){
@@ -90,8 +94,8 @@ function renderPeriod(modal,{escape,yen,button}){
     <p>日別ページ ${page+1} / ${Math.ceil(result.days/30)}</p><div class="actions">${page?button('前の30日','archive-period-prev',{tone:'quiet'}):''}${(page+1)*30<result.days?button('次の30日','archive-period-next',{tone:'quiet'}):''}</div>`:'<p class="notice">対象の確定済み営業日がありません。売上が0円だったという意味ではありません。</p>'}</section>`;
 }
 
-export function renderArchiveHistory(modal,{escape,yen,button}){
-  if(modal.ledger)return renderLedger(modal,{escape,yen,button});
+export function renderArchiveHistory(modal,{escape,yen,button,registerCorrection}){
+  if(modal.ledger)return renderLedger(modal,{escape,yen,button,registerCorrection});
   const result=modal.result;
   const money=value=>value==null?'—':yen(value);
   const count=value=>value==null?'—':escape(value);

@@ -20,6 +20,7 @@ import { calculationTaxGroup, canApplyOrderLineDiscount, canExcludeOrderService,
   castAllocationShare, castLineCost, commissionQuantityScale, normalizeCalculationSettings, calculationRuleAt, calculationRuleMinimumDate, recordCalculationRule, activateCalculationRule, exportCalculationSchedule, normalizeCalculationSchedule, roundCalculationRate, roundedCastIncentive } from './calculation-settings.mjs';
 import { getOrderLineDiscountAmount, getTicketDiscountableSubtotal, isValidOrderLineDiscount } from './order-line-discount.mjs';
 import { getStoreSettings, normalizeStoreSettings, replaceStoreSettings } from './store-settings.mjs';
+import {createMenuPriceVersionId,recordMenuPrice,cancelMenuPrice,activateMenuPrices,recordCatalogPriceChanges,exportMenuPriceSchedule,normalizeMenuPriceSchedule,menuPriceBasis,assertPendingMenuPriceOptions} from './menu-price-history.mjs';
 import { resolveOrderMenu } from './menu-options.mjs';
 import {resolveBundle} from './menu-bundles.mjs';
 import { buildOperationAudit } from './operational-audit.mjs';
@@ -149,6 +150,7 @@ function validatedStoreSettings(settings, state, requireStock = false) {
 }
 
 export function exportStoreConfiguration(state) {
+  const menuPriceSchedule=exportMenuPriceSchedule(state);
   return {
     format: storeFileFormat, version: storeFileVersion,
     layout: exportLayout(state), settings: getStoreSettings(state),
@@ -158,6 +160,7 @@ export function exportStoreConfiguration(state) {
     ...(state.bulkExtensionEnabled !== undefined && {bulkExtensionEnabled:state.bulkExtensionEnabled}),
     ...(state.calculationSettings && {calculationSettings:getCalculationSettings(state)}),
     ...(state.calculationRuleHistory && {calculationSchedule:exportCalculationSchedule(state)}),
+    ...(menuPriceSchedule?.length&&{menuPriceSchedule}),
     ...(state.customerRankSettings !== undefined && {customerRankSettings:getCustomerRankSettings(state)}),
   };
 }
@@ -180,6 +183,7 @@ export function parseStoreConfiguration(text) {
     ...(file.bulkExtensionEnabled !== undefined && {bulkExtensionEnabled:file.bulkExtensionEnabled}),
     ...(file.calculationSettings !== undefined && {calculationSettings:normalizeCalculationSettings(file.calculationSettings)}),
     ...(file.calculationSchedule!==undefined&&{calculationSchedule:normalizeCalculationSchedule(file.calculationSchedule)}),
+    ...(file.menuPriceSchedule!==undefined&&{menuPriceSchedule:normalizeMenuPriceSchedule(file.menuPriceSchedule,settings.menu)}),
     ...(file.customerRankSettings !== undefined && {customerRankSettings:normalizeCustomerRankSettings(file.customerRankSettings)}),
     ...(rules && {initialSetSchedule:rules.map(({start,end,setId})=>({start,end,setId}))}) };
 }
@@ -533,9 +537,9 @@ function addLine(state, ticket, menu, quantity, castIds, now,
   assert(!menu.requiresCast || castIds.length > 0, `${menu.name}の担当キャストを選択してください。`);
   if (!includeHistoricalCast) assertCastOnDuty(state,castIds,now);
   const catalogTaxRate = menu.taxRate ?? defaultItemTaxRateBps;
-  const campaign=commissionCampaignSnapshot(state,menu.id);
+  const campaign=commissionCampaignSnapshot(state,menu.id),priceBasis=menuPriceBasis(state,menu.id);
   const line = {
-    id: createId(state, 'line'), menuId: menu.id, name: menu.name, category: menu.category, quantity, price: menu.price,
+    id: createId(state, 'line'), menuId: menu.id, name: menu.name, category: menu.category, quantity, price: menu.price, ...(priceBasis&&{menuPriceBasis:priceBasis}),
     ...(menu.printName && {printName:menu.printName}),
     ...(menu.hideReceiptLine === true && menu.price === 0 && {hideReceiptLine:true}),
     total: menu.price * quantity, castIds: castIds.slice(), createdAt: now, stockUses: [], cancelledAt: null,
@@ -832,6 +836,7 @@ function doOpen(state, action, now) {
     ...(state.controls?.register && {openingExpected,openingDifference:openingCash - openingExpected}),
     closedAt: null, closingCash: null };
   activateCalculationRule(state,date);
+  activateMenuPrices(state,date);
 }
 
 function doSeat(state, action, now, actor) {
@@ -2193,6 +2198,13 @@ function reduce(state, action, now, actor) {
     recordCalculationRule(next,{settings,effectiveFrom:action.effectiveFrom??minimumDate,minimumDate,reason:action.reason??'新規来店の会計計算設定を更新',actor,at:now,id:createId(next,'calculation-rule')});
     return next;
   }
+  if(action.type==='saveMenuPrice'||action.type==='cancelMenuPrice'){
+    assert(actor.role==='admin','メニュー料金の変更・予約取消は店舗管理者のみ操作できます。');
+    const minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state,now)),id=createMenuPriceVersionId(next);
+    if(action.type==='saveMenuPrice')recordMenuPrice(next,{menuId:action.menuId,price:action.price,effectiveFrom:action.effectiveFrom,minimumDate,reason:action.reason,actor,at:now,id});
+    else cancelMenuPrice(next,{menuId:action.menuId,versionId:action.versionId,reason:action.reason,actor,at:now,id});
+    return next;
+  }
   if (action.type === 'saveLayout') {
     doSaveLayout(next, action);
     validateSeatPricingTargets(next,getLayoutAreas(next));
@@ -2206,18 +2218,30 @@ function reduce(state, action, now, actor) {
   if (action.type === 'saveStoreSettings') {
     const { removeMenuIds, removeCastIds, removeStockIds } = action;
     replaceStoreSettings(next, validatedStoreSettings(action.settings, next), removeStockIds, { removeMenuIds, removeCastIds });
+    recordCatalogPriceChanges(state,next,{minimumDate:calculationRuleMinimumDate(state,operationBusinessDate(state,now)),actor,at:now,allocateId:()=>createMenuPriceVersionId(next),source:'catalog'});
+    assertPendingMenuPriceOptions(next);
     assertCommissionCampaignTargets(next);
     validateSeatPricingTargets(next,getLayoutAreas(next));
     return next;
   }
   if (action.type === 'importStoreConfiguration') {
-    const { layout, settings, initialSetSchedule, calculationSettings, calculationSchedule, bulkExtensionEnabled,commissionCampaigns,seatPricing } = action.configuration ?? {};
+    const { layout, settings, initialSetSchedule, calculationSettings, calculationSchedule, menuPriceSchedule, bulkExtensionEnabled,commissionCampaigns,seatPricing } = action.configuration ?? {};
     const validated = settings === null ? null : validatedStoreSettings(settings, next);
     const calculation = calculationSettings === undefined ? null : normalizeCalculationSettings(calculationSettings);
     assert(isValidInitialSetSchedule(initialSetSchedule), '時間帯別セットの設定を確認してください。');
     assert(bulkExtensionEnabled === undefined || typeof bulkExtensionEnabled === 'boolean','一括延長の設定を確認してください。');
     doImportLayout(next, layout);
-    if (validated) replaceStoreSettings(next, validated);
+    if (validated) {
+      replaceStoreSettings(next, validated);
+      const minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state,now));
+      recordCatalogPriceChanges(state,next,{minimumDate,actor,at:now,allocateId:()=>createMenuPriceVersionId(next),source:'configuration'});
+      if(menuPriceSchedule!==undefined){
+        const schedule=normalizeMenuPriceSchedule(menuPriceSchedule,next.menu);
+        assert(schedule.every(row=>row.effectiveFrom>=minimumDate),'料金の適用予約日が過ぎています。最新の店舗設定ファイルを書き出してください。');
+        for(const row of schedule)recordMenuPrice(next,{...row,minimumDate,reason:'店舗設定ファイルの料金予約を読み込み',actor,at:now,id:createMenuPriceVersionId(next),source:'configuration'});
+      }
+      assertPendingMenuPriceOptions(next);
+    }else assert(menuPriceSchedule===undefined,'料金予約の読み込みには店舗設定が必要です。');
     if(seatPricing!==undefined){
       assert(validated,'エリア別料金とフリータイムの読み込みには店舗設定が必要です。');
       next.seatPricing=normalizeSeatPricing(seatPricing,{areas:getLayoutAreas(next),menu:next.menu});

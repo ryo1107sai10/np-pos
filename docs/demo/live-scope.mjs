@@ -1,7 +1,12 @@
 import {isReportDate} from './report-period.mjs';
 import {verifiedHistoryRevision} from './live-order-response.mjs';
-import {openingCashSuggestion} from './register-config.mjs';
+import {openingCashSuggestion,operationBusinessDate} from './register-config.mjs';
+import {calculationRuleMinimumDate,isValidCalculationSettings,validCalculationRuleDate} from './calculation-settings.mjs';
+import {validMenuPriceCommand,menuPriceBook,pendingMenuPriceVersions} from './menu-price-history.mjs';
 import {roleAllowsCommand,roleGroupAllowed} from './role-policy.mjs';
+import {editableCashMovement} from './cash-ledger.mjs';
+import {verifyScopedTodayReport} from './scoped-today-report.mjs';
+import {isRegisterCashAmount,getCashCountTotal} from './register-cash.mjs';
 
 // A deliberately narrow online-only workspace for large normalized stores.
 // Historical records are not loaded into this view, so the set of commands is
@@ -9,8 +14,15 @@ import {roleAllowsCommand,roleGroupAllowed} from './role-policy.mjs';
 export const liveScopeCommands=Object.freeze([
   'open','seat','move','order','extend','extendOverdue','deposit','settle','depart','close','syncAutoExtensions',
   'pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage',
+  'recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut',
+  'discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void',
+  'editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice',
 ]);
 const allowed=new Set(liveScopeCommands);
+const reportOperations=new Set(['open','close','recordCashMovement','editCashMovement','voidCashMovement']);
+const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
+const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice']);
+const todayOnly=new Set([...managerOperations,'approveDiscount','rejectDiscount','setTicketCustomer','setTicketCompanion']);
 const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo']);
 const natural=value=>Number.isSafeInteger(value)&&value>=0;
 export function verifiedLiveScope(result){
@@ -24,10 +36,12 @@ export function verifiedLiveScope(result){
     ||!Array.isArray(scope.openingCashHints)||scope.openingCashHints.some(hint=>!isReportDate(hint?.date)||!natural(hint.actualCash)||!scope.closedDates.includes(hint.date))
     ||new Set(scope.openingCashHints.map(hint=>hint.date)).size!==scope.openingCashHints.length)return null;
   const reports=roleGroupAllowed(state,role,'reports');
-  if(role!=='admin'&&result.storage!=null||!reports&&state.floorMonthSales!=null||role==='staff'&&scope.commands.some(type=>['open','close'].includes(type))
-    ||!reports&&scope.commands.some(type=>['open','close'].includes(type))||(!scope.commands.includes('open')||role==='staff')&&(scope.closedDates.length||scope.openingCashHints.length)
+  if(role!=='admin'&&result.storage!=null||!reports&&state.floorMonthSales!=null||scope.commands.some(type=>reportOperations.has(type)&&(role==='staff'||!reports)||managerOperations.has(type)&&role==='staff'||adminOperations.has(type)&&role!=='admin')
+    ||(!scope.commands.includes('open')||role==='staff')&&(scope.closedDates.length||scope.openingCashHints.length)
     ||scope.commands.some(type=>!roleAllowsCommand(state,role,{type},undefined)))return null;
-  return {role,commands:[...scope.commands],closedDates:[...scope.closedDates].sort(),openingCashHints:scope.openingCashHints.map(({date,actualCash})=>({date,actualCash})),...(scope.omittedFields&&{omittedFields:[...scope.omittedFields]})};
+  const todayReport=scope.todayReport==null?null:verifyScopedTodayReport(scope.todayReport,state,role,reports);
+  if(scope.todayReport!=null&&!todayReport)return null;
+  return {role,commands:[...scope.commands],closedDates:[...scope.closedDates].sort(),openingCashHints:scope.openingCashHints.map(({date,actualCash})=>({date,actualCash})),...(scope.omittedFields&&{omittedFields:[...scope.omittedFields]}),todayReport};
 }
 
 export function scopedOpeningCash(state,scope,date){
@@ -36,12 +50,43 @@ export function scopedOpeningCash(state,scope,date){
 
 export function scopedCommandAllowed(scope,state,command){
   if(!scope?.commands.includes(command?.type)||!roleAllowsCommand(state,scope.role,command,undefined))return false;
+  if(todayOnly.has(command.type)&&state.day.status!=='open')return false;
   // Historical opening dates need the complete close context. A scope supports
   // only the next business date; the server also validates canonical rows.
   if(command.type==='open'&&(!isReportDate(command.date)||scope.closedDates.length&&command.date<=scope.closedDates.at(-1)))return false;
+  if(command.type==='correctRegisterCount'&&(scope.role!=='admin'||!scope.closedDates.includes(command.date)||!isRegisterCashAmount(command.actualCash)||typeof command.reason!=='string'||!command.reason.trim()||command.reason.length>120||command.cashDenominations!==undefined&&getCashCountTotal(command.cashDenominations)!==command.actualCash))return false;
+  if(command.type==='saveCalculationSettings'&&(scope.role!=='admin'||!isValidCalculationSettings(command.settings)||!validCalculationRuleDate(command.effectiveFrom)||command.effectiveFrom<calculationRuleMinimumDate(state,operationBusinessDate(state))||typeof command.reason!=='string'||!command.reason.trim()||command.reason.length>120))return false;
+  if(['saveMenuPrice','cancelMenuPrice'].includes(command.type)){
+    if(scope.role!=='admin'||!validMenuPriceCommand(command)||!state.menu.some(row=>row.id===command.menuId))return false;
+    if(command.type==='saveMenuPrice'&&command.effectiveFrom<calculationRuleMinimumDate(state,operationBusinessDate(state)))return false;
+    if(command.type==='cancelMenuPrice'&&!pendingMenuPriceVersions(menuPriceBook(state,command.menuId)).some(row=>row.id===command.versionId))return false;
+  }
   // Hardware-confirmed multi-step settlement and names/notes for new customer
   // master records are outside this scoped mutation path.
   if(command.type==='settle'&&(state.terminalPaymentControl?.enabled||command.payments?.some(row=>row?.method==='receivable')))return false;
   if(command.type==='seat'&&(command.floorBookingId!=null||command.newCustomer!=null))return false;
+  if(['recordCashMovement','editCashMovement','voidCashMovement'].includes(command.type)){
+    if(!scope.todayReport||scope.role==='staff'||state.day.status!=='open'||command.category==='safe'||!scopedPayee(state,command.cashAccountId))return false;
+    if(command.type!=='recordCashMovement'&&!scopedEditableCash(state,command.movementId))return false;
+  }
+  if(command.type==='issuePrintDocument'&&(command.date!==state.day.date||!state.tickets.some(row=>row.id===command.ticketId)))return false;
+  if(command.type==='recordPrintResult'&&(command.date!==state.day.date||!(state.printDocuments??[]).some(row=>row.id===command.documentId&&row.date===command.date)))return false;
+  if(command.type==='recordStockOperation'&&(command.kind==='purchaseCancellation'||!scopedPayee(state,command.cashPayment?.cashAccountId)))return false;
+  if(command.type==='partialSettleTicket'&&state.terminalPaymentControl?.enabled)return false;
   return true;
+}
+
+// Only a fresh, version-fenced day header from the normalized ledger may
+// provide the historical register values omitted from the live workspace.
+export function scopedRegisterRecord(scope,state,header,historyRevision){
+  if(scope?.role!=='admin'||!scope.commands?.includes('correctRegisterCount')||!roleAllowsCommand(state,scope.role,{type:'correctRegisterCount'},undefined)||header?.source!=='indexed'||header.kind!=='day'||!natural(historyRevision)||header.revision!==historyRevision||!scope.closedDates?.includes(header.date)||header.day?.date!==header.date)return null;
+  const day=header.day;
+  if(!isReportDate(day.date)||!Number.isSafeInteger(day.expectedCash)||!isRegisterCashAmount(day.actualCash)||day.discrepancy!==day.actualCash-day.expectedCash||!Number.isSafeInteger(day.discrepancy)||day.cashDenominations!==undefined&&getCashCountTotal(day.cashDenominations)!==day.actualCash)return null;
+  return {date:day.date,expectedCash:day.expectedCash,actualCash:day.actualCash,discrepancy:day.discrepancy,...(day.cashDenominations!==undefined&&{cashDenominations:structuredClone(day.cashDenominations)})};
+}
+
+function scopedPayee(state,id){return id==null||id===''||(state.cashAccounts??[]).some(account=>account.id===id&&account.kind==='payee'&&account.enabled!==false);}
+export function scopedEditableCash(state,id){
+  const row=editableCashMovement(state,id);
+  return Boolean(row&&state.day.status==='open'&&row.date===state.day.date&&row.category!=='safe'&&row.cashAccountKind!=='vault'&&!row.stockPurchaseId);
 }

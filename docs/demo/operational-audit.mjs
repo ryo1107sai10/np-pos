@@ -1,3 +1,4 @@
+import {menuPriceBook} from './menu-price-history.mjs';
 import {stocktakeApprovalCommands,stocktakeEntries,stocktakeApprovalEnabled} from './stocktake-approval.mjs';
 import { terminalPaymentCommands,getTerminalPlan,openTerminalPlan } from './terminal-payments.mjs';
 import { refundApprovalCommands,refundApprovalEntry,refundApprovalEnabled } from './refund-approval.mjs';
@@ -103,6 +104,8 @@ function auditSettings(before, after, action) {
   }
   const newCalculationRules=after.calculationRuleHistory?.versions?.slice(before.calculationRuleHistory?.versions?.length??0)??[];
   if(newCalculationRules.length){beforeInfo.calculationVersions=before.calculationRuleHistory?.versions?.length??0;afterInfo.calculationVersions={count:after.calculationRuleHistory.versions.length,added:newCalculationRules.map(({id,effectiveFrom})=>({id,effectiveFrom}))};}
+  const addedPrices=(after.menuPriceHistory??[]).flatMap(book=>book.versions.slice(menuPriceBook(before,book.menuId)?.versions.length??0));
+  if(addedPrices.length){beforeInfo.menuPriceVersions=[];afterInfo.menuPriceVersions=addedPrices.map(({id,menuId,effectiveFrom,price})=>({id,menuId,effectiveFrom,price}));}
   if ((before.bulkExtensionEnabled !== false) !== (after.bulkExtensionEnabled !== false)) {
     beforeInfo.bulkExtensionEnabled = before.bulkExtensionEnabled !== false;
     afterInfo.bulkExtensionEnabled = after.bulkExtensionEnabled !== false;
@@ -162,11 +165,12 @@ function auditPurchaseCash(state, id) {
   return {cashMovementId:payment.id,amount,destination,...(voidedAt != null && {voidedAt})};
 }
 
-function auditLine({id,name,quantity,price,total,castIds,castNames,cancelledAt,providedAt,kitchenStartedAt,kitchenReadyAt,serviceExcluded,taxRate,originalTaxRate,lineDiscount,commissionCampaign,seatPricing}) {
+function auditLine({id,name,quantity,price,total,castIds,castNames,cancelledAt,providedAt,kitchenStartedAt,kitchenReadyAt,serviceExcluded,taxRate,originalTaxRate,lineDiscount,commissionCampaign,seatPricing,menuPriceBasis}) {
   return {id,name,quantity,price,amount:total,castNames:castNames ?? castIds,
     ...(cancelledAt && {cancelledAt}),...(providedAt && {providedAt}),...(kitchenStartedAt&&{kitchenStartedAt}),...(kitchenReadyAt&&{kitchenReadyAt}),
     ...(seatPricing&&{seatPricing}),
     ...(commissionCampaign&&{commissionCampaignIds:commissionCampaign.rows.map(row=>row.id)}),
+    ...(menuPriceBasis&&{menuPriceBasis}),
     ...(originalTaxRate !== undefined && {taxRate,originalTaxRate}),
     ...(lineDiscount && {lineDiscount:{kind:lineDiscount.kind,amount:getOrderLineDiscountAmount({total,lineDiscount}),
       ...(lineDiscount.kind === 'percent' && {lineDiscountRateBps:lineDiscount.value})}}),
@@ -721,12 +725,16 @@ export function buildOperationAudit(before, after, action, at, actor) {
     const current = after.accountingCsv[action.mode];
     if (!sameValue(previous,current)) details = {target:target('settings',null,'会計CSV設定'),
       before:previous,after:current,reason:'会計CSVの列と文字コードを更新'};
+  } else if(['saveMenuPrice','cancelMenuPrice'].includes(action.type)){
+    const previous=before.menu.find(row=>row.id===action.menuId),current=after.menu.find(row=>row.id===action.menuId),rule=menuPriceBook(after,action.menuId)?.versions.at(-1);
+    if(rule)details={target:target('settings',action.menuId,current.name),before:{price:previous.price},after:{price:current.price,menuPriceVersion:rule},reason:rule.reason};
   } else if (action.type === 'saveCalculationSettings') {
     const previous = getCalculationSettings(before),current=getCalculationSettings(after),rule=after.calculationRuleHistory?.versions?.at(-1);
     if(rule)details={target:target('settings',rule.id,'税とサービス料の適用版'),before:previous,after:{...current,rule},reason:rule.reason};
-  } else if(action.type==='open'&&after.calculationRuleHistory&&!sameValue(getCalculationSettings(before),getCalculationSettings(after))){
-    const current=getCalculationSettings(after),rule=calculationRuleAt(after.calculationRuleHistory,after.day.date);
-    details={target:target('settings',rule?.id??null,'営業日指定の会計計算設定'),before:getCalculationSettings(before),after:{...current,effectiveFrom:rule?.effectiveFrom??null},reason:'開店営業日の会計計算設定を適用'};
+  } else if(action.type==='open'){
+    const current=getCalculationSettings(after),previous=getCalculationSettings(before),rule=calculationRuleAt(after.calculationRuleHistory,after.day.date);
+    const priceChanges=after.menu.flatMap(item=>{const old=before.menu.find(row=>row.id===item.id),book=menuPriceBook(after,item.id),prior=menuPriceBook(before,item.id);return book&&(book.activeVersionId!==prior?.activeVersionId||old?.price!==item.price)?[{id:item.id,name:item.name,before:old?.price,after:item.price,versionId:book.activeVersionId}]:[];});
+    if(!sameValue(previous,current)||priceChanges.length)details={target:target('settings',rule?.id??null,'営業日指定の会計計算設定・料金'),before:{...previous,...(priceChanges.length&&{menuPrices:priceChanges.map(row=>({id:row.id,name:row.name,price:row.before}))})},after:{...current,effectiveFrom:rule?.effectiveFrom??null,...(priceChanges.length&&{menuPrices:priceChanges.map(row=>({id:row.id,name:row.name,price:row.after,versionId:row.versionId}))})},reason:'開店営業日の会計計算設定・料金を適用'};
   } else if (isProcurementCommand(action.type)) {
     const previous=getProcurement(before),latest=getProcurement(after);
     const suppliers=action.type==='saveSupplier';

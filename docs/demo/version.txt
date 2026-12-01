@@ -1,4 +1,4 @@
 NP POS public demo
-source=266a59d
-assets=b3cd563be2252d1965cf
+source=6476629
+assets=917e659f44c4876b258f
 cloud=disabled
