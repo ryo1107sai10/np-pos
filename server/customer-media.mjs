@@ -9,7 +9,9 @@ export const customerMediaTable='np_customer_media';
 export const customerMediaColumns=['customer_id','slot','payload'];
 export const customerMediaRowKind='customer-media';
 export const customerMediaManifestPrefix='NP-POS-SECTIONS-V4\n';
+export const entitySectionManifestPrefix='NP-POS-SECTIONS-V5\n';
 export const maxCustomerMediaBytes=32*1024*1024;
+export const maxEntityCustomerMediaBytes=64*1024*1024;
 const encoder=new TextEncoder();
 const bytes=value=>encoder.encode(value).byteLength;
 const own=(object,key)=>Object.hasOwn(object,key);
@@ -41,7 +43,7 @@ function mapCustomers(customers,photo,error){
   });
 }
 
-function metadata(customers,refs,rows,mediaOmitted){
+function metadata(customers,refs,rows,mediaOmitted,maxBytes){
   const json=JSON.stringify(customers),storedBytes=bytes(json);
   let mediaBytes=0,delta=0;
   for(const {length} of refs.values()){
@@ -49,11 +51,11 @@ function metadata(customers,refs,rows,mediaOmitted){
     // Valid data URLs are ASCII and do not require JSON escaping.
     delta+=length+2-JSON.stringify(photoRef(length)).length;
   }
-  if(!Number.isSafeInteger(mediaBytes)||mediaBytes>maxCustomerMediaBytes)throw new ApiError(413,'store-size','顧客画像の保存容量を超えています。元データは保持されています。');
+  if(!Number.isSafeInteger(mediaBytes)||mediaBytes>maxBytes)throw new ApiError(413,'store-size','顧客画像の保存容量を超えています。元データは保持されています。');
   return {customers,json,storedBytes,fullBytes:storedBytes+delta,mediaBytes,mediaCount:refs.size,mediaRefs:refs,mediaRows:rows,...(mediaOmitted&&{mediaOmitted:true})};
 }
 
-export function splitCustomerMedia(customers){
+export function splitCustomerMedia(customers,{maxBytes=maxCustomerMediaBytes}={}){
   const rows=new Map(),refs=new Map();
   const stripped=mapCustomers(customers,(value,id,slot)=>{
     if(!own(value,'photo')||value.photo===undefined||value.photo==='')return value;
@@ -62,10 +64,10 @@ export function splitCustomerMedia(customers){
     rows.set(identity,[id,slot,value.photo]);refs.set(identity,{id,slot,length});
     return {...value,photo:photoRef(length)};
   },incompatible);
-  return metadata(stripped,refs,rows,false);
+  return metadata(stripped,refs,rows,false,maxBytes);
 }
 
-export function decodeCustomerMedia(customers,rawRows,{omit=false}={}){
+export function decodeCustomerMedia(customers,rawRows,{omit=false,maxBytes=maxCustomerMediaBytes}={}){
   const rows=new Map(),refs=new Map();
   if(omit&&rawRows.length)throw invalid();
   for(const row of rawRows){
@@ -84,10 +86,10 @@ export function decodeCustomerMedia(customers,rawRows,{omit=false}={}){
     return {...value,photo:omit?'':row[2]};
   },invalid);
   if(!omit&&rows.size!==refs.size)throw invalid();
-  return {...metadata(customers,refs,rows,omit),projected};
+  return {...metadata(customers,refs,rows,omit,maxBytes),projected};
 }
 
-export function preserveCustomerMedia(customers,previous,{editCustomerId=null}={}){
+export function preserveCustomerMedia(customers,previous,{editCustomerId=null,maxBytes=maxCustomerMediaBytes}={}){
   const refs=previous?.mediaRefs;if(previous?.mediaOmitted!==true||!(refs instanceof Map))throw scopeError();
   if(editCustomerId!==null&&!validId(editCustomerId))throw scopeError();
   const editing=editCustomerId!==null;
@@ -115,7 +117,7 @@ export function preserveCustomerMedia(customers,previous,{editCustomerId=null}={
     return value;
   },scopeError);
   if(editing?(!edited||[...refs].some(([identity,ref])=>ref.id!==editCustomerId&&!seen.has(identity))):seen.size!==refs.size)throw scopeError();
-  return {...metadata(stripped,nextRefs,editedRows,true),...(editCustomerId!==null&&{mediaEditCustomerId:editCustomerId})};
+  return {...metadata(stripped,nextRefs,editedRows,true,maxBytes),...(editCustomerId!==null&&{mediaEditCustomerId:editCustomerId})};
 }
 
 // Do not fetch any other customer's photographs or a historical ledger. The
@@ -145,9 +147,10 @@ export async function readScopedCustomerMedia(db,actor,storeId,current,customerI
   return result;
 }
 
-export const customerMediaBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${customerMediaManifestPrefix.length})='NP-POS-SECTIONS-V4'||char(10))`;
+const mediaMarkerMatchSql=payload=>`substr(${payload},1,${customerMediaManifestPrefix.length}) IN ('NP-POS-SECTIONS-V4'||char(10),'NP-POS-SECTIONS-V5'||char(10))`;
+export const customerMediaBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND ${mediaMarkerMatchSql('marker.payload')})`;
 export function customerMediaReadSql(columns,condition='1'){
-  return `UNION ALL SELECT ${columns},NULL AS section,NULL AS position,json_array(h.customer_id,h.slot,h.payload) AS payload,'${customerMediaRowKind}' AS row_kind FROM access a JOIN np_customer_media h ON h.store_id=a.id AND (${condition}) WHERE EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND substr(marker.payload,1,${customerMediaManifestPrefix.length})='NP-POS-SECTIONS-V4'||char(10))`;
+  return `UNION ALL SELECT ${columns},NULL AS section,NULL AS position,json_array(h.customer_id,h.slot,h.payload) AS payload,'${customerMediaRowKind}' AS row_kind FROM access a JOIN np_customer_media h ON h.store_id=a.id AND (${condition}) WHERE EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND ${mediaMarkerMatchSql('marker.payload')})`;
 }
 export function customerMediaSqliteRows(sqlite,storeId){
   return sqlite.prepare('SELECT customer_id,slot,payload FROM np_customer_media WHERE store_id=?').all(storeId).map(row=>({row_kind:customerMediaRowKind,payload:JSON.stringify([row.customer_id,row.slot,row.payload])}));

@@ -8,7 +8,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { backupPath, backupPrefix } from './backup-format.mjs';
 import { dailyBackupDay, runDailyBackup } from './daily-backup.mjs';
-import { applyCommand, createStore } from './database.mjs';
+import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, createStore, migrateState, readState } from './database.mjs';
+import {apply,businessDate,createDemo,summary} from '../docs/engine.mjs';
+import {entitySectionManifestPrefix} from './customer-media.mjs';
 import { restoreArchives } from './restore-backup.mjs';
 import { databaseAdapter, d1SeedSql, isolatedProject, seedRecoveryFixture, verifyRecovery } from './restore-drill.mjs';
 
@@ -20,17 +22,17 @@ const secret = '6a'.repeat(32);
 function storage() {
   const objects = new Map();
   let byteVisits = 0;
-  let loseNextAcknowledgement = false;
+  let loseAcknowledgementAfter = Infinity;
   return {
     objects,
     visits:() => byteVisits,
-    loseNextAcknowledgement() { loseNextAcknowledgement = true; },
+    loseNextAcknowledgement(after=1) { loseAcknowledgementAfter = after; },
     async put(path,bytes,options) {
       assert.equal(options.onlyIf.etagDoesNotMatch,'*');
       if (objects.has(path)) return null;
       objects.set(path,Uint8Array.from(bytes));
-      if (loseNextAcknowledgement) {
-        loseNextAcknowledgement = false;
+      if (--loseAcknowledgementAfter === 0) {
+        loseAcknowledgementAfter = Infinity;
         throw new Error('Synthetic transport loss after durable object write');
       }
       return {};
@@ -169,4 +171,59 @@ test('encrypted daily backup fences audit by captured revision and restores busi
     if (path === part) throw new Error('Encrypted part is missing');
     return bucket.read(path);
   }),/missing/);
+});
+
+
+test('V5 independent entity backup advances bounded durable cursors and restores exact rows after a mid-burst acknowledgement loss',async t=>{
+  const source=new DatabaseSync(':memory:'),target=new DatabaseSync(':memory:');
+  t.after(()=>{source.close();target.close();});
+  source.exec(await readFile(new URL('./schema.sql',import.meta.url),'utf8'));
+  const db=databaseAdapter(source),owner={uid:'entity-backup-owner',email:'entity@example.test'};
+  const storeId=(await createStore(db,owner,'V5合成バックアップ')).store.id;
+  const at=base-86400000;
+  let original=createDemo('closed',at);
+  original=apply(original,{type:'open',date:businessDate(at),openingCash:5000},at);
+  original=apply(original,{type:'close',actualCash:summary(original).expectedCash},at+1000);
+  original.customers=Array.from({length:2700},(_,i)=>({id:'entity-backup-customer-'+i,name:'合成顧客'+i,
+    kana:'ごうせいこきゃく',memo:'個別行の復元試験',firstVisitDate:'',createdAt:0,updatedAt:0,createdByUid:owner.uid,
+    ...(i===0&&{photo:'data:image/png;base64,'+'AAAA'.repeat(200),bottleKeeps:[{name:'合成ボトル',quantity:1,unit:'本',expiresAt:'2026-12-31',photo:'data:image/png;base64,'+'BBBB'.repeat(200)}]})}));
+  delete original.auditLog;
+  let current=await migrateState(db,owner,storeId,{operationId:crypto.randomUUID(),snapshot:original});
+  for(const migrate of [compactClosedHistory,compactCustomerMedia,compactStateEntities]){
+    current=await migrate(db,owner,storeId,{operationId:crypto.randomUUID(),expectedRevision:current.revision,reason:'合成環境の保存方式試験'});
+  }
+  const captured=await readState(db,owner,storeId);
+  assert.ok(source.prepare('SELECT payload FROM np_state_chunks WHERE store_id=? AND position=0').get(storeId).payload.startsWith(entitySectionManifestPrefix));
+  const selectRows=sqlite=>sqlite.prepare('SELECT section,position,payload FROM np_state_sections WHERE store_id=? ORDER BY section,position').all(storeId);
+  const capturedRows=selectRows(source);
+  assert.ok(capturedRows.length>=2700);
+  const bucket=storage(),env={DB:db,NP_POS_BACKUPS:bucket,NP_POS_BACKUP_KEY:secret,NP_POS_BACKUP_RUN:'1'};
+  const job=()=>source.prepare('SELECT * FROM np_backup_jobs WHERE store_id=? AND backup_day=?').get(storeId,day);
+  await runDailyBackup(env,{now:base});
+  assert.equal(job().phase,'snapshot');
+  assert.equal(job().snapshot_revision,captured.revision);
+  assert.equal(source.prepare("SELECT COUNT(*) AS count FROM np_backup_stage WHERE source_table='np_customer_media'").get().count,2);
+  const changed=await applyCommand(db,owner,storeId,{operationId:crypto.randomUUID(),expectedRevision:captured.revision,
+    command:{type:'saveCustomer',customer:{name:'取得後の合成顧客'}}});
+  assert.equal(changed.revision,captured.revision+1);
+  // The second encrypted part survives a synthetic transport loss. A fully
+  // committed first cursor must not roll back, and part 2 must be reused.
+  bucket.loseNextAcknowledgement(2);
+  await assert.rejects(runDailyBackup(env,{now:base+minute}),/Synthetic transport loss/);
+  assert.equal(job().part_count,1);
+  const secondPath=backupPath(day,storeId,'part-2'),second=bucket.read(secondPath);
+  assert.equal(job().lease_token,null);
+  const marker=`${backupPrefix}/${day}/complete.npb`;
+  await runDailyBackup(env,{now:base+6*minute});
+  assert.ok(job().part_count>1&&job().part_count<=5,'bounded multi-page progress');
+  assert.deepEqual(bucket.read(secondPath),second);
+  for(let tick=7;tick<18&&!bucket.objects.has(marker);tick++)await runDailyBackup(env,{now:base+tick*minute});
+  assert.ok(bucket.objects.has(marker));
+  assert.equal(job().phase,'complete');
+  const [manifest]=await restoreArchives(target,secret,day,[storeId],bucket.read);
+  assert.equal(manifest.revision,captured.revision);
+  assert.deepEqual(selectRows(target),capturedRows);
+  assert.deepEqual((await readState(databaseAdapter(target),owner,storeId)).state,captured.state);
+  const reopened=target.prepare('SELECT COUNT(*) AS count FROM np_customer_media WHERE store_id=?').get(storeId);
+  assert.equal(reopened.count,2);
 });

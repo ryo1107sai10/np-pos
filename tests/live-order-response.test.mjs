@@ -28,3 +28,10 @@ test('capacity model retains checked split limits and does not invent normalized
   assert.deepEqual(storageUsageModel(split),split);assert.deepEqual(storageUsageModel({bytes:1,maxBytes:16*mib}),{bytes:1,maxBytes:16*mib,warning:false});
   assert.equal(storageUsageModel({...split,liveMaxBytes:-1}).liveBytes,undefined);assert.equal(storageUsageModel({bytes:-1,maxBytes:12}),null);
 });
+
+test('V5 capacity retains record count and enlarged independent allowances',()=>{
+ const mib=1048576,usage={bytes:95*mib,maxBytes:208*mib,warning:true,normalizedHistory:true,normalizedHistoryBytes:50*mib,liveBytes:5*mib,liveMaxBytes:16*mib,historyMaxBytes:128*mib,fullStateMaxBytes:24*mib,fullStateAvailable:false,mediaNormalized:true,mediaBytes:40*mib,mediaCount:3500,mediaMaxBytes:64*mib,entityNormalized:true,entityRowsCount:3600};
+ assert.deepEqual(storageUsageModel(usage),usage);
+ assert.equal(storageUsageModel({...usage,entityRowsCount:-1}),null);
+ assert.equal(storageUsageModel({...usage,mediaNormalized:false}),null);
+});

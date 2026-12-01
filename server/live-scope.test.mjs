@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {databaseAdapter} from './restore-drill.mjs';
 import {createStore,migrateState,compactClosedHistory,readState,applyCommand,inviteMember,listStores,runScheduledAutoExtensions,listClosedLedger,listAudit} from './database.mjs';
-import {createDemo,apply,businessDate,quote,summary,previewPartialRefund,previewSettledContents} from '../docs/engine.mjs';
+import {createDemo,apply,businessDate,quote,summary,previewPartialRefund,previewSettledContents,getLayoutAreas,getLayoutTables} from '../docs/engine.mjs';
 import {getMonthlyReportSales} from '../docs/report-period.mjs';
 import {openingCashSuggestion} from '../docs/register-config.mjs';
 const schema=readFileSync(new URL('./schema.sql',import.meta.url),'utf8');
@@ -209,4 +209,20 @@ test('scoped current-day two-person actual refund is revision-fenced, records on
  await step({type:'executeRefundApproval',approvalId:settingsApproval,reason:'設定変更確定',confirmExternal:false});
  assert.equal(r.state.refundApproval.enabled,false);
  assert.deepEqual((await readState(db,actor,id)).state.closedDays,full.state.closedDays);
+});
+
+test('scoped admin can change layout and billing/printing settings without changing closed business evidence',async t=>{
+ const {sqlite,db,id,r:base}=await fixture(t);let r=base;
+ const before=await readState(db,actor,id),old=structuredClone(before.state.closedDays),staffState=await readState(db,staff,id,undefined,{liveScope:true});
+ const tables=getLayoutTables(before.state).map(row=>row.id==='a1'?{...row,name:'合成新卓名',capacity:5}:row);
+ const layout={type:'saveLayout',areas:getLayoutAreas(before.state),tables};
+ await assert.rejects(applyCommand(db,staff,id,args(staffState,layout)),{code:'forbidden'});
+ const steps=[layout,{type:'saveAutoExtensionSettings',enabled:false,menuId:'extend30',bulkExtensionEnabled:true},
+  {type:'saveCardFeeSettings',settings:{enabled:true,rateBps:500}},
+  {type:'savePrintSettings',settings:{width:80,showItems:true,autoReceipt:false,storeName:'合成店'}}];
+ for(const command of steps){r=await applyCommand(db,actor,id,args(r,command));assert.ok(r.liveScope.commands.includes(command.type));assert.equal(r.historyRevision,base.historyRevision);}
+ const full=await compareScope(db,id,r);assert.deepEqual(full.state.closedDays,old);
+ assert.equal(full.state.tables.find(row=>row.id==='a1').name,'合成新卓名');assert.equal(full.state.tables.find(row=>row.id==='a1').capacity,5);
+ assert.equal(full.state.cardFeeSettings.rateBps,500);assert.equal(full.state.autoExtensionSettings.enabled,false);assert.equal(full.state.printSettings.width,80);
+ assert.ok((await listAudit(db,actor,id)).events.some(row=>row.action==='saveLayout'));
 });

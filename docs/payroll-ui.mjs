@@ -507,3 +507,43 @@ export function renderPayrollPrint(record, {escape,yen,storeName}) {
     <p class="payroll-print-total"><strong>支給合計　${yen(pay.net)}</strong></p>
     ${sections}<p>${payrollStatementNote}</p></div>`;
 }
+
+// Browser state deliberately lacks closed history in the large-store lane.
+// Present only the server-verified salary calculation, never a local
+// estimate against the empty compatibility archive.
+export function renderScopedCastPayroll(state,api){
+  const {escape,icon,yen}=api;
+  const selection=getPayrollPageSelection(state,api.month,api.castId),{month,castId,list}=selection;
+  const record=getPayrollDraft(state,month,castId);
+  const final=record?.status==='final';
+  const pay=final?record.snapshot:api.result?.pay;
+  const filters=`<section class="lr-period-tools" aria-label="給与の対象"><div class="lr-period-controls"><div class="lr-period-dates">
+    <label class="lr-period-field"><span>給与月</span><input type="month" data-payroll-month max="${escape(state.day.date.slice(0,7))}" value="${escape(month)}" required></label>
+    <label class="lr-period-field"><span>キャスト</span><select data-payroll-cast>${list.map(person=>
+      `<option value="${escape(person.id)}"${person.id===castId?' selected':''}>${escape(person.name)}${person.enabled===false?'（非表示）':''}</option>`).join('')}</select></label></div></div>
+    <div class="lr-period-exports">${castId?button('給与を最新データで集計','scope-cast-payroll-preview',icon,'refresh-cw'):''}
+    ${castId?button('時給を登録','payroll-rate',icon,'wallet')+button('既存テンプレートを割り当て','scope-cast-payroll-template',icon,'ticket'):''}
+    ${button('日付指定で集計','archive-payroll-range-open',icon,'calendar')}${button('確定明細を一括出力','payroll-batch',icon,'printer')}</div></section>`;
+  const notice='<p class="notice">分割営業モードのキャスト給与です。選択月の正本から給与を計算します。実際の支給・日払い、共有計算設定の編集はここでは行いません。</p>';
+  if(!castId)return `<div class="lr-view">${notice}${filters}<p class="notice">給与の対象キャストを登録してください。</p></div>`;
+  const rates=getPayrollRates(state,castId);
+  const actions=final?button('支給明細を印刷・PDF保存','payroll-print',icon,'printer','btn-secondary'):
+    button(record?'下書きを編集':'下書きを作成','payroll-draft',icon,'ticket','btn-secondary')+
+    (record&&pay&&pay.net>=0&&!pay.helpCompensation?.pendingCount?button('給与を確定','payroll-finalize',icon,'check'):'');
+  const missing=api.loading?'集計中です。':api.error||api.result?.message||'「給与を最新データで集計」を押して対象月の確定歩合を確認してください。';
+  const readOnly=pay?`<section class="lr-panel payroll-total"><div><span class="lr-badge">${final?'確定明細':record?'下書き':'試算'}</span>
+      <h2>${escape(pay.castName)}</h2>${pay.templateName?`<p>計算テンプレート　${escape(pay.templateName)}</p>`:''}<p>支給合計</p><strong>${yen(pay.net)}</strong></div><div class="ops-actions">${actions}</div></section>
+    <div class="lr-split">${panel('支給内訳',details(pay,api))}${panel('勤務時間と時給',workDetails(pay,api))}</div>
+    ${pay.commissionDetails.length?panel('確定歩合の内訳',listAmounts(pay.commissionDetails.map(({name,amount})=>[name,amount]),api)):''}
+    ${pay.statementItems?.length?panel('計算テンプレートの内訳',ruleAmounts(pay,api)):''}
+    ${pay.formulaContext?.actuals?panel('給与の計算に使用した実績',actualAmounts(pay.formulaContext,api)):''}
+    ${pay.attendanceItems?.length?panel('勤怠項目の内訳',attendanceAmounts(pay.attendanceItems,api)):''}
+    ${!final&&pay.helpCompensation?.pendingCount?`<p class="ops-highlight">未確認のヘルプ ${pay.helpCompensation.pendingCount}件があります。先にヘルプ手当の確認が必要です。</p>`:''}
+    ${pay.carryForwardAdjustments?.length?panel('前月会計訂正の繰越明細',listAmounts(pay.carryForwardAdjustments.map(row=>[`${row.sourceMonth} · 伝票 No.${row.ticketNumber}`,row.amount]),api)):''}`:
+      `<section class="lr-panel"><p class="ops-highlight" role="status">${escape(missing)}</p><div class="ops-actions">${actions}</div></section>`;
+  return `<div class="lr-view payroll-view">${notice}${filters}${readOnly}${panel('登録済みの時給',rates.length?listAmounts(rates.map(({effectiveDate,hourlyRate})=>[effectiveDate,hourlyRate]),api):'<p class="field-help">時給が未登録です。</p>')}</div>`;
+}
+export function renderScopedCastPayrollTemplate(state,selection,{escape}){
+  const templates=getPayrollTemplates(state),selected=getPayrollTemplateAssignment(state,selection.castId);
+  return `<p class="form-copy">既存のテンプレートを未確定の給与に割り当てます。既存の確定済み支給明細は変更しません。</p>${input('計算テンプレート',`<select name="payrollTemplateId"><option value="">店舗の既定設定</option>${templates.map(row=>`<option value="${escape(row.id)}"${selected===row.id?' selected':''}>${escape(row.name)}</option>`).join('')}</select>`)}`;
+}

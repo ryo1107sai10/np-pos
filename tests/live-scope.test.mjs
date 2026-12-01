@@ -1,3 +1,4 @@
+import {scopedCastPayrollCommands} from '../docs/scoped-cast-payroll.mjs';
 import {scopedStaffPayrollCommands} from '../docs/scoped-staff-payroll.mjs';
 import test from 'node:test';
 import {scopedSettlementCommands} from '../docs/scoped-settlement.mjs';
@@ -14,7 +15,7 @@ test('scoped workspace validation keeps exact dates, opening hints and unavailab
   const scope=verifiedLiveScope(response);assert.deepEqual(scope.closedDates,['2026-11-29','2026-11-30']);
   assert.equal(scopedOpeningCash(state,scope,'2026-12-01'),5000);
   assert.equal(scopedCommandAllowed(scope,state,{type:'open',date:'2026-12-01'}),true);
-  for(const command of [{type:'open',date:'2026-11-29'},{type:'saveLayout'},{type:'cancelSettlement'},{type:'settle',payments:[{method:'receivable'}]},{type:'seat',floorBookingId:'booking'}])assert.equal(scopedCommandAllowed(scope,state,command),false);
+  for(const command of [{type:'open',date:'2026-11-29'},{type:'saveStoreSettings'},{type:'cancelSettlement'},{type:'settle',payments:[{method:'receivable'}]},{type:'seat',floorBookingId:'booking'}])assert.equal(scopedCommandAllowed(scope,state,command),false);
   assert.equal(scopedCommandAllowed(scope,{...state,terminalPaymentControl:{enabled:true}},{type:'settle',payments:[]}),false);
   assert.equal(liveOrderBasis({state,store:{id:'a',role:'admin'},user:{uid:'u'},revision:30,historyRevision:25,liveScope:scope}),null);
 });
@@ -25,7 +26,7 @@ test('invalid role, historical state, date, opening amount and command envelopes
 test('built-in non-admin scopes validate only authorized commands and never expose staff cash hints or hidden sales',()=>{
   const staff=structuredClone(response);staff.role='staff';staff.liveScope.commands=['seat','order','settle'];staff.liveScope.closedDates=[];staff.liveScope.openingCashHints=[];
   assert.ok(verifiedLiveScope(staff));assert.equal(scopedCommandAllowed(verifiedLiveScope(staff),staff.state,{type:'order'}),true);assert.equal(scopedCommandAllowed(verifiedLiveScope(staff),staff.state,{type:'open',date:'2026-12-01'}),false);
-  const manager=structuredClone(response);manager.role='manager';manager.liveScope.commands=manager.liveScope.commands.filter(type=>!['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','editArchivedCashMovement','voidArchivedCashMovement',...scopedSettlementCommands,...scopedStaffPayrollCommands].includes(type));assert.ok(verifiedLiveScope(manager));manager.state.rolePolicy={manager:{disabled:['reports','checkout']}};assert.equal(verifiedLiveScope(manager),null);
+  const manager=structuredClone(response);manager.role='manager';manager.liveScope.commands=manager.liveScope.commands.filter(type=>!['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings','editArchivedCashMovement','voidArchivedCashMovement',...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands].includes(type));assert.ok(verifiedLiveScope(manager));manager.state.rolePolicy={manager:{disabled:['reports','checkout']}};assert.equal(verifiedLiveScope(manager),null);
   manager.liveScope={commands:['order','seat'],closedDates:[],openingCashHints:[]};assert.ok(verifiedLiveScope(manager));manager.state.floorMonthSales=100;assert.equal(verifiedLiveScope(manager),null);
 });
 test('closed-period CSV is exact daily-only data with missing values blank, no customer or receivable fields',()=>{

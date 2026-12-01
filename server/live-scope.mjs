@@ -1,3 +1,4 @@
+import {scopedCastPayrollCommands,validScopedCastPayrollCommand} from '../docs/scoped-cast-payroll.mjs';
 import {scopedStaffPayrollCommands} from '../docs/scoped-staff-payroll.mjs';
 import {archivedTenderCommand,validArchivedTenderCommand,archivedTenderDateAllowed} from '../docs/scoped-tender.mjs';
 import {archivedCashCommands,validArchivedCashCommand} from '../docs/archived-cash.mjs';
@@ -10,18 +11,18 @@ import {cashEntryMaximum,isRegisterCashAmount} from '../docs/register-cash.mjs';
 import {getRegisterSettings} from '../docs/register-config.mjs';
 import {closedPeriodFields,periodFieldValue,projectClosedPeriodDay} from '../docs/closed-period.mjs';
 import {roleAllowsCommand,roleGroupAllowed} from '../docs/role-policy.mjs';
-import {maxNormalizedStoreBytes,maxMediaNormalizedStoreBytes,maxNormalizedHistoryBytes,maxStoreSnapshotBytes} from './state-storage.mjs';
-import {maxCustomerMediaBytes} from './customer-media.mjs';
+import {maxNormalizedStoreBytes,maxMediaNormalizedStoreBytes,maxNormalizedHistoryBytes,maxStoreSnapshotBytes,maxEntityNormalizedStoreBytes,maxEntityNormalizedHistoryBytes} from './state-storage.mjs';
+import {maxCustomerMediaBytes,maxEntityCustomerMediaBytes} from './customer-media.mjs';
 
 // Explicit online-only subset. Commands here must never inspect or amend a
 // previous date's ticket, customer visit history, payroll or historic cash.
-export const scopedCommands=Object.freeze(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveCustomer',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands]);
+export const scopedCommands=Object.freeze(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveCustomer','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands]);
 export const liveScopeThreshold=22*1024*1024;
 const unavailable=()=>new ApiError(409,'live-scope-unavailable','過去履歴を分割保存した営業モードを利用できません。店舗管理者に確認してください。');
 export const scopedRoles=new Set(['admin','manager','staff']);
 const reportOperations=new Set(['open','close','recordCashMovement','editCashMovement','voidCashMovement']);
 const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
-const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands]);
+const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands]);
 export function scopedCommandsFor(current){
  const {state,role,profileId}=current;
  return scopedCommands.filter(type=>(type!=='saveCustomer'||current.storage?.mediaNormalized===true&&role!=='staff'&&roleGroupAllowed(state,role,'customers',profileId))&&(!reportOperations.has(type)||role!=='staff'&&roleGroupAllowed(state,role,'reports',profileId))&&
@@ -30,8 +31,8 @@ export function scopedCommandsFor(current){
 export function canUseLiveScope(current){
  const {state,storage,revision,role,profileId,historyRevision}=current??{};
  return Boolean(state&&storage?.format===3&&storage.historyOmitted===true&&scopedRoles.has(role)&&!profileId&&
-   Number.isSafeInteger(storage.totalBytes)&&storage.totalBytes<=(storage.mediaNormalized?maxMediaNormalizedStoreBytes:maxNormalizedStoreBytes)&&storage.normalizedHistoryBytes<=maxNormalizedHistoryBytes&&
-   (!storage.mediaNormalized||Number.isSafeInteger(storage.mediaBytes)&&storage.mediaBytes>=0&&storage.mediaBytes<=maxCustomerMediaBytes)&&
+   Number.isSafeInteger(storage.totalBytes)&&storage.totalBytes<=(storage.entityNormalized?maxEntityNormalizedStoreBytes:storage.mediaNormalized?maxMediaNormalizedStoreBytes:maxNormalizedStoreBytes)&&storage.normalizedHistoryBytes<=(storage.entityNormalized?maxEntityNormalizedHistoryBytes:maxNormalizedHistoryBytes)&&
+   (!storage.mediaNormalized||Number.isSafeInteger(storage.mediaBytes)&&storage.mediaBytes>=0&&storage.mediaBytes<=(storage.entityNormalized?maxEntityCustomerMediaBytes:maxCustomerMediaBytes))&&
    storage.totalBytes-storage.normalizedHistoryBytes-(storage.mediaBytes??0)<=maxStoreSnapshotBytes&&
    Array.isArray(storage.externalEntry?.dates)&&isReportDate(state.day?.date)&&
    (state.day.status==='open'?!storage.externalEntry.dates.some(date=>date>=state.day.date):state.day.status==='closed'&&storage.externalEntry.dates.includes(state.day.date)&&!storage.externalEntry.dates.some(date=>date>state.day.date))&&
@@ -43,6 +44,7 @@ export function verifyScopedCommand(current,command,historyRevision){
  if(!canUseLiveScope(current)||current.historyRevision!==historyRevision)throw unavailable();
  requireCondition(scopedCommandsFor(current).includes(command?.type),409,'live-scope-command','この操作は過去履歴の全体確認が必要です。分割営業モードでは利用できません。');
  const today=current.state.day.date,open=current.state.day.status==='open';
+ if(scopedCastPayrollCommands.includes(command.type))requireCondition(current.role==='admin'&&validScopedCastPayrollCommand(command,current.state,current.revision),409,'cast-payroll-stale','給与月・キャストと最新試算の保存版を確認してください。');
  if(scopedSettlementCommands.includes(command.type))requireCondition(archivedTenderCommand(command)?current.role==='admin'&&validArchivedTenderCommand(command)&&archivedTenderDateAllowed(current.state,command.archiveDate)&&current.storage.externalEntry.dates.includes(command.archiveDate):scopedSettlementAllowed(current.state,command),409,'live-scope-settlement','営業中の本日伝票のみ訂正・返金できます。外部決済や過去履歴を確認する伝票は対象外です。');
  if(command.type==='saveCustomer')requireCondition(command.customer&&typeof command.customer==='object'&&!Array.isArray(command.customer)&&!Object.hasOwn(command.customer,'creditEnabled')&&!Object.hasOwn(command.customer,'creditLimit'),400,'invalid-command','顧客の登録内容を確認してください。');
  const todayOnly=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion']);

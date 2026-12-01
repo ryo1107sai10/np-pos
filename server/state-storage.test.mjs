@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
-import { applyCommand, compactClosedHistory, compactCustomerMedia, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
+import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
-import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
+import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, maxMediaNormalizedStoreBytes, maxEntityNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
 import { restoreArchives } from './restore-backup.mjs';
 import { backupPrefix } from './backup-format.mjs';
@@ -289,14 +289,15 @@ async function capacityProxy(t,syntheticActors=[owner]){
   // route or bundle of the deployable application Worker.
   const {Miniflare}=await import('miniflare'),{build}=await import('esbuild'),{fileURLToPath}=await import('node:url');
   const {outputFiles}=await build({stdin:{contents:`
-    import {readState,applyCommand,compactCustomerMedia,readScopedCustomerProfile,readScopedPayrollRange,readScopedAccountingRange} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
+    import {readState,applyCommand,compactCustomerMedia,compactStateEntities,readScopedCustomerProfile,readScopedPayrollRange,readScopedAccountingRange,readScopedCastPayrollMonth} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
     export default {async fetch(request,env){
       try{const url=new URL(request.url),storeId=url.searchParams.get('storeId'),actor=${JSON.stringify(syntheticActors)}[Number(url.searchParams.get('actor')??0)];
       if(!actor)return new Response('Unknown synthetic actor',{status:403});
       if(url.searchParams.has('customer'))return Response.json(await readScopedCustomerProfile(env.DB,actor,storeId,url.searchParams.get('customer'),Number(url.searchParams.get('revision'))));
       if(url.searchParams.has('accountingRange'))return Response.json(await readScopedAccountingRange(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end'),format:url.searchParams.get('format')},Number(url.searchParams.get('revision'))));
+      if(url.searchParams.has('castPayroll'))return Response.json(await readScopedCastPayrollMonth(env.DB,actor,storeId,{month:url.searchParams.get('month'),castId:url.searchParams.get('castId')}));
       if(url.searchParams.has('payrollRange'))return Response.json(await readScopedPayrollRange(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end'),kind:url.searchParams.get('kind')??'all'}));
-      return Response.json(request.method==='POST'?url.searchParams.get('compactMedia')==='1'?await compactCustomerMedia(env.DB,actor,storeId,await request.json()):await applyCommand(env.DB,actor,storeId,await request.json()):await readState(env.DB,actor,storeId,undefined,{liveScope:url.searchParams.get('liveScope')==='1'}));}
+      return Response.json(request.method==='POST'?url.searchParams.get('compactEntities')==='1'?await compactStateEntities(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactMedia')==='1'?await compactCustomerMedia(env.DB,actor,storeId,await request.json()):await applyCommand(env.DB,actor,storeId,await request.json()):await readState(env.DB,actor,storeId,undefined,{liveScope:url.searchParams.get('liveScope')==='1'}));}
       catch(error){return Response.json({name:error.name,code:error.code,message:error.message},{status:500});}
     }};`,resolveDir:fileURLToPath(new URL('.',import.meta.url)),sourcefile:'capacity-local-fixture.mjs'},bundle:true,format:'esm',platform:'browser',target:'es2022',write:false});
   const proxy=new Miniflare({host:'127.0.0.1',workers:[{config:{name:'np-pos-capacity-synthetic',compatibilityDate:'2026-11-16',
@@ -479,7 +480,7 @@ function denseCapacityFixture(dayCount=250,{castPay=false}={}){
   step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]},300);
   step({type:'depart',ticketId},400);step({type:'close',actualCash:summary(state).expectedCash},500);
   delete state.auditLog;
-  const day=state.closedDays[0];state.tickets[0].number=1000;day.ticketSnapshots[0].number=1000;state.nextTicket=1001;
+  const day=state.closedDays[0],ticketNumber=Math.max(1000,dayCount+1);state.tickets[0].number=ticketNumber;day.ticketSnapshots[0].number=ticketNumber;state.nextTicket=ticketNumber+1;
   state.closedDays.push(...Array.from({length:dayCount-1},(_,index)=>{
     const i=index+1,delta=-i*86_400_000,copy=structuredClone(day),ticket=copy.ticketSnapshots[0];
     copy.date=businessDate(at+delta);copy.openedAt+=delta;copy.closedAt+=delta;copy.closeEvidence.closedAt+=delta;
@@ -498,12 +499,17 @@ function denseCapacityFixture(dayCount=250,{castPay=false}={}){
 // were executed over HTTP. The marker is assembled by the actual scoped
 // encoder; each entity is produced by the canonical normalizer. No production
 // data or deployed endpoint participates in this optional stress test.
-async function seedDenseV3(db,storeId,state,{media=false}={}){
+async function seedDenseV3(db,storeId,state,{media=false,entities=false}={}){
   const chronological=[...state.closedDays].reverse();
   const seed={...state,customers:[],closedDays:[chronological[0]]};
   const encoded=encodeStoreSections(seed,{compact:true});
   const sectionRows=storage=>[...storage.fields].flatMap(([section,pieces])=>pieces.map((payload,position)=>({section,position,payload})));
   let previous=decodeStoreSections([{position:0,payload:encoded.manifest}],sectionRows(encoded),1,{ledgerSourceRevision:1,ledgerFormat:1,ledgerOmittedDays:0,omitExternalHistory:true}).storage;
+  if(entities){
+    const partial={...seed,closedDays:[]};
+    previous=encodeStoreSections(partial,{previousStorage:previous,preserveExternalHistory:true,allowLargeHistory:true,normalizeMedia:true});
+    previous=encodeStoreSections(partial,{previousStorage:previous,preserveExternalHistory:true,allowLargeHistory:true,normalizeEntities:true});
+  }
   const commands=[];
   const execute=async()=>{if(commands.length){await db.batch(commands.splice(0));}};
   const insertTuples=(table,columns,rows)=>{if(rows.length)commands.push(db.prepare(`INSERT INTO ${table}(store_id,${columns.join(',')}) SELECT ?,${columns.map((_,i)=>`json_extract(value,'$[${i}]')`).join(',')} FROM json_each(?)`).bind(storeId,JSON.stringify(rows)));};
@@ -518,7 +524,7 @@ async function seedDenseV3(db,storeId,state,{media=false}={}){
     if(commands.length>=72)await execute();
   }
   await execute();
-  const storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:previous,preserveExternalHistory:true,allowLargeHistory:true,normalizeMedia:media});
+  const storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:previous,preserveExternalHistory:true,allowLargeHistory:true,normalizeMedia:media&&!entities});
   assert.equal(storage.totalBytes,Buffer.byteLength(JSON.stringify(state)));assert.equal(storage.externalEntry.bytes,Buffer.byteLength(JSON.stringify(state.closedDays)));assert.deepEqual(storage.externalEntry.dates,state.closedDays.map(row=>row.date));
   const sections=sectionRows(storage);
   for(let i=0;i<sections.length;i+=16)await db.batch(sections.slice(i,i+16).map(row=>db.prepare('INSERT INTO np_state_sections(store_id,section,position,payload) VALUES(?,?,?,?)').bind(storeId,row.section,row.position,row.payload)));
@@ -889,4 +895,106 @@ test('V4 bounded closed accounting range exports exact CSV at 830 days and 2351 
  }
 
  t.diagnostic(JSON.stringify({bytes:usage.bytes,days:830,media:2351,timings,exact:true,readPhaseNoWrite:true,exactRestoreAfterCorrections:true,staffPayrollNet:finalized.snapshot.net}));
+});
+
+// Real owner-only migration, with closed history and photos intentionally
+// omitted from the operational snapshot. Every original byte is reconstructed
+// from the retained canonical rows after the atomic format change.
+test('V4 to V5 migration is explicit, closed-store owner-only, idempotent and lossless',async t=>{
+ const {db,sqlite}=memoryDatabase(t),id=(await createStore(db,owner,'V5 保存方式の隔離試験')).store.id;
+ const original=denseCapacityFixture(2);original.customers=syntheticCustomers(original,3);
+ let current=await migrateState(db,owner,id,{operationId:crypto.randomUUID(),snapshot:original});
+ current=await compactClosedHistory(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:current.revision,reason:'正規化検証'});
+ current=await compactCustomerMedia(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:current.revision,reason:'分割保存検証'});
+ const before=await readState(db,owner,id),check=await inspectClosedHistory(db,owner,id);
+ assert.equal(check.entityEligible,true);assert.ok(check.entityPreviewRows>0);
+ await inviteMember(db,owner,id,staff.email,'admin');await listStores(db,staff);
+ const request={operationId:crypto.randomUUID(),expectedRevision:before.revision,reason:'個別保存試験'};
+ await assert.rejects(compactStateEntities(db,staff,id,request),{code:'forbidden'});
+ await assert.rejects(compactStateEntities(db,owner,id,{...request,expectedRevision:before.revision-1}),{code:'revision-conflict'});
+ const changed=await compactStateEntities(db,owner,id,request);
+ assert.equal(changed.revision,before.revision+1);assert.equal(changed.storage.entityNormalized,true);
+ assert.equal(changed.storage.maxBytes,maxEntityNormalizedStoreBytes);
+ assert.equal(changed.storage.bytes,before.storage.bytes);
+ assert.deepEqual((await readState(db,owner,id)).state,before.state);
+ const replay=await compactStateEntities(db,owner,id,request);assert.equal(replay.revision,changed.revision);
+ assert.equal((await inspectClosedHistory(db,owner,id)).entityReason,'entity-already-normalized');
+ assert.match(sqlite.prepare('SELECT payload FROM np_state_chunks WHERE store_id=? AND position=0').get(id).payload,/^NP-POS-SECTIONS-V5\n/);
+ const rows=sqlite.prepare('SELECT payload FROM np_audit_events WHERE store_id=? ORDER BY revision DESC').all(id).map(row=>JSON.parse(row.payload));
+ assert.equal(rows.filter(row=>row.action==='compactStateEntities').length,1);assert.equal(rows[0].reason,request.reason);
+});
+
+test('V5 seeded store over 80MiB accepts real D1 scoped floor operations, paged accounting and independent exact restore',{skip:process.env.NP_POS_TEST_ENTITY_LARGE_D1!=='1'},async t=>{
+ const {proxy,db}=await capacityProxy(t),storeName='V5大容量合成隔離試験',id=(await createStore(db,owner,storeName)).store.id;
+ const fixture=denseCapacityFixture(1400);fixture.customers=syntheticCustomers(fixture,3500);
+ const seeded=await seedDenseV3(db,id,fixture,{media:true,entities:true}),usage=storeStorageUsage(seeded);
+ assert.equal(usage.entityNormalized,true);assert.ok(usage.bytes>maxMediaNormalizedStoreBytes);
+ assert.ok(usage.normalizedHistoryBytes>32*1048576);assert.ok(usage.mediaBytes>32*1048576);
+ const timing={};const url='http://localhost/?'+new URLSearchParams({storeId:id,liveScope:'1'});
+ let current=await readState(db,owner,id,undefined,{liveScope:true});assert.ok(current.liveScope);
+ const call=async action=>{
+  const started=performance.now(),response=await proxy.dispatchFetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command:action,operationId:crypto.randomUUID(),expectedRevision:current.revision,historyRevision:current.historyRevision,liveScope:true})});
+  const raw=await response.text();assert.equal(response.ok,true,raw.slice(0,700));current=JSON.parse(raw);assert.equal(current.storage.entityNormalized,true);timing[action.type]=Math.round(performance.now()-started);
+ };
+ const date=businessDate(Date.now());await call({type:'open',date,openingCash:1000});await call({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+ const ticketId=current.state.tickets.at(-1).id;
+ await call({type:'order',ticketId,items:[{menuId:'highball',quantity:2,castIds:[]}]});
+ const receipt=quote(current.state,ticketId);
+ await call({type:'settle',ticketId,payments:[{method:'cash',amount:receipt.remaining}]});
+ await call({type:'depart',ticketId});await call({type:'close',actualCash:current.liveScope.todayReport.expectedCash});
+ const range={start:fixture.closedDays[365].date,end:fixture.day.date,format:'tickets'};
+ const started=performance.now(),response=await proxy.dispatchFetch('http://localhost/?'+new URLSearchParams({storeId:id,accountingRange:'1',revision:String(current.revision),...range}));
+ const csv=await response.json();assert.equal(response.ok,true,JSON.stringify(csv).slice(0,500));timing.accounting=Math.round(performance.now()-started);
+ const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:1400});
+ const chunks=restored.sqlite.prepare('SELECT position,payload FROM np_state_chunks WHERE store_id=? ORDER BY position').all(id),sections=restored.sqlite.prepare('SELECT section,position,payload FROM np_state_sections WHERE store_id=? ORDER BY section,position').all(id),ledger=restored.sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(id);
+ const exact=decodeStoreSections(chunks,sections,current.revision,{historyRows:normalizedHistorySqliteRows(restored.sqlite,id),mediaRows:customerMediaSqliteRows(restored.sqlite,id),ledgerSourceRevision:ledger.source_revision,ledgerFormat:ledger.format_version,ledgerOmittedDays:ledger.omitted_days,allowLargeRestore:true});
+ assert.equal(exact.storage.totalBytes,current.storage.bytes);assert.deepEqual(exact.state.customers,fixture.customers);assert.deepEqual(exact.state.closedDays.slice(1),fixture.closedDays);
+ assert.equal(exact.state.closedDays[0].date,date);assert.equal(exact.state.closedDays[0].ticketSnapshots[0].lines.length,2);
+ const {buildScopedAccounting}=await import('../docs/scoped-accounting.mjs');
+ assert.deepEqual(csv,buildScopedAccounting(exact.state,range,{source:'indexed',revision:current.revision,historyRevision:current.historyRevision,storeName,storeId:id}));
+ t.diagnostic(JSON.stringify({initialBytes:usage.bytes,finalBytes:current.storage.bytes,historyBytes:current.storage.normalizedHistoryBytes,mediaBytes:current.storage.mediaBytes,days:1401,mediaCount:3500,entityRows:current.storage.entityRowsCount,timing,exactRestore:true}));
+});
+
+test('real D1 owner can migrate a V4 store beyond the complete-state ceiling to V5 without reading all historical or media payloads',{skip:process.env.NP_POS_TEST_ENTITY_LARGE_D1!=='1'},async t=>{
+ const {proxy,db}=await capacityProxy(t),id=(await createStore(db,owner,'大容量V4移行隔離')).store.id;
+ const fixture=denseCapacityFixture(400);fixture.customers=syntheticCustomers(fixture,1200);
+ const seeded=await seedDenseV3(db,id,fixture,{media:true}),usage=storeStorageUsage(seeded);
+ assert.ok(usage.bytes>maxFullStateBytes);
+ const check=await inspectClosedHistory(db,owner,id);assert.equal(check.entityEligible,true);
+ const request={operationId:crypto.randomUUID(),expectedRevision:1,reason:'大容量V4移行検証'};
+ const url='http://localhost/?'+new URLSearchParams({storeId:id,compactEntities:'1'});
+ const call=async()=>{const started=performance.now(),raw=await proxy.dispatchFetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(request)}),text=await raw.text();assert.equal(raw.ok,true,text.slice(0,700));return {result:JSON.parse(text),ms:Math.round(performance.now()-started)};};
+ const {result,ms}=await call();assert.equal(result.storage.entityNormalized,true);assert.equal(result.storage.bytes,usage.bytes);assert.equal(result.revision,2);
+ assert.equal((await call()).result.revision,2);
+ const after=await inspectClosedHistory(db,owner,id);assert.equal(after.entityReason,'entity-already-normalized');
+ const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:800});
+ const chunks=restored.sqlite.prepare('SELECT position,payload FROM np_state_chunks WHERE store_id=? ORDER BY position').all(id),sections=restored.sqlite.prepare('SELECT section,position,payload FROM np_state_sections WHERE store_id=? ORDER BY section,position').all(id),ledger=restored.sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(id);
+ const exact=decodeStoreSections(chunks,sections,2,{historyRows:normalizedHistorySqliteRows(restored.sqlite,id),mediaRows:customerMediaSqliteRows(restored.sqlite,id),ledgerSourceRevision:ledger.source_revision,ledgerFormat:ledger.format_version,ledgerOmittedDays:ledger.omitted_days,allowLargeRestore:true});
+ assert.deepEqual(exact.state,fixture);assert.equal(exact.storage.totalBytes,usage.bytes);
+ t.diagnostic(JSON.stringify({bytes:usage.bytes,days:400,media:1200,migrationMs:ms,entityRows:after.entityRowsCount,exactRestore:true}));
+});
+
+test('V5 closed archive beyond 24MiB supports cast monthly preview, version-fenced payroll and independent restore',{skip:process.env.NP_POS_TEST_V5_CAST_D1!=='1'},async t=>{
+ const {proxy,db}=await capacityProxy(t),id=(await createStore(db,owner,'大容量キャスト給与隔離')).store.id;
+ const fixture=denseCapacityFixture(360,{castPay:true});fixture.customers=syntheticCustomers(fixture,1200);
+ const seeded=await seedDenseV3(db,id,fixture,{media:true,entities:true}),usage=storeStorageUsage(seeded);assert.ok(usage.bytes>maxFullStateBytes);
+ let current=await readState(db,owner,id,undefined,{liveScope:true}),timing={};
+ const call=async command=>{
+  const started=performance.now(),response=await proxy.dispatchFetch('http://localhost/?'+new URLSearchParams({storeId:id,liveScope:'1'}),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command,operationId:crypto.randomUUID(),expectedRevision:current.revision,historyRevision:current.historyRevision,liveScope:true})});
+  const json=await response.json();assert.equal(response.ok,true,JSON.stringify(json).slice(0,700));current=json;timing[command.type]=Math.round(performance.now()-started);
+ };
+ const date=fixture.closedDays[65].date,month=date.slice(0,7),castId='cast1',selection={month,castId};
+ await call({type:'savePayrollRate',castId,effectiveDate:month+'-01',hourlyRate:3000});
+ const draft={type:'savePayrollDraft',...selection,work:[{date,minutes:120}],allowances:[{label:'隔離手当',amount:1000}],deductions:[{label:'隔離控除',amount:200}],manualAdvance:0};
+ await call(draft);
+ const started=performance.now(),response=await proxy.dispatchFetch('http://localhost/?'+new URLSearchParams({storeId:id,castPayroll:'1',...selection})),preview=await response.json();
+ assert.equal(response.ok,true,JSON.stringify(preview).slice(0,500));assert.equal(preview.status,'draft');assert.ok(preview.pay.rawCommission>0);timing.preview=Math.round(performance.now()-started);
+ await call({type:'finalizePayroll',...selection,expectedNet:preview.pay.net,expectedPayrollRevision:current.revision});
+ const frozen=current.state.payroll.records.find(row=>row.month===month&&row.castId===castId);assert.equal(frozen.status,'final');assert.deepEqual(frozen.snapshot,preview.pay);
+ const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:800});
+ const chunks=restored.sqlite.prepare('SELECT position,payload FROM np_state_chunks WHERE store_id=? ORDER BY position').all(id),sections=restored.sqlite.prepare('SELECT section,position,payload FROM np_state_sections WHERE store_id=? ORDER BY section,position').all(id),ledger=restored.sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(id);
+ const exact=decodeStoreSections(chunks,sections,current.revision,{historyRows:normalizedHistorySqliteRows(restored.sqlite,id),mediaRows:customerMediaSqliteRows(restored.sqlite,id),ledgerSourceRevision:ledger.source_revision,ledgerFormat:ledger.format_version,ledgerOmittedDays:ledger.omitted_days,allowLargeRestore:true});
+ assert.deepEqual(exact.state.closedDays,fixture.closedDays);assert.deepEqual(exact.state.customers,fixture.customers);assert.deepEqual(exact.state.payroll.records.find(row=>row.month===month&&row.castId===castId),frozen);
+ const {previewPayroll}=await import('../docs/payroll.mjs');assert.deepEqual(previewPayroll(exact.state,draft),preview.pay);
+ t.diagnostic(JSON.stringify({bytes:usage.bytes,days:360,photos:1200,rawCommission:preview.pay.rawCommission,net:preview.pay.net,timing,exactRestore:true}));
 });

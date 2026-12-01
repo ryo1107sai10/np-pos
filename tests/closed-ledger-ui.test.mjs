@@ -31,5 +31,5 @@ test('capacity check is a non-mutating demo estimate and discloses the aggregate
   const before=JSON.stringify(state),capacity=demoArchiveCapacity(state);
   assert.equal(JSON.stringify(state),before);assert.equal(capacity.closedDays,1);assert.equal(capacity.reason,'demo-estimate');
   const html=render({capacity,result:{days:[]}});assert.match(html,/保存方式の事前確認/);assert.match(html,/端末内のデモデータの概算/);
-  assert.match(html,/容量制限/);assert.equal(html.includes('NOT_DISPLAYED'),false);
+  assert.match(html,/合計208 MiB/);assert.match(html,/容量制限/);assert.equal(html.includes('NOT_DISPLAYED'),false);
 });

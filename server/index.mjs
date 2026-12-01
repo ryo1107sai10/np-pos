@@ -1,7 +1,7 @@
 import {readClosedPeriod} from './closed-period.mjs';
 import {readInventoryLedger} from './inventory-ledger.mjs';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, compactClosedHistory, compactCustomerMedia, inspectClosedHistory, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,readScopedPayrollRange,readScopedAccountingRange,listAudit, listMembers, listStores, migrateState, readState, readScopedCustomerProfile, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
+import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, inspectClosedHistory, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,readScopedPayrollRange,readScopedCastPayrollMonth,readScopedAccountingRange,listAudit, listMembers, listStores, migrateState, readState, readScopedCustomerProfile, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
 import { changeGroupMember, createStoreGroup, inviteGroupMember, listStoreGroups, renameStoreGroup, revokeGroupInvite, setGroupStore } from './store-groups.mjs';
 import { maxStoreSnapshotBytes } from './state-storage.mjs';
 import { listSecurityEvents } from './security-events.mjs';
@@ -271,6 +271,9 @@ async function route(request, env, url) {
     const q=url.searchParams,rev=q.has('revision')&&/^\d+$/.test(q.get('revision'))?Number(q.get('revision')):NaN;
     return readScopedAccountingRange(db,actor,storeId,{start:q.get('start'),end:q.get('end'),format:q.get('format')},rev);
   }
+  if(section==='ledger'&&method==='GET'&&id==='cast-payroll-month'){
+    const q=url.searchParams;return readScopedCastPayrollMonth(db,actor,storeId,{month:q.get('month'),castId:q.get('cast')});
+  }
   if(section==='ledger'&&method==='GET'&&id==='payroll-range'){
     const q=url.searchParams;return readScopedPayrollRange(db,actor,storeId,{start:q.get('start'),end:q.get('end'),kind:q.get('kind')??'all'});
   }
@@ -279,6 +282,7 @@ async function route(request, env, url) {
   }
   if(section==='ledger'&&method==='GET'&&id)return listClosedLedger(db,actor,storeId,ledgerQuery(url.searchParams,id));
   if(section==='ledger'&&method==='GET'&&!id)return inspectClosedHistory(db,actor,storeId);
+  if(section==='ledger'&&method==='POST'&&id==='entities')return compactStateEntities(db,actor,storeId,await jsonBody(request,2048));
   if(section==='ledger'&&method==='POST'&&id==='media')return compactCustomerMedia(db,actor,storeId,await jsonBody(request,2048));
   if(section==='ledger'&&method==='POST'&&!id)return compactClosedHistory(db,actor,storeId,await jsonBody(request,2048));
   if(section==='events'&&method==='GET'&&!id){

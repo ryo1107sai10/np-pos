@@ -3,7 +3,7 @@ import {isReportDate} from '../docs/report-period.mjs';
 import {closedHistoryCancellationsMatch,closedLedgerTables,normalizableClosedHistory,normalizeClosedLedgerDay,reconstructClosedHistory} from './closed-ledger.mjs';
 import {prepareScopedRegisterReplacement} from './scoped-register.mjs';
 import {prepareScopedTenderReplacement} from './scoped-tender.mjs';
-import {customerMediaManifestPrefix,decodeCustomerMedia,maxCustomerMediaBytes,preserveCustomerMedia as preserveMedia,splitCustomerMedia} from './customer-media.mjs';
+import {customerMediaManifestPrefix,entitySectionManifestPrefix,decodeCustomerMedia,maxCustomerMediaBytes,maxEntityCustomerMediaBytes,preserveCustomerMedia as preserveMedia,splitCustomerMedia} from './customer-media.mjs';
 
 // The legacy/full-live request limit remains unchanged. V3 keeps closed history
 // in independently paginated rows, so its own allowance no longer comes out of
@@ -14,13 +14,18 @@ export const maxNormalizedHistoryBytes = 32 * 1024 * 1024;
 export const maxFullStateBytes = 24 * 1024 * 1024;
 export const maxNormalizedStoreBytes = maxStoreSnapshotBytes + maxNormalizedHistoryBytes;
 export const maxMediaNormalizedStoreBytes=maxNormalizedStoreBytes+maxCustomerMediaBytes;
+// V5 extends independent history and image storage, while retaining the
+// live-state and complete HTTP view ceilings until all live reads are paged.
+export const maxEntityNormalizedHistoryBytes=128*1024*1024;
+export const maxEntityNormalizedStoreBytes=maxStoreSnapshotBytes+maxEntityNormalizedHistoryBytes+maxEntityCustomerMediaBytes;
+export {entitySectionManifestPrefix};
 const warningBytes = 12 * 1024 * 1024;
 export const stateChunkLength = 200_000;
 const encoder = new TextEncoder();
 export const sectionManifestPrefix = 'NP-POS-SECTIONS-V2\n';
 export const normalizedSectionManifestPrefix = 'NP-POS-SECTIONS-V3\n';
 // Fixed source tables/columns only; these SQL clauses never interpolate a caller-supplied identifier.
-export const normalizedMarkerMatchSql=payload=>`substr(${payload},1,${normalizedSectionManifestPrefix.length}) IN ('NP-POS-SECTIONS-V3'||char(10),'NP-POS-SECTIONS-V4'||char(10))`;
+export const normalizedMarkerMatchSql=payload=>`substr(${payload},1,${normalizedSectionManifestPrefix.length}) IN ('NP-POS-SECTIONS-V3'||char(10),'NP-POS-SECTIONS-V4'||char(10),'NP-POS-SECTIONS-V5'||char(10))`;
 const normalizedMarkerSql = alias=>`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=${alias}.id AND marker.position=0 AND ${normalizedMarkerMatchSql('marker.payload')})`;
 export function normalizedHistoryReadSql(columns,condition='1'){
   // D1 limits the number of terms in a compound SELECT. Keep the four
@@ -32,7 +37,8 @@ export const normalizedHistoryBackupCondition = `EXISTS (SELECT 1 FROM np_state_
 export function normalizedHistorySqliteRows(sqlite,storeId){
   return Object.entries(closedLedgerTables).flatMap(([kind,{name,columns}])=>sqlite.prepare(`SELECT ${columns.join(',')} FROM ${name} WHERE store_id=?`).all(storeId).map(row=>({row_kind:kind,payload:JSON.stringify(columns.map(column=>row[column]))})));
 }
-export const isMediaNormalizedManifest=value=>typeof value==='string'&&value.startsWith(customerMediaManifestPrefix);
+export const isEntityNormalizedManifest=value=>typeof value==='string'&&value.startsWith(entitySectionManifestPrefix);
+export const isMediaNormalizedManifest=value=>typeof value==='string'&&(value.startsWith(customerMediaManifestPrefix)||isEntityNormalizedManifest(value));
 export const isNormalizedManifest = value=>typeof value==='string'&&(value.startsWith(normalizedSectionManifestPrefix)||isMediaNormalizedManifest(value));
 // These histories prepend new records, so store oldest-first to keep existing chunks stable.
 const newestFirst = new Set(['closedDays','movements']);
@@ -53,20 +59,149 @@ function chunks(value) {
 }
 
 const samePieces=(left,right)=>left?.length===right?.length&&(left??[]).every((value,index)=>value===right?.[index]);
+// Each array element occupies a record row rather than sharing a JSON text
+// chunk with its neighbours. The original ordinal keeps the compatibility
+// view exact; unusually large records use explicit continuation/terminal
+// frames. Empty arrays have one sentinel but no logical record.
+function frameRecords(records){
+  if(!records.length)return ['[]'];
+  const result=[];
+  for(const record of records){
+    const parts=chunks(record);
+    if(parts.length===1)result.push(record);
+    else for(const [i,part] of parts.entries())result.push((i===parts.length-1?'^':'~')+part);
+  }
+  return result;
+}
+function unframeRecords(pieces,entityCount){
+  if(entityCount===0){if(pieces.length!==1||pieces[0]!=='[]')invalidState();return [];}
+  const records=[];let pending=[];
+  const complete=record=>{if(records.length>=entityCount)invalidState();records.push(record);};
+  for(const piece of pieces){
+    if(piece.startsWith('~')){
+      if(piece.length<stateChunkLength||piece.length>stateChunkLength+1)invalidState();
+      pending.push(piece.slice(1));continue;
+    }
+    if(piece.startsWith('^')){
+      if(!pending.length||piece.length<2||piece.length>stateChunkLength+1)invalidState();
+      pending.push(piece.slice(1));const record=pending.join('');
+      if(record.length<=stateChunkLength||!samePieces(chunks(record),pending))invalidState();
+      pending=[];complete(record);continue;
+    }
+    if(pending.length||piece.length>stateChunkLength)invalidState();
+    complete(piece);
+  }
+  if(pending.length||records.length!==entityCount)invalidState();
+  return records;
+}
+const recordJson=value=>JSON.stringify(value)??'null';
+const arrayJson=records=>'['+records.join(',')+']';
+function parseRecord(record){
+  const value=JSON.parse(record);
+  if(JSON.stringify(value)!==record)invalidState();
+  return value;
+}
+function entityRows(values,json){
+  const records=values.map(value=>recordJson(value));
+  // Never silently reinterpret a non-JSON value when switching layouts.
+  if(arrayJson(records)!==json)invalidState();
+  return frameRecords(records);
+}
+function decodeEntityRows(pieces,entityCount){
+  const records=unframeRecords(pieces,entityCount);
+  return {parsed:records.map(parseRecord),json:arrayJson(records)};
+}
+// Child arrays of a ticket get a stable namespace per ticket ID and field so
+// adding a line/payment/deposit does not shift another ticket's child rows.
+// Null slots in each header preserve original property order; descriptors
+// carry child record counts and exact logical byte sizes for reconstruction.
+export const ticketEntitySectionPrefix='@np-v5/ticket/';
+export const objectEntitySectionPrefix='@np-v5/object/';
+const ticketChildSection=(id,key)=>ticketEntitySectionPrefix+JSON.stringify([id,key]);
+const objectChildSection=(name,key)=>objectEntitySectionPrefix+JSON.stringify([name,key]);
+const reservedSection=name=>name.startsWith(ticketEntitySectionPrefix)||name.startsWith(objectEntitySectionPrefix);
+const validTicketKey=value=>typeof value==='string'&&value.length>0&&value.length<=256&&!/[\u0000-\u001f]/.test(value);
+const isObject=value=>Boolean(value&&typeof value==='object'&&!Array.isArray(value));
+const entityUnavailable=()=>new ApiError(422,'entity-compaction-unavailable','項目別保存に変更できないデータがあります。元データは保持されています。');
+function encodeContainer(value,sectionForKey,fields){
+  const header={...value},descriptors=[];let childCount=0;
+  for(const [key,list] of Object.entries(value)){
+    if(!Array.isArray(list))continue;
+    if(!validTicketKey(key))throw entityUnavailable();
+    const section=sectionForKey(key),childJson=JSON.stringify(list);
+    const pieces=entityRows(list,childJson);
+    if(fields.has(section))throw entityUnavailable();
+    fields.set(section,pieces);
+    childCount+=list.length;header[key]=null;
+    descriptors.push([key,list.length,pieces.length,bytes(childJson)]);
+  }
+  return {record:'!'+JSON.stringify([header,descriptors]),childCount};
+}
+function decodeContainer(record,sectionForKey,grouped,fields,consumed){
+  if(!record.startsWith('!'))invalidState();
+  const envelope=parseRecord(record.slice(1));
+  if(!Array.isArray(envelope)||envelope.length!==2)invalidState();
+  const [header,descriptors]=envelope;
+  if(!isObject(header)||Object.values(header).some(Array.isArray)||!Array.isArray(descriptors))invalidState();
+  const keys=Object.keys(header);let index=-1,childCount=0;
+  for(const descriptor of descriptors){
+    if(!Array.isArray(descriptor)||descriptor.length!==4)invalidState();
+    const [key,count,rowCount,byteCount]=descriptor,at=keys.indexOf(key);
+    if(!validTicketKey(key)||at<=index||header[key]!==null||!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(rowCount)||rowCount<Math.max(1,count)||
+      !Number.isSafeInteger(byteCount)||byteCount<2||rowCount>byteCount)invalidState();
+    index=at;
+    const section=sectionForKey(header,key);
+    if(!grouped.has(section)||consumed.has(section))invalidState();
+    const childPieces=contiguous(grouped.get(section));
+    if(childPieces.length!==rowCount)invalidState();
+    const child=decodeEntityRows(childPieces,count);
+    if(bytes(child.json)!==byteCount)invalidState();
+    header[key]=child.parsed;childCount+=count;fields.set(section,childPieces);consumed.add(section);
+  }
+  return {header,childCount};
+}
+function encodeTicketRows(values,json,fields){
+  const seen=new Set(),records=[],originals=[];let childCount=0;
+  for(const value of values){
+    if(!isObject(value)||!validTicketKey(value.id)||seen.has(value.id))throw entityUnavailable();
+    seen.add(value.id);originals.push(recordJson(value));
+    const encoded=encodeContainer(value,key=>ticketChildSection(value.id,key),fields);
+    records.push(encoded.record);childCount+=encoded.childCount;
+  }
+  if(arrayJson(originals)!==json)invalidState();
+  return {pieces:frameRecords(records),childCount};
+}
+function decodeTicketRows(pieces,entry,grouped,fields,consumed){
+  const records=unframeRecords(pieces,entry.entityCount),parsed=[],seen=new Set();let childCount=0;
+  for(const record of records){
+    const decoded=decodeContainer(record,(header,key)=>{
+      if(!validTicketKey(header.id)||seen.has(header.id))invalidState();
+      return ticketChildSection(header.id,key);
+    },grouped,fields,consumed);
+    if(!validTicketKey(decoded.header.id)||seen.has(decoded.header.id))invalidState();
+    seen.add(decoded.header.id);parsed.push(decoded.header);childCount+=decoded.childCount;
+  }
+  if(childCount!==entry.childCount)invalidState();
+  return {parsed,json:JSON.stringify(parsed)};
+}
+const entityMetrics=entries=>({entityNormalized:true,entityRowsCount:entries.reduce((total,entry)=>total+(entry.entityCount??0)+(entry.childCount??0)+(entry.objectRowsVersion?1:0),0)});
+const historyLimit=entities=>entities?maxEntityNormalizedHistoryBytes:maxNormalizedHistoryBytes;
+const mediaLimit=entities=>entities?maxEntityCustomerMediaBytes:maxCustomerMediaBytes;
+const storeLimit=(entities,media)=>entities?maxEntityNormalizedStoreBytes:media?maxMediaNormalizedStoreBytes:maxNormalizedStoreBytes;
 const sectionCost=(entry,index)=>bytes(JSON.stringify(entry.name))+1+entry.bytes+(index?1:0);
 const sizeError=()=>new ApiError(413,'store-size','店舗データの保存容量を超えています。データを消さず、管理者に連絡してください。');
-function limits(totalBytes,historyBytes,normalized,allowLargeHistory=false,media){
+function limits(totalBytes,historyBytes,normalized,allowLargeHistory=false,media,entities=false){
   if(!normalized){if(totalBytes>maxStoreSnapshotBytes)throw sizeError();return;}
-  if(totalBytes>(allowLargeHistory?(media?maxMediaNormalizedStoreBytes:maxNormalizedStoreBytes):maxFullStateBytes)||totalBytes-historyBytes-(media?.mediaBytes??0)>maxStoreSnapshotBytes||historyBytes>maxNormalizedHistoryBytes||media&&media.mediaBytes>maxCustomerMediaBytes)throw sizeError();
+  if(totalBytes>(allowLargeHistory?storeLimit(entities,media):maxFullStateBytes)||totalBytes-historyBytes-(media?.mediaBytes??0)>maxStoreSnapshotBytes||historyBytes>historyLimit(entities)||media&&media.mediaBytes>mediaLimit(entities))throw sizeError();
 }
 function validExternalEntry(entry){
   return entry?.name==='closedDays'&&entry.external==='closed-ledger'&&entry.count===0&&entry.reversed===true&&
     Number.isSafeInteger(entry.bytes)&&entry.bytes>=2&&Array.isArray(entry.dates)&&entry.dates.length>0&&
     new Set(entry.dates).size===entry.dates.length&&entry.dates.every(isReportDate);
 }
-function normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,historyOmitted=false,media){
+function normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,historyOmitted=false,media,entities){
   return {manifest,fields,totalBytes,format:3,compareFields,normalizedHistoryBytes:externalEntry.bytes,
-    externalEntry:{...externalEntry,dates:[...externalEntry.dates]},...(historyOmitted&&{historyOmitted:true}),
+    externalEntry:{...externalEntry,dates:[...externalEntry.dates]},...(historyOmitted&&{historyOmitted:true}),...(entities??{}),
     ...(media&&{mediaNormalized:true,mediaCount:media.mediaCount,mediaBytes:media.mediaBytes,mediaRefs:media.mediaRefs,mediaRows:media.mediaRows,...(media.mediaOmitted&&{mediaOmitted:true}),...(media.mediaEditCustomerId!==undefined&&{mediaEditCustomerId:media.mediaEditCustomerId})})};
 }
 
@@ -92,11 +227,14 @@ function validScopedCancellation(beforePieces,afterPieces,mutation,externalEntry
  }catch{return false;}
 }
 
-export function encodeStoreSections(state,{previousStorage,compact=false,preserveExternalHistory=false,appendExternalDay=false,replaceExternalHeader=null,replaceExternalTender=null,allowLargeHistory=false,normalizeMedia=false,preserveCustomerMedia=false,editCustomerMediaId=null,scopedCancellation=null}={}) {
+export function encodeStoreSections(state,{previousStorage,compact=false,preserveExternalHistory=false,appendExternalDay=false,replaceExternalHeader=null,replaceExternalTender=null,allowLargeHistory=false,normalizeMedia=false,normalizeEntities=false,preserveCustomerMedia=false,editCustomerMediaId=null,scopedCancellation=null}={}) {
   const preserve=preserveExternalHistory===true;
   const append=appendExternalDay===true,replace=replaceExternalHeader!==null||replaceExternalTender!==null;
   if(replaceExternalHeader!==null&&replaceExternalTender!==null)throw new ApiError(409,'history-scope','訂正する履歴を確認してください。');
   const useMedia=normalizeMedia===true||previousStorage?.mediaNormalized===true;
+  const useEntities=normalizeEntities===true||previousStorage?.entityNormalized===true;
+  if(normalizeEntities&&(previousStorage?.format!==3||!previousStorage.mediaNormalized||previousStorage.entityNormalized||normalizeMedia))
+    throw new ApiError(409,'entity-compaction-unavailable','分割画像保存を使用している店舗のみ、項目別保存へ変更できます。');
   const keepMedia=preserveCustomerMedia===true;
   if(editCustomerMediaId!==null&&!keepMedia)throw new ApiError(409,'customer-media-scope','顧客画像の保存方式を確認してください。');
   if((previousStorage?.mediaOmitted===true)!==keepMedia||keepMedia&&!preserve||normalizeMedia&&(previousStorage?.format!==3||previousStorage.mediaNormalized||keepMedia))
@@ -115,11 +253,12 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
   }
   const replacement=replaceExternalTender?prepareScopedTenderReplacement(state,replaceExternalTender):replace?prepareScopedRegisterReplacement(state.closedDays[0],replaceExternalHeader):null;
   if(replacement&&!previousStorage.externalEntry.dates.includes(replacement.date))throw new ApiError(409,'history-scope','締め済み営業日を確認してください。');
-  const fields = new Map();
+  const fields = new Map(), compareFields=new Map();
   const entries = [];
   let media;
   let totalBytes = 2; // object braces
   for (const [name,value] of Object.entries(state)) {
+    if(useEntities&&reservedSection(name))throw entityUnavailable();
     if(preserve&&name==='closedDays'){
       const entry={...previousStorage.externalEntry,dates:[...previousStorage.externalEntry.dates]};
       // The on-disk array is oldest first. A new day's JSON and exactly one
@@ -129,20 +268,37 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
       totalBytes+=sectionCost(entry,entries.length);entries.push(entry);continue;
     }
     const reversed = newestFirst.has(name) && Array.isArray(value);
-    if(useMedia&&name==='customers')media=keepMedia?preserveMedia(value,previousStorage,{editCustomerId:editCustomerMediaId}):splitCustomerMedia(value);
+    if(useMedia&&name==='customers')media=keepMedia?preserveMedia(value,previousStorage,{editCustomerId:editCustomerMediaId,maxBytes:mediaLimit(useEntities)}):splitCustomerMedia(value,{maxBytes:mediaLimit(useEntities)});
     const mediaEntry=useMedia&&name==='customers'?media:null;
-    const json = mediaEntry?mediaEntry.json:JSON.stringify(reversed ? [...value].reverse() : value);
+    const storedValue=mediaEntry?mediaEntry.customers:reversed?[...value].reverse():value;
+    const json = mediaEntry?mediaEntry.json:JSON.stringify(storedValue);
     if (json === undefined) continue;
     const sectionBytes = mediaEntry?mediaEntry.fullBytes:bytes(json);
     const entry={name,count:0,bytes:sectionBytes,reversed,...(mediaEntry&&{storedBytes:mediaEntry.storedBytes,mediaCount:mediaEntry.mediaCount,mediaBytes:mediaEntry.mediaBytes})};
     totalBytes += sectionCost(entry,entries.length);
     // Bound work even when a huge input will eventually fall back to V2.
-    if (totalBytes > (allowLargeHistory&&preserve?(useMedia?maxMediaNormalizedStoreBytes:maxNormalizedStoreBytes):compact||previousStorage?.format===3?maxFullStateBytes:maxStoreSnapshotBytes)) throw sizeError();
-    const pieces = chunks(json);entry.count=pieces.length;
-    fields.set(name,pieces);entries.push(entry);
+    if (totalBytes > (allowLargeHistory&&preserve?storeLimit(useEntities,useMedia):compact||previousStorage?.format===3?maxFullStateBytes:maxStoreSnapshotBytes)) throw sizeError();
+    const virtual=chunks(json);
+    compareFields.set(name,virtual);
+    if(useEntities&&name!=='closedDays'&&Array.isArray(storedValue)){
+      let pieces;
+      if(name==='tickets'){
+        const normalizedTickets=encodeTicketRows(storedValue,json,fields);
+        pieces=normalizedTickets.pieces;entry.childCount=normalizedTickets.childCount;
+      }else pieces=entityRows(storedValue,json);
+      entry.count=pieces.length;entry.rowsVersion=1;entry.entityCount=storedValue.length;
+      fields.set(name,pieces);
+    }else if(useEntities&&isObject(storedValue)&&Object.values(storedValue).some(Array.isArray)){
+      // Labor attendance, cast/staff payroll records and similar object
+      // containers store each direct array in a separate record stream.
+      if(!validTicketKey(name))throw entityUnavailable();
+      const encoded=encodeContainer(storedValue,key=>objectChildSection(name,key),fields);
+      const pieces=frameRecords([encoded.record]);entry.count=pieces.length;entry.objectRowsVersion=1;entry.childCount=encoded.childCount;
+      fields.set(name,pieces);
+    }else{entry.count=virtual.length;fields.set(name,virtual);}
+    entries.push(entry);
   }
   const wantsNormalized=compact||previousStorage?.format===3;
-  const compareFields=new Map(fields);
   if(preserve&&!samePieces(compareFields.get('cancelledSettlements'),previousStorage.compareFields?.get('cancelledSettlements'))
     &&!validScopedCancellation(previousStorage.compareFields?.get('cancelledSettlements'),compareFields.get('cancelledSettlements'),scopedCancellation,previousStorage.externalEntry,state))
     throw new ApiError(409,'history-scope','締め履歴に関係する取消が変更されました。最新のデータを開き直してください。');
@@ -156,11 +312,11 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
     if(!externalEntry)invalidState();
     if(!preserve){externalEntry.external='closed-ledger';externalEntry.count=0;externalEntry.dates=state.closedDays.map(({date})=>date);fields.delete('closedDays');}
   }
-  limits(totalBytes,externalEntry?.bytes??0,normalized,allowLargeHistory&&preserve,media);
-  const manifest = (useMedia?customerMediaManifestPrefix:normalized?normalizedSectionManifestPrefix:sectionManifestPrefix) + JSON.stringify({entries,totalBytes});
+  limits(totalBytes,externalEntry?.bytes??0,normalized,allowLargeHistory&&preserve,media,useEntities);
+  const manifest = (useEntities?entitySectionManifestPrefix:useMedia?customerMediaManifestPrefix:normalized?normalizedSectionManifestPrefix:sectionManifestPrefix) + JSON.stringify({entries,totalBytes});
   // The table row limit is 2 MB; cap metadata independently even for unusual imported keys.
   if (bytes(manifest) > 600_000) throw new ApiError(413,'store-size','店舗データの項目数が保存容量を超えています。');
-  return normalized?{...normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,preserve,media),...(append&&{appendedExternalDate:state.closedDays[0].date}),...(replacement&&(replaceExternalTender?{replacedExternalTender:replacement}:{replacedExternalHeader:replacement}))}:{manifest,fields,totalBytes,format:2};
+  return normalized?{...normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,preserve,media,useEntities?entityMetrics(entries):null),...(append&&{appendedExternalDate:state.closedDays[0].date}),...(replacement&&(replaceExternalTender?{replacedExternalTender:replacement}:{replacedExternalHeader:replacement}))}:{manifest,fields,totalBytes,format:2};
 }
 
 function invalidState() {
@@ -176,6 +332,7 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
   if(typeof manifest!=='string'||bytes(manifest)>600_000)invalidState();
   const normalized=isNormalizedManifest(manifest);
   const mediaNormalized=isMediaNormalizedManifest(manifest);
+  const entityNormalized=isEntityNormalizedManifest(manifest);
   if(!normalized&&!manifest.startsWith(sectionManifestPrefix))invalidState();
   const {entries,totalBytes}=JSON.parse(manifest.slice((normalized?normalizedSectionManifestPrefix:sectionManifestPrefix).length));
   if(!Array.isArray(entries)||!Number.isSafeInteger(totalBytes)||totalBytes<2)invalidState();
@@ -185,9 +342,20 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
       !Number.isSafeInteger(entry.count)||typeof entry.reversed!=='boolean'||(entry.reversed&&!newestFirst.has(entry.name)))invalidState();
     if(entry.external!==undefined){if(!validExternalEntry(entry))invalidState();external.push(entry);}
     else if(entry.count<1)invalidState();
+    if(entityNormalized&&reservedSection(entry.name))invalidState();
+    if(entry.rowsVersion!==undefined||entry.entityCount!==undefined){
+      if(!entityNormalized||entry.external!==undefined||entry.objectRowsVersion!==undefined||entry.rowsVersion!==1||!Number.isSafeInteger(entry.entityCount)||entry.entityCount<0||entry.count<Math.max(1,entry.entityCount)||
+        (entry.entityCount===0&&entry.count!==1)||entry.count>entry.bytes)invalidState();
+      if(entry.name==='tickets'){
+        if(!Number.isSafeInteger(entry.childCount)||entry.childCount<0||entry.entityCount+entry.childCount>entry.bytes)invalidState();
+      }else if(entry.childCount!==undefined)invalidState();
+    }else if(entry.objectRowsVersion!==undefined){
+      if(!entityNormalized||entry.external!==undefined||entry.objectRowsVersion!==1||!validTicketKey(entry.name)||entry.reversed||entry.count>entry.bytes||
+        !Number.isSafeInteger(entry.childCount)||entry.childCount<0||entry.childCount>entry.bytes||['tickets','customers'].includes(entry.name))invalidState();
+    }else if(entry.childCount!==undefined||entityNormalized&&['tickets','customers'].includes(entry.name))invalidState();
     if(mediaNormalized&&entry.name==='customers'){
       if(entry.external||entry.reversed||!Number.isSafeInteger(entry.storedBytes)||entry.storedBytes<2||entry.storedBytes>entry.bytes||
-        !Number.isSafeInteger(entry.mediaCount)||entry.mediaCount<0||!Number.isSafeInteger(entry.mediaBytes)||entry.mediaBytes<0||entry.mediaBytes>maxCustomerMediaBytes||
+        !Number.isSafeInteger(entry.mediaCount)||entry.mediaCount<0||!Number.isSafeInteger(entry.mediaBytes)||entry.mediaBytes<0||entry.mediaBytes>mediaLimit(entityNormalized)||
         entry.mediaCount*40>entry.mediaBytes||entry.mediaBytes>entry.mediaCount*12000||entry.bytes-entry.storedBytes>entry.mediaBytes||
         (entry.mediaCount===0&&entry.bytes!==entry.storedBytes))invalidState();
       mediaEntry=entry;
@@ -197,7 +365,7 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
   }
   if(measured!==totalBytes||!names.has('day')||!names.has('tickets')||
     (normalized?(external.length!==1||!Number.isSafeInteger(revision)||revision<1||ledgerSourceRevision!==revision||ledgerFormat!==1||ledgerOmittedDays!==0):external.length!==0)||mediaNormalized&&!mediaEntry)invalidState();
-  return {entries,totalBytes,normalized,externalEntry:external[0],mediaEntry};
+  return {entries,totalBytes,normalized,externalEntry:external[0],mediaEntry,entities:entityNormalized?entityMetrics(entries):null};
 }
 
 // Read-only guard metadata from the manifest. It makes no assertion that the
@@ -205,8 +373,8 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
 // continue validating their own payloads.
 export function storageUsageFromManifest(manifest,metadata){
   try{
-    const {totalBytes,normalized,externalEntry,mediaEntry}=parseManifest(manifest,metadata);
-    return storeStorageUsage({totalBytes,format:normalized?3:2,normalizedHistoryBytes:externalEntry?.bytes,...(mediaEntry&&{mediaNormalized:true,mediaBytes:mediaEntry.mediaBytes,mediaCount:mediaEntry.mediaCount})});
+    const {totalBytes,normalized,externalEntry,mediaEntry,entities}=parseManifest(manifest,metadata);
+    return storeStorageUsage({totalBytes,format:normalized?3:2,normalizedHistoryBytes:externalEntry?.bytes,...(entities??{}),...(mediaEntry&&{mediaNormalized:true,mediaBytes:mediaEntry.mediaBytes,mediaCount:mediaEntry.mediaCount})});
   }catch(error){if(error instanceof ApiError)throw error;invalidState();}
 }
 
@@ -227,7 +395,7 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
     }
     if (legacy.length !== 1) invalidState();
     const manifest = legacy[0];
-    const {entries,totalBytes,externalEntry,mediaEntry}=parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledgerOmittedDays});
+    const {entries,totalBytes,externalEntry,mediaEntry,entities}=parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledgerOmittedDays});
     const partial=normalized&&omitExternalHistory===true;
     const mediaPartial=Boolean(mediaEntry&&omitCustomerMedia===true);
     if(mediaPartial&&!partial||(!mediaEntry||mediaPartial)&&mediaRows.length)invalidState();
@@ -235,7 +403,7 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
       // Only the independent Node restore command opts in. Production HTTP
       // requests never allocate a >24MiB complete compatibility state.
       if(!normalized||allowLargeRestore!==true)throw new ApiError(413,'full-state-size','店舗データの全量表示上限を超えています。履歴は個別に確認してください。');
-      limits(totalBytes,externalEntry.bytes,true,true,mediaEntry);
+      limits(totalBytes,externalEntry.bytes,true,true,mediaEntry,Boolean(entities));
     }
     if((partial||!normalized)&&historyRows.length)invalidState();
     const grouped = new Map();
@@ -244,8 +412,9 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
       if (!grouped.has(row.section)) grouped.set(row.section,[]);
       grouped.get(row.section).push(row);
     }
-    if (grouped.size !== entries.length-(normalized?1:0)) invalidState();
+    if (!entities&&grouped.size !== entries.length-(normalized?1:0)) invalidState();
     const fields = new Map(),compareFields=new Map();
+    const consumed=new Set();
     const archived=normalized&&!partial?reconstructClosedHistory(historyRows,externalEntry.dates):null;
     const values = [];let media;
     for (const entry of entries) {
@@ -259,22 +428,30 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
         values.push([entry.name,archived.closedDays]);compareFields.set(entry.name,chunks(json));continue;
       }
       if(!grouped.has(entry.name))invalidState();
+      consumed.add(entry.name);
       const pieces=contiguous(grouped.get(entry.name));
       if (pieces.length !== entry.count) invalidState();
-      const json = pieces.join('');
+      let decoded=entry.rowsVersion===1?(entry.name==='tickets'?decodeTicketRows(pieces,entry,grouped,fields,consumed):decodeEntityRows(pieces,entry.entityCount)):null;
+      if(entry.objectRowsVersion===1){
+        const container=decodeContainer(unframeRecords(pieces,1)[0],(_header,key)=>objectChildSection(entry.name,key),grouped,fields,consumed);
+        if(container.childCount!==entry.childCount||!Object.values(container.header).some(Array.isArray))invalidState();
+        decoded={parsed:container.header,json:JSON.stringify(container.header)};
+      }
+      const json = decoded?decoded.json:pieces.join('');
       if (bytes(json) !== (entry===mediaEntry?entry.storedBytes:entry.bytes)) invalidState();
-      const parsed=JSON.parse(json);
-      if (entry.reversed && !Array.isArray(parsed)) invalidState();
+      const parsed=decoded?decoded.parsed:JSON.parse(json);
+      if (entry.reversed&&!Array.isArray(parsed)||entities&&!decoded&&(Array.isArray(parsed)||isObject(parsed)&&Object.values(parsed).some(Array.isArray))) invalidState();
       if(entry===mediaEntry){
-        media=decodeCustomerMedia(parsed,mediaRows,{omit:mediaPartial});
+        media=decodeCustomerMedia(parsed,mediaRows,{omit:mediaPartial,maxBytes:mediaLimit(Boolean(entities))});
         if(media.fullBytes!==entry.bytes||media.storedBytes!==entry.storedBytes||media.mediaCount!==entry.mediaCount||media.mediaBytes!==entry.mediaBytes)invalidState();
         values.push([entry.name,media.projected]);
       }else values.push([entry.name,entry.reversed ? parsed.reverse() : parsed]);
-      fields.set(entry.name,pieces);compareFields.set(entry.name,pieces);
+      fields.set(entry.name,pieces);compareFields.set(entry.name,decoded?chunks(json):pieces);
     }
+    if(consumed.size!==grouped.size)invalidState();
     const state = Object.fromEntries(values);
     if (!state?.day || !Array.isArray(state?.tickets)||normalized&&!partial&&!closedHistoryCancellationsMatch(state,archived.cancellations)) invalidState();
-    return {state,storage:normalized?normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,partial,media):{format:2,manifest,fields,totalBytes}};
+    return {state,storage:normalized?normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,partial,media,entities):{format:2,manifest,fields,totalBytes}};
   } catch (error) {
     if (error instanceof ApiError) throw error;
     invalidState();
@@ -287,9 +464,10 @@ export function storeStorageUsage(storage) {
   const historyBytes=normalized?storage.normalizedHistoryBytes:0;
   const mediaBytes=storage.mediaNormalized?storage.mediaBytes:0;
   const liveBytes=storage.totalBytes-historyBytes-mediaBytes;
-  return {bytes:storage.totalBytes,maxBytes:normalized?(storage.mediaNormalized?maxMediaNormalizedStoreBytes:maxNormalizedStoreBytes):maxStoreSnapshotBytes,
-    warning:normalized?(liveBytes>=warningBytes||historyBytes>=warningBytes||mediaBytes>=warningBytes||storage.totalBytes>=maxFullStateBytes*0.75):storage.totalBytes>=warningBytes,
-    ...(normalized&&{normalizedHistory:true,normalizedHistoryBytes:historyBytes,liveBytes,liveMaxBytes:maxStoreSnapshotBytes,historyMaxBytes:maxNormalizedHistoryBytes,
+  return {bytes:storage.totalBytes,maxBytes:normalized?storeLimit(storage.entityNormalized,storage.mediaNormalized):maxStoreSnapshotBytes,
+    warning:normalized?(storage.entityNormalized?(liveBytes>=warningBytes||historyBytes>=maxEntityNormalizedHistoryBytes*0.75||mediaBytes>=maxEntityCustomerMediaBytes*0.75):(liveBytes>=warningBytes||historyBytes>=warningBytes||mediaBytes>=warningBytes||storage.totalBytes>=maxFullStateBytes*0.75)):storage.totalBytes>=warningBytes,
+    ...(normalized&&{normalizedHistory:true,normalizedHistoryBytes:historyBytes,liveBytes,liveMaxBytes:maxStoreSnapshotBytes,historyMaxBytes:historyLimit(storage.entityNormalized),
       fullStateMaxBytes:maxFullStateBytes,fullStateAvailable:storage.totalBytes<=maxFullStateBytes}),
-    ...(storage.mediaNormalized&&{mediaNormalized:true,mediaBytes,mediaCount:storage.mediaCount,mediaMaxBytes:maxCustomerMediaBytes})};
+    ...(storage.mediaNormalized&&{mediaNormalized:true,mediaBytes,mediaCount:storage.mediaCount,mediaMaxBytes:mediaLimit(storage.entityNormalized)}),
+    ...(storage.entityNormalized&&{entityNormalized:true,entityRowsCount:storage.entityRowsCount})};
 }

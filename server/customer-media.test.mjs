@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {apply,businessDate,createDemo,summary} from '../docs/engine.mjs';
 import {normalizeClosedLedgerDay} from './closed-ledger.mjs';
-import {customerMediaManifestPrefix,customerMediaRowKind,customerMediaSqliteRows,decodeCustomerMedia,maxCustomerMediaBytes,preserveCustomerMedia,splitCustomerMedia,writeCustomerMediaStatements} from './customer-media.mjs';
+import {customerMediaManifestPrefix,customerMediaRowKind,customerMediaSqliteRows,decodeCustomerMedia,maxCustomerMediaBytes,maxEntityCustomerMediaBytes,preserveCustomerMedia,splitCustomerMedia,writeCustomerMediaStatements} from './customer-media.mjs';
 import {decodeStoreSections,encodeStoreSections,isMediaNormalizedManifest,maxMediaNormalizedStoreBytes,maxStoreSnapshotBytes,storeStorageUsage,storageUsageFromManifest} from './state-storage.mjs';
 import {databaseAdapter,d1RestoreStatements} from './restore-drill.mjs';
 
@@ -79,4 +79,27 @@ test('media row add/change/delete is atomic, untouched row payload is stable, om
   for(const sql of d1RestoreStatements(sqlite))exported.exec(sql);
   assert.deepEqual(customerMediaSqliteRows(exported,'s'),customerMediaSqliteRows(sqlite,'s'));
   assert.equal(exported.prepare('SELECT SUM(byte_count) bytes FROM np_customer_media WHERE store_id=?').get('s').bytes,next.mediaBytes);
+});
+
+
+test('V5 enlarges only the image allocation: V4 rejects the same data while V5 preserves every omitted reference',()=>{
+  const count=Math.ceil(maxCustomerMediaBytes/portrait.length)+1;
+  const large=Array.from({length:count},(_,i)=>({id:'large-media-'+i,photo:portrait}));
+  assert.throws(()=>splitCustomerMedia(large),{code:'store-size'});
+  const options={maxBytes:maxEntityCustomerMediaBytes};
+  const split=splitCustomerMedia(large,options);
+  assert.equal(split.mediaCount,count);
+  assert.ok(split.mediaBytes>maxCustomerMediaBytes&&split.mediaBytes<maxEntityCustomerMediaBytes);
+  const parsed=JSON.parse(split.json);
+  assert.throws(()=>decodeCustomerMedia(parsed,[],{omit:true}),{code:'store-size'});
+  const decoded=decodeCustomerMedia(parsed,[],{omit:true,...options});
+  assert.equal(decoded.projected.every(row=>row.photo===''),true);
+  assert.throws(()=>preserveCustomerMedia(decoded.projected,decoded),{code:'store-size'});
+  const preserved=preserveCustomerMedia(decoded.projected,decoded,options);
+  assert.equal(preserved.mediaBytes,split.mediaBytes);
+  assert.equal(preserved.fullBytes,split.fullBytes);
+  assert.equal(preserved.json,split.json);
+  assert.equal(preserved.mediaRows.size,0);
+  const above=Array.from({length:Math.ceil(maxEntityCustomerMediaBytes/portrait.length)+1},(_,i)=>({id:'too-large-media-'+i,photo:portrait}));
+  assert.throws(()=>splitCustomerMedia(above,options),{code:'store-size'});
 });

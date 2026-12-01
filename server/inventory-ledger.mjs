@@ -65,7 +65,7 @@ function marker(db,storeId,revision,ledgerRevision,supported,itemCount,movementC
 export function movementLedgerStatements(db,storeId,next,previous,storage,previousStorage,revision,condition,args){
  const old=previousStorage?.inventoryLedger;
  const fresh=old?.sourceRevision===revision-1&&old.format===format&&Number.isSafeInteger(old.ledgerRevision)&&[0,1].includes(old.supported);
- const fields=storage.fields??new Map(),before=previousStorage?.fields??new Map();
+ const fields=storage.compareFields??storage.fields??new Map(),before=previousStorage?.compareFields??previousStorage?.fields??new Map();
  const unchanged=fresh&&['stock','archivedStock','movements'].every(key=>samePieces(fields.get(key),before.get(key)));
  if(unchanged)return [prepared(db,`UPDATE ${projectionTable} SET source_revision=? WHERE store_id=? AND ${condition}`,revision,storeId,...args)];
  if(fresh&&old.supported===1)try{

@@ -2,13 +2,29 @@ import { backupColumns, backupPath, backupPrefix, decryptBackupPart, encryptBack
 import { prepared, readRows, resultRow } from './db-queries.mjs';
 import {closedLedgerTables} from './closed-ledger.mjs';
 import {normalizedHistoryBackupCondition} from './state-storage.mjs';
-import {customerMediaBackupCondition,customerMediaTable} from './customer-media.mjs';
+import {customerMediaBackupCondition,customerMediaTable,entitySectionManifestPrefix} from './customer-media.mjs';
 
 const minute = 60_000;
 const startMinute = 6 * 60 + 15;
 const backupPageBytes = 512 * 1024;
 const backupPageRows = 160;
 const maximumStagedStores = 4;
+// V5 snapshots contain many small independent entity rows. Use a larger
+// page and advance several durable cursors per minute so the daily window
+// does not become shorter than the backup itself. V1–4 page boundaries
+// MUST NOT change: their previously encrypted parts may have survived a
+// lost acknowledgement immediately before an upgrade.
+const legacyPageProfile={bytes:backupPageBytes,rows:backupPageRows,pagesPerInvocation:1};
+const entityPageProfile={bytes:1024*1024,rows:600,pagesPerInvocation:4};
+async function backupPageProfile(db,job) {
+  if(!['snapshot','ledger'].includes(job.phase))return legacyPageProfile;
+  const marker=await resultRow(db,`SELECT substr(payload,1,?) AS marker FROM np_backup_stage
+    WHERE backup_day=? AND store_id=? AND source_table='np_state_chunks' AND ordinal=0
+    ORDER BY sequence LIMIT 1`,entitySectionManifestPrefix.length,job.backup_day,job.store_id);
+  // The marker is read from the *captured* stage, never the current live
+  // store. A concurrent V4->V5 migration cannot affect part boundaries.
+  return marker?.marker===entitySectionManifestPrefix?entityPageProfile:legacyPageProfile;
+}
 const sourceScopes = {
   np_stores:'id = ?',
   np_groups:'id IN (SELECT group_id FROM np_group_stores WHERE store_id = ?)',
@@ -85,7 +101,7 @@ async function captureSnapshot(db,job,now) {
   ]);
 }
 
-function snapshotPage(db,job) {
+function snapshotPage(db,job,profile) {
   return readRows(db,`WITH candidates AS (
     SELECT sequence,LENGTH(CAST(payload AS BLOB)) + 128 AS bytes FROM np_backup_stage
     WHERE backup_day = ? AND store_id = ? AND sequence > ? ORDER BY sequence LIMIT ?
@@ -96,10 +112,10 @@ function snapshotPage(db,job) {
     s.sequence = (SELECT MAX(sequence) FROM np_backup_stage WHERE backup_day = s.backup_day AND store_id = s.store_id) AS final_row
   FROM sizes JOIN np_backup_stage s ON s.sequence = sizes.sequence
   WHERE sizes.total <= ? OR sizes.rank = 1 ORDER BY s.sequence`,
-  job.backup_day,job.store_id,job.stage_cursor,backupPageRows,backupPageBytes);
+  job.backup_day,job.store_id,job.stage_cursor,profile.rows,profile.bytes);
 }
 
-function ledgerPage(db,job) {
+function ledgerPage(db,job,profile) {
   return readRows(db,`WITH candidates AS (
     SELECT o.revision,COALESCE(LENGTH(CAST(a.payload AS BLOB)),0) + 512 AS bytes FROM np_operations o
     LEFT JOIN np_audit_events a ON a.store_id = o.store_id AND a.revision = o.revision
@@ -111,13 +127,13 @@ function ledgerPage(db,job) {
   FROM sizes JOIN np_operations o ON o.store_id = ? AND o.revision = sizes.revision
   LEFT JOIN np_audit_events a ON a.store_id = o.store_id AND a.revision = o.revision
   WHERE sizes.total <= ? OR sizes.rank = 1 ORDER BY o.revision`,
-  job.store_id,job.ledger_cursor,job.snapshot_revision,backupPageRows,job.store_id,backupPageBytes);
+  job.store_id,job.ledger_cursor,job.snapshot_revision,profile.rows,job.store_id,profile.bytes);
 }
 
-async function writePage(db,bucket,key,job,now) {
+async function writePage(db,bucket,key,job,now,profile,holdLease) {
   const {backup_day:day,store_id:storeId,snapshot_revision:revision} = job;
   const snapshot = job.phase === 'snapshot';
-  const page = snapshot ? await snapshotPage(db,job) : await ledgerPage(db,job);
+  const page = snapshot ? await snapshotPage(db,job,profile) : await ledgerPage(db,job,profile);
   const phase = snapshot ? 'ledger' : 'publish';
   if (!page.length) {
     if (!snapshot && job.ledger_cursor !== revision) throw new Error('Backup ledger revisions are incomplete');
@@ -143,8 +159,14 @@ async function writePage(db,bucket,key,job,now) {
   const end = snapshot ? page.at(-1).sequence : page.at(-1).revision;
   const lastPage = snapshot ? Boolean(page.at(-1).final_row) : end === revision;
   const next = lastPage ? (snapshot && revision === 0 ? 'publish' : phase) : job.phase;
-  await resultRow(db,`UPDATE np_backup_jobs SET ${cursor} = ?, part_count = ?, phase = ?, retry_at = ?, lease_token = NULL, lease_until = 0
-    WHERE ${jobScope} RETURNING phase`,end,index,next,now,...jobArgs(job));
+  // Every successful part acks its own CAS-fenced cursor before the next
+  // part starts. A later interruption retries exactly the incomplete part.
+  const continuing=holdLease&&next===job.phase;
+  const updated=await resultRow(db,`UPDATE np_backup_jobs SET ${cursor} = ?, part_count = ?, phase = ?, retry_at = ?,
+    lease_token=CASE WHEN ? THEN lease_token ELSE NULL END,
+    lease_until=CASE WHEN ? THEN lease_until ELSE 0 END
+    WHERE ${jobScope} RETURNING *`,end,index,next,now,Number(continuing),Number(continuing),...jobArgs(job));
+  return continuing?updated:null;
 }
 
 async function publishBackup(db,bucket,key,job,now) {
@@ -180,7 +202,7 @@ export async function runDailyBackup(env,{now=Date.now()}={}) {
   const db = env.DB.withSession?.('first-primary') ?? env.DB;
   await prepared(db,`INSERT INTO np_backup_jobs (backup_day,store_id)
     SELECT ?,id FROM np_stores WHERE 1 ON CONFLICT DO NOTHING`,day).all();
-  const job = await claimJob(db,day,now);
+  let job = await claimJob(db,day,now);
   if (!job) {
     await publishDay(db,bucket,key,day,marker);
     return;
@@ -188,7 +210,14 @@ export async function runDailyBackup(env,{now=Date.now()}={}) {
   try {
     if (job.phase === 'capture') await captureSnapshot(db,job,now);
     else if (job.phase === 'publish') await publishBackup(db,bucket,key,job,now);
-    else await writePage(db,bucket,key,job,now);
+    else {
+      const profile=await backupPageProfile(db,job);
+      for (let index=0;index<profile.pagesPerInvocation;index++) {
+        const next=await writePage(db,bucket,key,job,now,profile,index+1<profile.pagesPerInvocation);
+        if(!next)break;
+        job=next;
+      }
+    }
   } catch (error) {
     await resultRow(db,`UPDATE np_backup_jobs SET retry_at = ?, last_error = ?, lease_token = NULL, lease_until = 0
       WHERE ${jobScope} RETURNING phase`,now + 5 * minute,job.phase,...jobArgs(job));
