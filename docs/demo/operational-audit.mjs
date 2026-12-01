@@ -1,4 +1,5 @@
 import {menuPriceBook} from './menu-price-history.mjs';
+import {castRateBook} from './cast-rate-history.mjs';
 import {stocktakeApprovalCommands,stocktakeEntries,stocktakeApprovalEnabled} from './stocktake-approval.mjs';
 import { terminalPaymentCommands,getTerminalPlan,openTerminalPlan } from './terminal-payments.mjs';
 import { refundApprovalCommands,refundApprovalEntry,refundApprovalEnabled } from './refund-approval.mjs';
@@ -106,6 +107,8 @@ function auditSettings(before, after, action) {
   if(newCalculationRules.length){beforeInfo.calculationVersions=before.calculationRuleHistory?.versions?.length??0;afterInfo.calculationVersions={count:after.calculationRuleHistory.versions.length,added:newCalculationRules.map(({id,effectiveFrom})=>({id,effectiveFrom}))};}
   const addedPrices=(after.menuPriceHistory??[]).flatMap(book=>book.versions.slice(menuPriceBook(before,book.menuId)?.versions.length??0));
   if(addedPrices.length){beforeInfo.menuPriceVersions=[];afterInfo.menuPriceVersions=addedPrices.map(({id,menuId,effectiveFrom,price})=>({id,menuId,effectiveFrom,price}));}
+  const addedRates=(after.castRateHistory??[]).flatMap(book=>book.versions.slice(castRateBook(before,book.castId)?.versions.length??0));
+  if(addedRates.length){beforeInfo.castRateVersions=[];afterInfo.castRateVersions=addedRates.map(({id,castId,effectiveFrom,override})=>({id,castId,effectiveFrom,override}));}
   if ((before.bulkExtensionEnabled !== false) !== (after.bulkExtensionEnabled !== false)) {
     beforeInfo.bulkExtensionEnabled = before.bulkExtensionEnabled !== false;
     afterInfo.bulkExtensionEnabled = after.bulkExtensionEnabled !== false;
@@ -165,12 +168,13 @@ function auditPurchaseCash(state, id) {
   return {cashMovementId:payment.id,amount,destination,...(voidedAt != null && {voidedAt})};
 }
 
-function auditLine({id,name,quantity,price,total,castIds,castNames,cancelledAt,providedAt,kitchenStartedAt,kitchenReadyAt,serviceExcluded,taxRate,originalTaxRate,lineDiscount,commissionCampaign,seatPricing,menuPriceBasis}) {
+function auditLine({id,name,quantity,price,total,castIds,castNames,cancelledAt,providedAt,kitchenStartedAt,kitchenReadyAt,serviceExcluded,taxRate,originalTaxRate,lineDiscount,commissionCampaign,seatPricing,menuPriceBasis,castRateVersionIds}) {
   return {id,name,quantity,price,amount:total,castNames:castNames ?? castIds,
     ...(cancelledAt && {cancelledAt}),...(providedAt && {providedAt}),...(kitchenStartedAt&&{kitchenStartedAt}),...(kitchenReadyAt&&{kitchenReadyAt}),
     ...(seatPricing&&{seatPricing}),
     ...(commissionCampaign&&{commissionCampaignIds:commissionCampaign.rows.map(row=>row.id)}),
     ...(menuPriceBasis&&{menuPriceBasis}),
+    ...(castRateVersionIds&&{castRateVersionIds}),
     ...(originalTaxRate !== undefined && {taxRate,originalTaxRate}),
     ...(lineDiscount && {lineDiscount:{kind:lineDiscount.kind,amount:getOrderLineDiscountAmount({total,lineDiscount}),
       ...(lineDiscount.kind === 'percent' && {lineDiscountRateBps:lineDiscount.value})}}),
@@ -728,13 +732,17 @@ export function buildOperationAudit(before, after, action, at, actor) {
   } else if(['saveMenuPrice','cancelMenuPrice'].includes(action.type)){
     const previous=before.menu.find(row=>row.id===action.menuId),current=after.menu.find(row=>row.id===action.menuId),rule=menuPriceBook(after,action.menuId)?.versions.at(-1);
     if(rule)details={target:target('settings',action.menuId,current.name),before:{price:previous.price},after:{price:current.price,menuPriceVersion:rule},reason:rule.reason};
+  } else if(['saveCastRateSchedule','cancelCastRateSchedule'].includes(action.type)){
+    const previous=before.cast.find(row=>row.id===action.castId),current=after.cast.find(row=>row.id===action.castId),rule=castRateBook(after,action.castId)?.versions.at(-1);
+    if(rule)details={target:target('settings',action.castId,current.name),before:{commissionOverride:previous.commissionOverride??null},after:{commissionOverride:current.commissionOverride??null,castRateVersion:rule},reason:rule.reason};
   } else if (action.type === 'saveCalculationSettings') {
     const previous = getCalculationSettings(before),current=getCalculationSettings(after),rule=after.calculationRuleHistory?.versions?.at(-1);
     if(rule)details={target:target('settings',rule.id,'税とサービス料の適用版'),before:previous,after:{...current,rule},reason:rule.reason};
   } else if(action.type==='open'){
     const current=getCalculationSettings(after),previous=getCalculationSettings(before),rule=calculationRuleAt(after.calculationRuleHistory,after.day.date);
     const priceChanges=after.menu.flatMap(item=>{const old=before.menu.find(row=>row.id===item.id),book=menuPriceBook(after,item.id),prior=menuPriceBook(before,item.id);return book&&(book.activeVersionId!==prior?.activeVersionId||old?.price!==item.price)?[{id:item.id,name:item.name,before:old?.price,after:item.price,versionId:book.activeVersionId}]:[];});
-    if(!sameValue(previous,current)||priceChanges.length)details={target:target('settings',rule?.id??null,'営業日指定の会計計算設定・料金'),before:{...previous,...(priceChanges.length&&{menuPrices:priceChanges.map(row=>({id:row.id,name:row.name,price:row.before}))})},after:{...current,effectiveFrom:rule?.effectiveFrom??null,...(priceChanges.length&&{menuPrices:priceChanges.map(row=>({id:row.id,name:row.name,price:row.after,versionId:row.versionId}))})},reason:'開店営業日の会計計算設定・料金を適用'};
+    const castRateChanges=after.cast.flatMap(person=>{const old=before.cast.find(row=>row.id===person.id),book=castRateBook(after,person.id),prior=castRateBook(before,person.id);return book&&(book.activeVersionId!==prior?.activeVersionId||!sameValue(old?.commissionOverride,person.commissionOverride))?[{id:person.id,name:person.name,before:old?.commissionOverride??null,after:person.commissionOverride??null,versionId:book.activeVersionId}]:[];});
+    if(!sameValue(previous,current)||priceChanges.length||castRateChanges.length)details={target:target('settings',rule?.id??null,'営業日指定の会計計算設定・料金'),before:{...previous,...(priceChanges.length&&{menuPrices:priceChanges.map(row=>({id:row.id,name:row.name,price:row.before}))}),...(castRateChanges.length&&{castRates:castRateChanges.map(({id,name,before})=>({id,name,commissionOverride:before}))})},after:{...current,effectiveFrom:rule?.effectiveFrom??null,...(priceChanges.length&&{menuPrices:priceChanges.map(row=>({id:row.id,name:row.name,price:row.after,versionId:row.versionId}))}),...(castRateChanges.length&&{castRates:castRateChanges.map(({id,name,after,versionId})=>({id,name,commissionOverride:after,versionId}))})},reason:'開店営業日の会計計算設定・料金・個人歩合を適用'};
   } else if (isProcurementCommand(action.type)) {
     const previous=getProcurement(before),latest=getProcurement(after);
     const suppliers=action.type==='saveSupplier';

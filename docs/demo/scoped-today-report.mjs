@@ -81,7 +81,13 @@ export function renderScopedTodayReport(page,state,scope,revision,api){
     return `<div class="lr-view">${today}<div class="lr-split">${register}${cash}</div>${panel('本営業日の入出金明細',history)}</div>`;
   }
   const history=receipts===null?'<p class="notice">保存済み件数・確定額と照合できる伝票が不足しているため、明細は表示しません。</p>':receipts.length?table(['伝票番号','会計時刻','税込金額'],receiptPage.rows.map(row=>[api.button(`No. ${escape(row.number)}`,'scope-today-receipt',{id:row.id,tone:'quiet'})||`No. ${escape(row.number)}`,escape(time(row.settledAt)),yen(row.settlement.total)]),api)+receiptPage.control:'<p class="notice">会計済みの伝票はありません。</p>';
-  return `<div class="lr-view">${today}${panel('売上・来店',values(salesFields,report,api))}${staff?'':`<div class="lr-split">${panel('決済方法別の受取額',values(receiptFields,report,api)+'<p class="form-hint">保存された受取額（前受金を含む）です。返金後売上とは別の金額です。</p>')}${register}</div>${cash}`}${panel('本営業日の会計履歴',history)}</div>`;
+  const cancelled=scope.role==='admin'?(state.cancelledSettlements??[]).filter(row=>row.date===report.date):[];
+  const voided=scope.role==='admin'?state.tickets.filter(row=>row.status==='void'):[];
+  const cancellations=[...cancelled.map(row=>({key:row.id,number:row.ticketNumber,at:row.at,reason:row.reason,label:row.mode==='actualRefund'?'実返金':'帳簿訂正',action:button('取消の内容を確認','cancelled-receipt',{id:row.id,tone:'quiet'})})),
+    ...voided.map(row=>({key:row.id,number:row.number,at:row.departedAt??row.createdAt,reason:'未会計伝票の取消',label:'未会計取消',action:report.status==='open'?button('伝票を再オープン','reopen-ticket',{id:row.id,tone:'quiet'}):''}))];
+  const cancelledMax=Math.max(0,Math.ceil(cancellations.length/30)-1),cancelledIndex=Math.max(0,Math.min(cancelledMax,api.cancelledPage??0));
+  const cancelledPanel=scope.role==='admin'?panel('本営業日の取消・返金済み伝票',cancellations.length?table(['伝票番号','時刻','区分','理由','操作'],cancellations.slice(cancelledIndex*30,(cancelledIndex+1)*30).map(row=>[escape(row.number),escape(time(row.at)),escape(row.label),escape(row.reason),row.action||'—']),api)+(cancelledMax?`<div class="actions"><span>${cancelledIndex+1} / ${cancelledMax+1}ページ</span>${cancelledIndex?button('前の取消30件','scope-cancelled-page',{id:cancelledIndex-1}):''}${cancelledIndex<cancelledMax?button('次の取消30件','scope-cancelled-page',{id:cancelledIndex+1}):''}</div>`:''):'<p class="notice">本営業日の取消記録はありません。</p>'):'';
+  return `<div class="lr-view">${today}${panel('売上・来店',values(salesFields,report,api))}${staff?'':`<div class="lr-split">${panel('決済方法別の受取額',values(receiptFields,report,api)+'<p class="form-hint">保存された受取額（前受金を含む）です。返金後売上とは別の金額です。</p>')}${register}</div>${cash}`}${panel('本営業日の会計履歴',history)}${cancelledPanel}</div>`;
 }
 
 // Quantities and reorder thresholds are live master values. The scoped view

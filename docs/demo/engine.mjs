@@ -23,6 +23,7 @@ import { getStoreSettings, normalizeStoreSettings, replaceStoreSettings } from '
 import {createMenuPriceVersionId,recordMenuPrice,cancelMenuPrice,activateMenuPrices,recordCatalogPriceChanges,exportMenuPriceSchedule,normalizeMenuPriceSchedule,menuPriceBasis,assertPendingMenuPriceOptions} from './menu-price-history.mjs';
 import { resolveOrderMenu } from './menu-options.mjs';
 import {resolveBundle} from './menu-bundles.mjs';
+import {createCastRateVersionId,recordCastRate,cancelCastRate,activateCastRates,recordCatalogCastRateChanges,exportCastRateSchedule,normalizeCastRateSchedule,castRateAssignment} from './cast-rate-history.mjs';
 import { buildOperationAudit } from './operational-audit.mjs';
 import { applyAttendanceBatch } from './attendance-batch.mjs';
 import { assertCastOnDuty, normalizeCastDutyMode } from './cast-duty.mjs';
@@ -150,7 +151,7 @@ function validatedStoreSettings(settings, state, requireStock = false) {
 }
 
 export function exportStoreConfiguration(state) {
-  const menuPriceSchedule=exportMenuPriceSchedule(state);
+  const menuPriceSchedule=exportMenuPriceSchedule(state),castRateSchedule=exportCastRateSchedule(state);
   return {
     format: storeFileFormat, version: storeFileVersion,
     layout: exportLayout(state), settings: getStoreSettings(state),
@@ -161,6 +162,7 @@ export function exportStoreConfiguration(state) {
     ...(state.calculationSettings && {calculationSettings:getCalculationSettings(state)}),
     ...(state.calculationRuleHistory && {calculationSchedule:exportCalculationSchedule(state)}),
     ...(menuPriceSchedule?.length&&{menuPriceSchedule}),
+    ...(castRateSchedule?.length&&{castRateSchedule}),
     ...(state.customerRankSettings !== undefined && {customerRankSettings:getCustomerRankSettings(state)}),
   };
 }
@@ -184,6 +186,7 @@ export function parseStoreConfiguration(text) {
     ...(file.calculationSettings !== undefined && {calculationSettings:normalizeCalculationSettings(file.calculationSettings)}),
     ...(file.calculationSchedule!==undefined&&{calculationSchedule:normalizeCalculationSchedule(file.calculationSchedule)}),
     ...(file.menuPriceSchedule!==undefined&&{menuPriceSchedule:normalizeMenuPriceSchedule(file.menuPriceSchedule,settings.menu)}),
+    ...(file.castRateSchedule!==undefined&&{castRateSchedule:normalizeCastRateSchedule(file.castRateSchedule,settings.cast)}),
     ...(file.customerRankSettings !== undefined && {customerRankSettings:normalizeCustomerRankSettings(file.customerRankSettings)}),
     ...(rules && {initialSetSchedule:rules.map(({start,end,setId})=>({start,end,setId}))}) };
 }
@@ -538,6 +541,7 @@ function addLine(state, ticket, menu, quantity, castIds, now,
   if (!includeHistoricalCast) assertCastOnDuty(state,castIds,now);
   const catalogTaxRate = menu.taxRate ?? defaultItemTaxRateBps;
   const campaign=commissionCampaignSnapshot(state,menu.id),priceBasis=menuPriceBasis(state,menu.id);
+  const castRates=castIds.map(id=>castRateAssignment(state,castById.get(id))),castRateVersionIds=castRates.map(row=>row.basis);
   const line = {
     id: createId(state, 'line'), menuId: menu.id, name: menu.name, category: menu.category, quantity, price: menu.price, ...(priceBasis&&{menuPriceBasis:priceBasis}),
     ...(menu.printName && {printName:menu.printName}),
@@ -547,7 +551,8 @@ function addLine(state, ticket, menu, quantity, castIds, now,
     ...(taxRateOverride !== undefined && taxRateOverride !== catalogTaxRate && { originalTaxRate: catalogTaxRate }),
     ...(serviceExcluded && {serviceExcluded:true}),
     commission: campaignCommission(getItemCommission(menu),campaign,null), castNames: castIds.map((id) => castById.get(id).name),
-    castCommissions: castIds.map((id) => campaignCommission(getItemCommission(menu,castById.get(id)),campaign,id)),
+    castCommissions: castIds.map((id,index) => campaignCommission(getItemCommission(menu,castRates[index].person),campaign,id)),
+    ...(castRateVersionIds.some(Boolean)&&{castRateVersionIds}),
     ...(campaign&&{commissionCampaign:campaign}),
     ...(menu.requiresCast && { requiresCast: true }),
     ...(menu.optionSnapshot && {optionSnapshot:menu.optionSnapshot,stockRecipe:menu.stockRecipe}),
@@ -564,7 +569,7 @@ function addLine(state, ticket, menu, quantity, castIds, now,
   return line;
 }
 
-export function editTicketLineSnapshot(state, line, { quantity, castIds = line.castIds, price = line.price }, assignmentAt = line.createdAt) {
+export function editTicketLineSnapshot(state, line, { quantity, castIds = line.castIds, price = line.price }, assignmentAt = line.createdAt, retrospectiveDate) {
   positiveInteger(quantity, '数量');
   money(price, '単価');
   assert(!line.seatPricing || price===line.price,'来店時の料金設定を保存したセット単価は変更できません。値引きで訂正してください。');
@@ -577,11 +582,15 @@ export function editTicketLineSnapshot(state, line, { quantity, castIds = line.c
   const people = new Map(state.cast.filter((person) => person.enabled !== false).map((person) => [person.id,person]));
   assert(castIds.every((id) => existing.has(id) || people.has(id)), '歩合対象者を確認してください。');
   assertCastOnDuty(state,castIds,assignmentAt,line.castIds);
-  return { ...line, ...(price > 0 && line.hideReceiptLine === true && {hideReceiptLine:false}), quantity, price, total:quantity * price, castIds:[...castIds],
+  const newRates=castIds.map(id=>existing.has(id)?null:castRateAssignment(state,people.get(id),{date:retrospectiveDate??state.day.date,at:assignmentAt,retrospective:retrospectiveDate!==undefined}));
+  const castRateVersionIds=castIds.map((id,index)=>existing.has(id)?line.castRateVersionIds?.[existing.get(id)]??null:newRates[index].basis);
+  const result={ ...line, ...(price > 0 && line.hideReceiptLine === true && {hideReceiptLine:false}), quantity, price, total:quantity * price, castIds:[...castIds],
     castNames:castIds.map((id) => line.castNames?.[existing.get(id)] ?? people.get(id)?.name
       ?? state.archivedCast?.find((person) => person.id === id)?.name ?? id),
-    castCommissions:castIds.map((id) => existing.has(id) ? line.castCommissions?.[existing.get(id)] ?? getItemCommission(line)
-      : campaignCommission(getItemCommission(line,people.get(id)),line.commissionCampaign,id)) };
+    castCommissions:castIds.map((id,index) => existing.has(id) ? line.castCommissions?.[existing.get(id)] ?? getItemCommission(line)
+      : campaignCommission(getItemCommission(line,newRates[index].person),line.commissionCampaign,id)) };
+  if(castRateVersionIds.some(Boolean))result.castRateVersionIds=castRateVersionIds;else delete result.castRateVersionIds;
+  return result;
 }
 
 function reconcileEditedLineStock(state, ticket, original, updated, now) {
@@ -837,6 +846,7 @@ function doOpen(state, action, now) {
     closedAt: null, closingCash: null };
   activateCalculationRule(state,date);
   activateMenuPrices(state,date);
+  activateCastRates(state,date);
 }
 
 function doSeat(state, action, now, actor) {
@@ -1068,7 +1078,8 @@ export function previewSettledContents(state, ticket, action) {
       revised.lines = revised.lines.map((row) => removed.has(row.id) ? {...row,cancelledAt:action.at ?? ticket.settledAt} : row);
       if (isExtensionCharge(line)) shortenExtensionTime(state,revised,line);
     } else {
-      revised.lines[index] = editTicketLineSnapshot(state,line,action);
+      const date=findSettledCustomerTicket(state,ticket.id)?.date??state.day.date;
+      revised.lines[index] = editTicketLineSnapshot(state,line,action,line.createdAt,date);
       assertOrderLineDiscountFits(revised.lines[index]);
     }
   }
@@ -2205,6 +2216,13 @@ function reduce(state, action, now, actor) {
     else cancelMenuPrice(next,{menuId:action.menuId,versionId:action.versionId,reason:action.reason,actor,at:now,id});
     return next;
   }
+  if(action.type==='saveCastRateSchedule'||action.type==='cancelCastRateSchedule'){
+    assert(actor.role==='admin','個人歩合の変更・予約取消は店舗管理者のみ操作できます。');
+    const minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state,now)),id=createCastRateVersionId(next);
+    if(action.type==='saveCastRateSchedule')recordCastRate(next,{castId:action.castId,override:action.override,effectiveFrom:action.effectiveFrom,minimumDate,reason:action.reason,actor,at:now,id});
+    else cancelCastRate(next,{castId:action.castId,versionId:action.versionId,reason:action.reason,actor,at:now,id});
+    return next;
+  }
   if (action.type === 'saveLayout') {
     doSaveLayout(next, action);
     validateSeatPricingTargets(next,getLayoutAreas(next));
@@ -2219,13 +2237,14 @@ function reduce(state, action, now, actor) {
     const { removeMenuIds, removeCastIds, removeStockIds } = action;
     replaceStoreSettings(next, validatedStoreSettings(action.settings, next), removeStockIds, { removeMenuIds, removeCastIds });
     recordCatalogPriceChanges(state,next,{minimumDate:calculationRuleMinimumDate(state,operationBusinessDate(state,now)),actor,at:now,allocateId:()=>createMenuPriceVersionId(next),source:'catalog'});
+    recordCatalogCastRateChanges(state,next,{minimumDate:calculationRuleMinimumDate(state,operationBusinessDate(state,now)),actor,at:now,source:'catalog'});
     assertPendingMenuPriceOptions(next);
     assertCommissionCampaignTargets(next);
     validateSeatPricingTargets(next,getLayoutAreas(next));
     return next;
   }
   if (action.type === 'importStoreConfiguration') {
-    const { layout, settings, initialSetSchedule, calculationSettings, calculationSchedule, menuPriceSchedule, bulkExtensionEnabled,commissionCampaigns,seatPricing } = action.configuration ?? {};
+    const { layout, settings, initialSetSchedule, calculationSettings, calculationSchedule, menuPriceSchedule, castRateSchedule, bulkExtensionEnabled,commissionCampaigns,seatPricing } = action.configuration ?? {};
     const validated = settings === null ? null : validatedStoreSettings(settings, next);
     const calculation = calculationSettings === undefined ? null : normalizeCalculationSettings(calculationSettings);
     assert(isValidInitialSetSchedule(initialSetSchedule), '時間帯別セットの設定を確認してください。');
@@ -2235,13 +2254,19 @@ function reduce(state, action, now, actor) {
       replaceStoreSettings(next, validated);
       const minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state,now));
       recordCatalogPriceChanges(state,next,{minimumDate,actor,at:now,allocateId:()=>createMenuPriceVersionId(next),source:'configuration'});
+      recordCatalogCastRateChanges(state,next,{minimumDate,actor,at:now,source:'configuration'});
+      if(castRateSchedule!==undefined){
+        const schedule=normalizeCastRateSchedule(castRateSchedule,next.cast);
+        assert(schedule.every(row=>row.effectiveFrom>=minimumDate),'個人歩合の適用予約日が過ぎています。最新の店舗設定ファイルを書き出してください。');
+        for(const row of schedule)recordCastRate(next,{...row,minimumDate,reason:'店舗設定ファイルの個人歩合予約を読み込み',actor,at:now,id:createCastRateVersionId(next),source:'configuration'});
+      }
       if(menuPriceSchedule!==undefined){
         const schedule=normalizeMenuPriceSchedule(menuPriceSchedule,next.menu);
         assert(schedule.every(row=>row.effectiveFrom>=minimumDate),'料金の適用予約日が過ぎています。最新の店舗設定ファイルを書き出してください。');
         for(const row of schedule)recordMenuPrice(next,{...row,minimumDate,reason:'店舗設定ファイルの料金予約を読み込み',actor,at:now,id:createMenuPriceVersionId(next),source:'configuration'});
       }
       assertPendingMenuPriceOptions(next);
-    }else assert(menuPriceSchedule===undefined,'料金予約の読み込みには店舗設定が必要です。');
+    }else assert(menuPriceSchedule===undefined&&castRateSchedule===undefined,'料金・個人歩合予約の読み込みには店舗設定が必要です。');
     if(seatPricing!==undefined){
       assert(validated,'エリア別料金とフリータイムの読み込みには店舗設定が必要です。');
       next.seatPricing=normalizeSeatPricing(seatPricing,{areas:getLayoutAreas(next),menu:next.menu});
