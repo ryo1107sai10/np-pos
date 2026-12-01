@@ -672,6 +672,17 @@ CREATE TABLE IF NOT EXISTS np_closed_ledger_projection (
   format_version INTEGER NOT NULL CHECK(format_version = 1),
   omitted_days INTEGER NOT NULL CHECK(omitted_days >= 0)
 );
+-- V4 source-of-truth photo payloads. Customer/bottle metadata remains in
+-- canonical state sections, with validated references to these individual rows.
+CREATE TABLE IF NOT EXISTS np_customer_media (
+  store_id TEXT NOT NULL REFERENCES np_stores(id) ON DELETE CASCADE,
+  customer_id TEXT NOT NULL CHECK(length(customer_id) BETWEEN 1 AND 128),
+  slot INTEGER NOT NULL CHECK(slot BETWEEN -1 AND 29),
+  payload TEXT NOT NULL CHECK(length(payload) BETWEEN 40 AND 12000),
+  byte_count INTEGER GENERATED ALWAYS AS (length(CAST(payload AS BLOB))) STORED,
+  PRIMARY KEY(store_id,customer_id,slot)
+);
+CREATE INDEX IF NOT EXISTS np_customer_media_size ON np_customer_media(store_id,byte_count);
 -- Read projection for exact inventory entities. The current state remains the write authority.
 CREATE TABLE IF NOT EXISTS np_inventory_items (
   store_id TEXT NOT NULL REFERENCES np_stores(id) ON DELETE CASCADE,

@@ -81,7 +81,7 @@ function service(t, { verified = true, role = 'admin', command, readState, event
         return Response.json({ stores: [{ id: 'shop', name: '店', role, hasState: revision > 0 }] });
       }
       if(path.includes('/archive'))return archive?.({query,revision,role,path})??failure('not-found',404);
-      if(path.includes('/ledger'))return ledger?.({query,revision,role,path})??failure('not-found',404);
+      if(path.includes('/ledger'))return ledger?.({query,revision,role,path,payload,state,setRevision})??failure('not-found',404);
       if(path.endsWith('/events'))return events?.({query,signal:options.signal,revision,role,accept:options.headers.Accept})??failure('not-found',404);
       if (path.endsWith('/state')) {
         const override = readState?.({role,revision,state,query});
@@ -971,11 +971,23 @@ test('an unreadable scoped command response leaves exact operation pending while
 
 test('scoped demotion replaces privileged state, clears old drawer hints and forbids archive access; manager and staff opt in independently',async t=>{
  let role='admin';const current={...createDemo('live'),closedDays:[],floorMonthSales:321};const bodies=[];
- const scoped=(revision,state)=>{const result=scopedV3(revision,state);result.role=role;if(role==='staff'){result.liveScope.commands=['order','settle','seat'];result.liveScope.closedDates=[];result.liveScope.openingCashHints=[];}return result;};
+ const scoped=(revision,state)=>{const result=scopedV3(revision,state);result.role=role;if(role==='manager')result.liveScope.commands=result.liveScope.commands.filter(type=>!['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice'].includes(type));if(role==='staff'){result.liveScope.commands=['order','settle','seat'];result.liveScope.closedDates=[];result.liveScope.openingCashHints=[];}return result;};
  const {client,setRevision,setRole,calls}=service(t,{readState({revision,state,query}){assert.equal(query.get('liveScope'),'1');return Response.json(scoped(revision,state));},command(body,{setRevision}){bodies.push(body);setRevision(body.expectedRevision+1,current);return Response.json(scoped(body.expectedRevision+1,current));}});
  setRevision(30,{...current,privateAdminMetadata:'admin-only'});await client.start();await client.enterStore('shop');assert.equal(client.snapshot.liveScope.role,'admin');assert.ok(client.snapshot.liveScope.openingCashHints.length);
  role='manager';setRole(role);setRevision(31,current);await client.retrySync();assert.equal(client.snapshot.liveScope.role,'manager');assert.equal(client.snapshot.state.privateAdminMetadata,undefined);await assert.rejects(client.listClosedPeriod({start:'2026-11-01',end:'2026-11-30'}),{code:'forbidden'});
  role='staff';setRole(role);setRevision(32,current);await client.retrySync();assert.equal(client.snapshot.liveScope.role,'staff');assert.deepEqual(client.snapshot.liveScope.closedDates,[]);assert.deepEqual(client.snapshot.liveScope.openingCashHints,[]);assert.throws(()=>client.submit({type:'close'}),{code:'live-scope-command'});await assert.rejects(client.listArchiveHistory(),{code:'forbidden'});
  await client.submit(simpleOrder);assert.equal(client.snapshot.revision,33);assert.equal(bodies[0].liveScope,true);assert.equal(bodies[0].historyRevision,20);
  assert.ok(calls.filter(c=>c.path.endsWith('/state')).every(c=>c.query.get('liveScope')==='1'&&!c.query.has('liveOrderPatch')));
+});
+
+test('closed owner media migration is online-only, revision-fenced, and recovers committed response loss without a second write',async t=>{
+ let migrated=false,attempts=0;
+ const baseStorage={bytes:1000,maxBytes:48*1024*1024,normalizedHistory:true,liveBytes:500,liveMaxBytes:16*1024*1024,normalizedHistoryBytes:500,historyMaxBytes:32*1024*1024,fullStateMaxBytes:24*1024*1024,fullStateAvailable:true};
+ const svc=service(t,{readState({role,revision,state}){return Response.json({role,revision,historyRevision:3,state,storage:migrated?{...baseStorage,maxBytes:80*1024*1024,liveBytes:400,mediaNormalized:true,mediaBytes:100,mediaCount:1,mediaMaxBytes:32*1024*1024}:baseStorage})},ledger({path,revision,payload,state,setRevision}){
+  assert.ok(path.endsWith('/ledger/media'));assert.equal(payload.expectedRevision,revision);assert.equal(payload.reason,'隔離切替試験');attempts++;migrated=true;setRevision(revision+1,state);throw new Error('synthetic lost response after commit');
+ }});
+ const {client,setRevision,setOnline,calls}=svc;setRevision(5,createDemo('closed'));await client.start();await client.enterStore('shop');
+ await assert.rejects(client.compactCustomerMedia({expectedRevision:4,reason:'古い版'}),{code:'revision-conflict'});assert.equal(attempts,0);
+ await client.compactCustomerMedia({expectedRevision:5,reason:'隔離切替試験',operationId:'11111111-2222-4333-8444-555555555555'});assert.equal(client.snapshot.revision,6);assert.equal(client.snapshot.storage.mediaNormalized,true);assert.equal(client.snapshot.pending,0);assert.equal(attempts,1);assert.equal(calls.find(row=>row.path.endsWith('/ledger/media')).payload.operationId,'11111111-2222-4333-8444-555555555555');
+ setOnline(false);await assert.rejects(client.compactCustomerMedia({expectedRevision:6,reason:'接続なし'}),{code:'sync-required'});assert.equal(attempts,1);
 });

@@ -4,23 +4,31 @@ import {summary} from '../docs/engine.mjs';
 import {isReportDate} from '../docs/report-period.mjs';
 import {cashEntryMaximum,isRegisterCashAmount} from '../docs/register-cash.mjs';
 import {getRegisterSettings} from '../docs/register-config.mjs';
+import {closedPeriodFields,periodFieldValue,projectClosedPeriodDay} from '../docs/closed-period.mjs';
 import {roleAllowsCommand,roleGroupAllowed} from '../docs/role-policy.mjs';
-import {maxNormalizedStoreBytes,maxNormalizedHistoryBytes,maxStoreSnapshotBytes} from './state-storage.mjs';
+import {maxNormalizedStoreBytes,maxMediaNormalizedStoreBytes,maxNormalizedHistoryBytes,maxStoreSnapshotBytes} from './state-storage.mjs';
+import {maxCustomerMediaBytes} from './customer-media.mjs';
 
 // Explicit online-only subset. Commands here must never inspect or amend a
 // previous date's ticket, customer visit history, payroll or historic cash.
-export const scopedCommands=Object.freeze(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage']);
+export const scopedCommands=Object.freeze(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice']);
 export const liveScopeThreshold=22*1024*1024;
 const unavailable=()=>new ApiError(409,'live-scope-unavailable','過去履歴を分割保存した営業モードを利用できません。店舗管理者に確認してください。');
 export const scopedRoles=new Set(['admin','manager','staff']);
+const reportOperations=new Set(['open','close','recordCashMovement','editCashMovement','voidCashMovement']);
+const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
+const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice']);
 export function scopedCommandsFor(current){
  const {state,role,profileId}=current;
- return scopedCommands.filter(type=>(!['open','close'].includes(type)||role!=='staff'&&roleGroupAllowed(state,role,'reports',profileId))&&roleAllowsCommand(state,role,{type},profileId));
+ return scopedCommands.filter(type=>(!reportOperations.has(type)||role!=='staff'&&roleGroupAllowed(state,role,'reports',profileId))&&
+   (!managerOperations.has(type)||role!=='staff')&&(!adminOperations.has(type)||role==='admin')&&roleAllowsCommand(state,role,{type},profileId));
 }
 export function canUseLiveScope(current){
  const {state,storage,revision,role,profileId,historyRevision}=current??{};
  return Boolean(state&&storage?.format===3&&storage.historyOmitted===true&&scopedRoles.has(role)&&!profileId&&
-   Number.isSafeInteger(storage.totalBytes)&&storage.totalBytes<=maxNormalizedStoreBytes&&storage.normalizedHistoryBytes<=maxNormalizedHistoryBytes&&storage.totalBytes-storage.normalizedHistoryBytes<=maxStoreSnapshotBytes&&
+   Number.isSafeInteger(storage.totalBytes)&&storage.totalBytes<=(storage.mediaNormalized?maxMediaNormalizedStoreBytes:maxNormalizedStoreBytes)&&storage.normalizedHistoryBytes<=maxNormalizedHistoryBytes&&
+   (!storage.mediaNormalized||Number.isSafeInteger(storage.mediaBytes)&&storage.mediaBytes>=0&&storage.mediaBytes<=maxCustomerMediaBytes)&&
+   storage.totalBytes-storage.normalizedHistoryBytes-(storage.mediaBytes??0)<=maxStoreSnapshotBytes&&
    Array.isArray(storage.externalEntry?.dates)&&isReportDate(state.day?.date)&&
    (state.day.status==='open'?!storage.externalEntry.dates.some(date=>date>=state.day.date):state.day.status==='closed'&&storage.externalEntry.dates.includes(state.day.date)&&!storage.externalEntry.dates.some(date=>date>state.day.date))&&
    Number.isSafeInteger(historyRevision)&&storage.ledgerRevision===historyRevision&&storage.ledgerSourceRevision===revision&&storage.ledgerFormat===1&&storage.ledgerOmittedDays===0&&storage.archiveSourceRevision===revision&&Number.isSafeInteger(storage.archiveRevision)&&
@@ -30,6 +38,21 @@ export function canUseLiveScope(current){
 export function verifyScopedCommand(current,command,historyRevision){
  if(!canUseLiveScope(current)||current.historyRevision!==historyRevision)throw unavailable();
  requireCondition(scopedCommandsFor(current).includes(command?.type),409,'live-scope-command','この操作は過去履歴の全体確認が必要です。分割営業モードでは利用できません。');
+ const today=current.state.day.date,open=current.state.day.status==='open';
+ const todayOnly=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion']);
+ requireCondition(!todayOnly.has(command.type)||open,409,'live-scope-day','営業中の現在の営業日に限り操作できます。');
+ // Vault balances may rely on cash movements only retained in old archives.
+ // Until their independent ledger is authoritative, do not infer a balance.
+ const allowedCashAccount=id=>id==null||id===''||current.state.cashAccounts?.some(row=>row.id===id&&row.kind==='payee');
+ if(['recordCashMovement','editCashMovement','voidCashMovement'].includes(command.type)){
+   requireCondition(command.category!=='safe'&&allowedCashAccount(command.cashAccountId),409,'live-scope-cash','金庫の残高を確認する操作は分割営業モードでは利用できません。');
+   if(command.type!=='recordCashMovement'){const movement=current.state.cashMovements?.find(row=>row.id===command.movementId);
+     requireCondition(movement?.date===today&&movement.cashAccountKind!=='vault',409,'live-scope-day','現在の営業日の入出金を選択してください。');}
+ }
+ if(command.type==='recordStockOperation')requireCondition(command.kind!=='purchaseCancellation'&&(!command.cashPayment||allowedCashAccount(command.cashPayment.cashAccountId)),409,'live-scope-stock','過去の仕入れ取消・金庫連携は履歴全体の確認が必要です。');
+ if(['issuePrintDocument','recordPrintResult'].includes(command.type))requireCondition(command.date===today&&(command.type==='issuePrintDocument'?current.state.tickets.some(row=>row.id===command.ticketId):(current.state.printDocuments??[]).some(row=>row.id===command.documentId&&row.date===today)),409,'live-scope-print','現在の営業日の伝票・発行記録を選択してください。');
+ if(command.type==='correctRegisterCount')requireCondition(current.role==='admin'&&isReportDate(command.date)&&current.storage.externalEntry.dates.includes(command.date),409,'live-scope-day','締め済み営業日を選択してください。');
+ if(command.type==='partialSettleTicket')requireCondition(!current.state.terminalPaymentControl?.enabled||!command.nonCashPayments?.length,409,'live-scope-command','外部端末の決済照合は分割営業モードでは利用できません。');
  if(command.type==='settle')requireCondition(!command.payments?.some(row=>row.method==='receivable')&&!command.terminalPlanId,409,'live-scope-command','分割営業モードでは端末決済の連携・売掛は利用できません。');
  if(command.type==='open'){
    const latest=current.storage.externalEntry.dates.reduce((a,b)=>a>b?a:b,'');
@@ -54,6 +77,7 @@ export function projectScopedState(source,floorMonthSales){
 export async function scopeFacts(db,actor,storeId,current,{month=current.state.day.date.slice(0,7)}={}){
  if(!canUseLiveScope(current))throw unavailable();
  const {revision,historyRevision,storage,state}=current,dates=storage.externalEntry.dates;
+ const todayFields=Object.entries(closedPeriodFields).map(([field,path])=>`'${field}',CASE WHEN json_valid(d.day_payload) AND json_type(d.day_payload,'$.${path}')='integer' THEN json_extract(d.day_payload,'$.${path}') ELSE NULL END`).join(',');
  const rows=await readRows(db,`WITH access AS (
    SELECT s.id,s.revision,l.ledger_revision FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role=?
    LEFT JOIN np_member_role_profiles p ON p.store_id=m.store_id AND p.uid=m.uid
@@ -64,18 +88,29 @@ export async function scopeFacts(db,actor,storeId,current,{month=current.state.d
    SELECT a.id AS id,'count' AS kind,NULL AS date,COUNT(d.business_date) AS value FROM access a LEFT JOIN np_closed_ledger_days d ON d.store_id=a.id GROUP BY a.id
    UNION ALL SELECT a.id,'month',d.business_date,CASE WHEN json_valid(d.day_payload) AND json_type(d.day_payload,'$.sales')='integer' THEN json_extract(d.day_payload,'$.sales') ELSE NULL END FROM access a JOIN np_closed_ledger_days d ON d.store_id=a.id AND d.business_date>=? AND d.business_date<=?
    UNION ALL SELECT a.id,'cash',d.business_date,CASE WHEN json_valid(d.day_payload) THEN json_extract(d.day_payload,'$.actualCash') ELSE NULL END FROM access a JOIN np_closed_ledger_days d ON d.store_id=a.id AND d.business_date=(SELECT MAX(k.business_date) FROM np_closed_ledger_days k WHERE k.store_id=a.id AND json_valid(k.day_payload) AND json_type(k.day_payload,'$.actualCash')='integer' AND json_extract(k.day_payload,'$.actualCash')>=0 AND json_extract(k.day_payload,'$.actualCash')<=${cashEntryMaximum})
- ) SELECT kind,date,value FROM facts`,actor.uid,current.role,storeId,revision,historyRevision,`${month}-01`,`${month}-31`);
+   UNION ALL SELECT a.id,'today',d.business_date,json_object(${todayFields},'cashMovementCount',CASE WHEN json_valid(d.day_payload) AND json_type(d.day_payload,'$.cashMovements')='array' THEN json_array_length(d.day_payload,'$.cashMovements') ELSE NULL END) FROM access a JOIN np_closed_ledger_days d ON d.store_id=a.id AND d.business_date=?
+   ${storage.mediaNormalized?`UNION ALL SELECT a.id,'media',NULL,json_array(COUNT(h.slot),COALESCE(SUM(h.byte_count),0)) FROM access a LEFT JOIN np_customer_media h ON h.store_id=a.id GROUP BY a.id`:''}
+ ) SELECT kind,date,value FROM facts`,actor.uid,current.role,storeId,revision,historyRevision,`${month}-01`,`${month}-31`,state.day.date);
  requireCondition(rows.find(row=>row.kind==='count')?.value===dates.length,409,'live-scope-stale','営業データまたは履歴が更新されました。再取得してください。');
+ if(storage.mediaNormalized){let media;try{media=JSON.parse(rows.find(row=>row.kind==='media')?.value);}catch{}requireCondition(Array.isArray(media)&&media.length===2&&media[0]===storage.mediaCount&&media[1]===storage.mediaBytes,503,'customer-media-incomplete','顧客画像の保存件数または容量が一致しません。管理者に連絡してください。');}
  const monthly=rows.filter(row=>row.kind==='month'),expected=dates.filter(date=>date.startsWith(month));
  const complete=monthly.length===expected.length&&monthly.every(row=>expected.includes(row.date)&&Number.isSafeInteger(row.value)&&row.value>=0);
  let sales=complete?monthly.reduce((sum,row)=>sum+row.value,0):null;
- const currentSales=state.day.status==='open'?summary(state).sales:monthly.find(row=>row.date===state.day.date)?.value??null;
+ const openTotals=state.day.status==='open'?summary(state):null;
+ const currentSales=openTotals?.sales??monthly.find(row=>row.date===state.day.date)?.value??null;
  if(sales!==null&&state.day.date.startsWith(month)&&!dates.includes(state.day.date))sales+=currentSales;
  const dailySales=Number.isSafeInteger(currentSales)&&currentSales>=0?currentSales:null;
  if(!Number.isSafeInteger(sales)||sales<0)sales=null;
  const cash=rows.find(row=>row.kind==='cash');
  const openingCashHints=cash&&dates.includes(cash.date)&&isRegisterCashAmount(cash.value)?[{date:cash.date,actualCash:cash.value}]:[];
- return {floorMonthSales:sales,openingCashHints,dailySales};
+ const currentClosed=rows.find(row=>row.kind==='today');
+ let today;
+ if(openTotals)today={...projectClosedPeriodDay({...openTotals,date:state.day.date,openingCash:state.day.openingCash}),cashMovementCount:openTotals.cashMovements.length};
+ else {let raw={};try{if(currentClosed?.date===state.day.date)raw=JSON.parse(currentClosed.value);}catch{}
+   today={date:state.day.date,...Object.fromEntries(Object.keys(closedPeriodFields).map(field=>[field,periodFieldValue(field,raw[field])])),cashMovementCount:periodFieldValue('cashMovementCount',raw.cashMovementCount)};}
+ const todayReport=roleGroupAllowed(state,current.role,'reports')?{...today,status:state.day.status}:null;
+ if(todayReport&&current.role==='staff')for(const key of [...Object.keys(closedPeriodFields),'cashMovementCount'])if(!['sales','guests','tickets'].includes(key))todayReport[key]=null;
+ return {floorMonthSales:sales,openingCashHints,dailySales,todayReport};
 }
 // doOpen historically preserves void tickets left by older builds. Prove that
 // the prior finalized day already contains those IDs; give the engine only a

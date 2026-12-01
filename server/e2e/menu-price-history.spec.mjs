@@ -1,0 +1,12 @@
+import {test,expect} from '@playwright/test';
+import {apply,createDemo,businessDate} from '../../docs/engine.mjs';
+import {menuPriceBook} from '../../docs/menu-price-history.mjs';
+for(const width of [1440,390])test(`menu price schedules and immutable cancellation are accessible at ${width}px`,async({page})=>{
+ await page.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:8120/')?route.continue():route.abort());await page.setViewportSize({width,height:920});const at=Date.now(),s=apply(createDemo('closed',at),{type:'open',openingCash:20000},at),future=businessDate(at+86400000),old=s.menu.find(row=>row.id==='highball').price;
+ await page.addInitScript(value=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',value);},JSON.stringify(s));const errors=[];page.on('pageerror',error=>errors.push(error.message));await page.goto('/#floor');const modal=page.locator('#dialog');
+ const edit=async()=>{await page.locator('#workspace-menu-toggle').click();await page.locator('[data-action=menu-price-settings]').click();await modal.locator('[name=priceScheduleMenu]').selectOption('highball');};
+ await edit();await modal.locator('[name=priceScheduleDate]').fill(future);await modal.locator('[name=priceScheduleAmount]').fill('1777');await modal.locator('[name=reason]').fill('価格の改定予定');await modal.getByRole('button',{name:'料金の適用日を保存',exact:true}).click();await expect(modal).not.toBeVisible();
+ let saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')));expect(menuPriceBook(saved,'highball').versions[0].price).toBe(1777);expect(saved.menu.find(row=>row.id==='highball').price).toBe(old);
+ await edit();await modal.getByText(/将来適用予定/).click();await expect(modal.getByText(/価格の改定予定/)).toBeVisible();await modal.getByRole('button',{name:'予約を取り消す',exact:true}).click();await modal.locator('[name=reason]').fill('改定延期');await modal.getByRole('button',{name:'予約を取り消す',exact:true}).click();await expect(modal).not.toBeVisible();
+ saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')));expect(menuPriceBook(saved,'highball').versions.map(row=>row.kind)).toEqual(['price','cancel']);expect(saved.menu.find(row=>row.id==='highball').price).toBe(old);await edit();await expect(modal.getByText(/予約取消済/)).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();expect(errors).toEqual([]);
+});

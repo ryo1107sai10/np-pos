@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
-import { applyCommand, compactClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
+import { applyCommand, compactClosedHistory, compactCustomerMedia, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
 import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
@@ -11,6 +11,7 @@ import { restoreArchives } from './restore-backup.mjs';
 import { backupPrefix } from './backup-format.mjs';
 import {closedLedgerTables,normalizeClosedLedgerDay,reconstructClosedHistory} from './closed-ledger.mjs';
 import {buildArchiveProjection} from '../docs/archive-history.mjs';
+import {customerMediaManifestPrefix,customerMediaSqliteRows,writeCustomerMediaStatements} from './customer-media.mjs';
 
 const schema = readFileSync(new URL('./schema.sql',import.meta.url),'utf8');
 const migration = readFileSync(new URL('./migrations/20261130-state-sections.sql',import.meta.url),'utf8');
@@ -282,16 +283,17 @@ test('real local D1 compacts eight MiB and 365 days, restores exact archived sta
   t.diagnostic(`V3: ${fresh.storage.bytes} logical bytes, ${before.bytes} redundant bytes removed, 365 days, conversion ${elapsed}ms, local backup exact`);
 });
 
-async function capacityProxy(t){
+async function capacityProxy(t,syntheticActors=[owner]){
   // The same local D1 binding is exercised from an actual Workerd HTTP
   // context as well as Node; this synthetic authenticated fixture is not a
   // route or bundle of the deployable application Worker.
   const {Miniflare}=await import('miniflare'),{build}=await import('esbuild'),{fileURLToPath}=await import('node:url');
   const {outputFiles}=await build({stdin:{contents:`
-    import {readState,applyCommand} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
+    import {readState,applyCommand,compactCustomerMedia} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
     export default {async fetch(request,env){
-      try{const url=new URL(request.url),storeId=url.searchParams.get('storeId'),actor=${JSON.stringify(owner)};
-      return Response.json(request.method==='POST'?await applyCommand(env.DB,actor,storeId,await request.json()):await readState(env.DB,actor,storeId,undefined,{liveScope:url.searchParams.get('liveScope')==='1'}));}
+      try{const url=new URL(request.url),storeId=url.searchParams.get('storeId'),actor=${JSON.stringify(syntheticActors)}[Number(url.searchParams.get('actor')??0)];
+      if(!actor)return new Response('Unknown synthetic actor',{status:403});
+      return Response.json(request.method==='POST'?url.searchParams.get('compactMedia')==='1'?await compactCustomerMedia(env.DB,actor,storeId,await request.json()):await applyCommand(env.DB,actor,storeId,await request.json()):await readState(env.DB,actor,storeId,undefined,{liveScope:url.searchParams.get('liveScope')==='1'}));}
       catch(error){return Response.json({name:error.name,code:error.code,message:error.message},{status:500});}
     }};`,resolveDir:fileURLToPath(new URL('.',import.meta.url)),sourcefile:'capacity-local-fixture.mjs'},bundle:true,format:'esm',platform:'browser',target:'es2022',write:false});
   const proxy=new Miniflare({host:'127.0.0.1',workers:[{config:{name:'np-pos-capacity-synthetic',compatibilityDate:'2026-11-16',
@@ -345,6 +347,47 @@ test('real local V3 D1 continues beyond the old sixteen MiB aggregate ceiling an
   const restored=await restoreFixture(t,db,storeId);
   assert.deepEqual(await readState(restored,owner,storeId),{...latest,historyRevision:latest.revision});
   t.diagnostic(`V3 crossed 16 MiB: ${latest.storage.bytes} total, ${latest.storage.liveBytes} live, ${latest.storage.normalizedHistoryBytes} history, ${latest.state.customers.length} customers, 365 days, exact Workerd HTTP ${httpMs}ms and independent restore`);
+});
+
+// Real isolated D1 migration and ordinary photo additions beyond the old live
+// 16MiB quota. Full compatibility remains under 24MiB; live scope exercises
+// photo omission, exact photo preservation and independent encrypted recovery.
+test('real local V4 customer media crosses old live quota, scoped sale and exact independent restore',{skip:process.env.NP_POS_TEST_MEDIA_D1!=='1'},async t=>{
+  const {proxy,db}=await capacityProxy(t),storeId=(await createStore(db,owner,'合成顧客画像分割検証')).store.id;
+  const fixture=denseCapacityFixture(60);fixture.customers=syntheticCustomers(fixture,1000);
+  fixture.customers[0].bottleKeeps=[{name:'合成ボトル',quantity:1,unit:'本',expiresAt:'2026-12-31',photo}];
+  let current=await migrateState(db,owner,storeId,{operationId:'media-v2-fixture',snapshot:fixture});
+  current=await compactClosedHistory(db,owner,storeId,{operationId:'media-v3-fixture',expectedRevision:current.revision,reason:'隔離検証・締め済み履歴の分割'});
+  const before=current.state,previousBytes=current.storage.bytes;
+  const url='http://localhost/?storeId='+encodeURIComponent(storeId),start=performance.now();
+  const response=await proxy.dispatchFetch(url+'&compactMedia=1',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({operationId:'media-v4-fixture',expectedRevision:current.revision,reason:'隔離検証・画像の分割'})});
+  const conversion=await response.json(),conversionMs=Math.round(performance.now()-start);assert.equal(response.ok,true,response.ok?'':JSON.stringify(conversion));
+  current=await readState(db,owner,storeId);assert.deepEqual(current.state,before);assert.equal(current.storage.bytes,previousBytes);assert.equal(current.storage.mediaNormalized,true);
+  assert.equal(current.storage.mediaCount,1001);assert.equal(current.storage.mediaBytes,1001*photo.length);
+  const marker=await db.prepare('SELECT payload FROM np_state_chunks WHERE store_id=? AND position=0').bind(storeId).first();assert.ok(marker.payload.startsWith(customerMediaManifestPrefix));
+  const section=await db.prepare("SELECT sum(length(payload)) bytes,MAX(instr(payload,'data:image/')) inline FROM np_state_sections WHERE store_id=? AND section='customers'").bind(storeId).first();assert.equal(section.inline,0);assert.ok(section.bytes<500_000);
+  for(const [batch,count] of [500,250].entries())current=await command(db,owner,storeId,current.revision,{type:'importCustomers',customers:Array.from({length:count},(_,i)=>({name:`追加合成写真-${batch}-${i}`,photo}))});
+  assert.ok(current.storage.mediaBytes>maxStoreSnapshotBytes);assert.ok(current.storage.bytes<maxFullStateBytes);assert.ok(current.storage.bytes>22*1024*1024);
+  const fullCustomers=current.state.customers,fullHistory=current.state.closedDays;
+  assert.equal(current.storage.mediaCount,1751);assert.equal(current.storage.mediaBytes,1751*photo.length);
+  const mediaCount=await db.prepare('SELECT COUNT(*) count,COALESCE(SUM(byte_count),0) bytes FROM np_customer_media WHERE store_id=?').bind(storeId).first();assert.equal(mediaCount.count,1751);assert.equal(mediaCount.bytes,current.storage.mediaBytes);
+  const scopedUrl=url+'&liveScope=1',timings={};
+  async function scope(action){const start=performance.now(),res=await proxy.dispatchFetch(scopedUrl,action?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({operationId:crypto.randomUUID(),expectedRevision:current.revision,historyRevision:current.historyRevision,command:action,liveScope:true})}:{}),text=await res.text();
+    const result=JSON.parse(text);assert.equal(res.ok,true,res.ok?'':text);timings[action?.type??'get']={ms:Math.round(performance.now()-start),bytes:Buffer.byteLength(text)};assert.ok(result.liveScope);current=result;}
+  await scope();assert.ok(!current.state.customers[0].photo);assert.ok(!current.state.customers[0].bottleKeeps[0].photo);
+  await scope({type:'open',date:businessDate(),openingCash:1000});
+  await scope({type:'seat',tableIds:['a1'],guests:1,setId:'set60',customerId:fullCustomers[0].id});
+  const ticketId=current.state.tickets[0].id;
+  await scope({type:'order',ticketId,items:[{menuId:'highball',quantity:2,castIds:[]}]});
+  await scope({type:'settle',ticketId,payments:[{method:'cash',amount:quote(current.state,ticketId).remaining}]});
+  await scope({type:'depart',ticketId});await scope({type:'close',actualCash:summary(current.state).expectedCash});
+  assert.deepEqual(await db.prepare('SELECT COUNT(*) count,COALESCE(SUM(byte_count),0) bytes FROM np_customer_media WHERE store_id=?').bind(storeId).first(),mediaCount);
+  const latest=await readState(db,owner,storeId);assert.deepEqual(latest.state.closedDays.slice(1),fullHistory);
+  assert.deepEqual(latest.state.customers.map(row=>({id:row.id,photo:row.photo,bottleKeeps:row.bottleKeeps})),fullCustomers.map(row=>({id:row.id,photo:row.photo,bottleKeeps:row.bottleKeeps})));
+  const restored=await restoreFixture(t,db,storeId,{withSqlite:true,maxTicks:500});
+  const restoredFull=await readState(restored.db,owner,storeId);assert.deepEqual(restoredFull.state,latest.state);assert.deepEqual(restoredFull.storage,latest.storage);
+  assert.equal(customerMediaSqliteRows(restored.sqlite,storeId).length,1751);
+  t.diagnostic(`V4 normal growth: ${latest.storage.bytes} total, ${latest.storage.liveBytes} nonmedia live, ${latest.storage.mediaBytes} media/${latest.storage.mediaCount} photos, ${latest.storage.normalizedHistoryBytes} archive; Workerd conversion ${conversionMs}ms, ${JSON.stringify(timings)}, exact independent restoration`);
 });
 
 // This local-only scenario crosses the compatibility boundary through a real
@@ -451,7 +494,7 @@ function denseCapacityFixture(dayCount=250){
 // were executed over HTTP. The marker is assembled by the actual scoped
 // encoder; each entity is produced by the canonical normalizer. No production
 // data or deployed endpoint participates in this optional stress test.
-async function seedDenseV3(db,storeId,state){
+async function seedDenseV3(db,storeId,state,{media=false}={}){
   const chronological=[...state.closedDays].reverse();
   const seed={...state,customers:[],closedDays:[chronological[0]]};
   const encoded=encodeStoreSections(seed,{compact:true});
@@ -471,10 +514,11 @@ async function seedDenseV3(db,storeId,state){
     if(commands.length>=72)await execute();
   }
   await execute();
-  const storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:previous,preserveExternalHistory:true,allowLargeHistory:true});
+  const storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:previous,preserveExternalHistory:true,allowLargeHistory:true,normalizeMedia:media});
   assert.equal(storage.totalBytes,Buffer.byteLength(JSON.stringify(state)));assert.equal(storage.externalEntry.bytes,Buffer.byteLength(JSON.stringify(state.closedDays)));assert.deepEqual(storage.externalEntry.dates,state.closedDays.map(row=>row.date));
   const sections=sectionRows(storage);
   for(let i=0;i<sections.length;i+=16)await db.batch(sections.slice(i,i+16).map(row=>db.prepare('INSERT INTO np_state_sections(store_id,section,position,payload) VALUES(?,?,?,?)').bind(storeId,row.section,row.position,row.payload)));
+  if(media){const writes=writeCustomerMediaStatements(db,storeId,storage,previous,1,'1',[]);for(let i=0;i<writes.length;i+=16)await db.batch(writes.slice(i,i+16));}
   await db.batch([
     db.prepare('INSERT INTO np_state_chunks(store_id,position,payload) VALUES(?,0,?)').bind(storeId,storage.manifest),
     db.prepare('INSERT INTO np_operations(store_id,operation_id,actor_uid,operation,fingerprint,revision,recorded_at) VALUES(?,?,?,?,?,1,?)').bind(storeId,'synthetic-dense-v3-seed',owner.uid,'migrate','synthetic-isolated-fixture',Date.now()),
@@ -484,6 +528,50 @@ async function seedDenseV3(db,storeId,state){
   ]);
   return storage;
 }
+
+test('explicit media migration of seeded V3 above twenty-four MiB preserves all canonical data',{skip:process.env.NP_POS_TEST_MEDIA_MIGRATION_D1!=='1'},async t=>{
+  const {proxy,db}=await capacityProxy(t),storeId=(await createStore(db,owner,'長期履歴画像移行合成検証')).store.id;
+  const fixture=denseCapacityFixture(365);fixture.customers=syntheticCustomers(fixture,1000);
+  const old=await seedDenseV3(db,storeId,fixture),usage=storeStorageUsage(old);assert.ok(usage.bytes>maxFullStateBytes);
+  const url='http://localhost/?storeId='+encodeURIComponent(storeId)+'&compactMedia=1',input={operationId:'media-large-conversion-seeded',expectedRevision:1,reason:'隔離大容量移行検証'};
+  const migrate=async()=>{const start=performance.now(),response=await proxy.dispatchFetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)}),text=await response.text();assert.equal(response.ok,true,response.ok?'':text);return {result:JSON.parse(text),elapsed:Math.round(performance.now()-start),bytes:Buffer.byteLength(text)};};
+  const first=await migrate(),current=first.result;assert.equal(current.revision,2);assert.equal(current.storage.bytes,old.totalBytes);assert.equal(current.storage.mediaCount,1000);assert.ok(current.liveScope);
+  const replay=await migrate();assert.equal(replay.result.revision,current.revision);assert.deepEqual(replay.result.state,current.state);
+  const media=await db.prepare('SELECT COUNT(*) count,COALESCE(SUM(byte_count),0) bytes FROM np_customer_media WHERE store_id=?').bind(storeId).first();assert.equal(media.count,1000);assert.equal(media.bytes,1000*photo.length);
+  const restored=await restoreFixture(t,db,storeId,{withSqlite:true,maxTicks:1000}),chunks=restored.sqlite.prepare('SELECT position,payload FROM np_state_chunks WHERE store_id=? ORDER BY position').all(storeId),sections=restored.sqlite.prepare('SELECT section,position,payload FROM np_state_sections WHERE store_id=? ORDER BY section,position').all(storeId),ledger=restored.sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(storeId);
+  const complete=decodeStoreSections(chunks,sections,current.revision,{historyRows:normalizedHistorySqliteRows(restored.sqlite,storeId),mediaRows:customerMediaSqliteRows(restored.sqlite,storeId),ledgerSourceRevision:ledger.source_revision,ledgerFormat:ledger.format_version,ledgerOmittedDays:ledger.omitted_days,allowLargeRestore:true});
+  assert.deepEqual(complete.state,fixture);assert.equal(complete.storage.totalBytes,old.totalBytes);
+  t.diagnostic(`V3 seeded ${old.totalBytes} logical bytes -> V4 same bytes, 365 days/36,865 lines, 1000 media rows, migration ${first.elapsed}ms/${first.bytes}B, replay ${replay.elapsed}ms, exact independent restore`);
+});
+
+test('seeded V4 beyond forty-eight MiB supports real scoped operations and exact independent backup restore',{skip:process.env.NP_POS_TEST_MEDIA_LARGE_D1!=='1'},async t=>{
+  const {proxy,db}=await capacityProxy(t),storeId=(await createStore(db,owner,'大容量画像分割合成D1検証')).store.id;
+  const fixture=denseCapacityFixture(830);fixture.customers=syntheticCustomers(fixture,2350);
+  fixture.customers[0].bottleKeeps=[{name:'合成ボトル',quantity:1,unit:'本',expiresAt:'2026-12-31',photo}];
+  const seeded=await seedDenseV3(db,storeId,fixture,{media:true}),seedUsage=storeStorageUsage(seeded);
+  assert.ok(seedUsage.bytes>maxNormalizedStoreBytes&&seedUsage.bytes<seedUsage.maxBytes);assert.ok(seedUsage.normalizedHistoryBytes>28*1024*1024&&seedUsage.mediaBytes>26*1024*1024);
+  const url='http://localhost/?storeId='+encodeURIComponent(storeId)+'&liveScope=1',timings={};
+  async function call(action,current){const start=performance.now(),response=await proxy.dispatchFetch(url,action?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({operationId:crypto.randomUUID(),expectedRevision:current.revision,historyRevision:current.historyRevision,command:action,liveScope:true})}:{}),text=await response.text(),value=JSON.parse(text);
+    assert.equal(response.ok,true,response.ok?'':text);timings[action?.type??'get']={ms:Math.round(performance.now()-start),bytes:Buffer.byteLength(text)};assert.ok(value.liveScope);return value;}
+  let current=await call();assert.deepEqual(current.storage,seedUsage);assert.equal(current.liveScope.closedDates.length,830);assert.ok(!current.state.customers[0].photo&&!current.state.customers[0].bottleKeeps[0].photo);
+  current=await call({type:'open',date:businessDate(),openingCash:1000},current);current=await call({type:'seat',tableIds:['a1'],guests:1,setId:'set60',customerId:fixture.customers[0].id},current);
+  const ticketId=current.state.tickets[0].id;
+  current=await call({type:'order',ticketId,items:[{menuId:'highball',quantity:2,castIds:[]}]},current);
+  current=await call({type:'settle',ticketId,payments:[{method:'cash',amount:quote(current.state,ticketId).remaining}]},current);
+  current=await call({type:'depart',ticketId},current);current=await call({type:'close',actualCash:summary(current.state).expectedCash},current);
+  assert.equal(current.liveScope.closedDates.length,831);assert.ok(current.storage.bytes>maxNormalizedStoreBytes);assert.equal(current.storage.mediaCount,2351);
+  const closedDate=current.state.day.date,lastRows=[];
+  for(const [row_kind,{name,columns}] of Object.entries(closedLedgerTables)){
+    const {results}=await db.prepare(`SELECT ${columns.join(',')} FROM ${name} WHERE store_id=? AND business_date=?`).bind(storeId,closedDate).all();for(const row of results)lastRows.push({row_kind,payload:JSON.stringify(columns.map(column=>row[column]))});
+  }
+  const day=reconstructClosedHistory(lastRows,[closedDate]).closedDays[0];assert.equal(day.ticketSnapshots[0].lines.length,2);
+  const restored=await restoreFixture(t,db,storeId,{withSqlite:true,maxTicks:1000}),recovered=await readState(restored.db,owner,storeId,undefined,{liveScope:true});
+  assert.deepEqual(recovered.state,current.state);assert.deepEqual(recovered.storage,current.storage);
+  const chunks=restored.sqlite.prepare('SELECT position,payload FROM np_state_chunks WHERE store_id=? ORDER BY position').all(storeId),sections=restored.sqlite.prepare('SELECT section,position,payload FROM np_state_sections WHERE store_id=? ORDER BY section,position').all(storeId),ledger=restored.sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(storeId);
+  const exact=decodeStoreSections(chunks,sections,current.revision,{historyRows:normalizedHistorySqliteRows(restored.sqlite,storeId),mediaRows:customerMediaSqliteRows(restored.sqlite,storeId),ledgerSourceRevision:ledger.source_revision,ledgerFormat:ledger.format_version,ledgerOmittedDays:ledger.omitted_days,allowLargeRestore:true});
+  assert.deepEqual(exact.state.closedDays,[day,...fixture.closedDays]);assert.deepEqual(exact.state.customers.map(({photo,bottleKeeps,id})=>({photo,bottleKeeps,id})),fixture.customers.map(({photo,bottleKeeps,id})=>({photo,bottleKeeps,id})));assert.equal(exact.storage.totalBytes,current.storage.bytes);
+  t.diagnostic(`V4 seeded ${seedUsage.bytes} bytes -> ${current.storage.bytes} bytes total; ${current.storage.liveBytes} nonmedia live, ${current.storage.normalizedHistoryBytes} archive, ${current.storage.mediaBytes} media/2351 photos, 831 days/83,832 lines, exact independent restoration; local Workerd HTTP ${JSON.stringify(timings)}`);
+});
 
 test('seeded forty-plus MiB V3 normalized D1 supports live scope and complete independent restoration',{skip:process.env.NP_POS_TEST_CAPACITY_LARGE_SCOPED_D1!=='1'},async t=>{
   const {proxy,db}=await capacityProxy(t),storeId=(await createStore(db,owner,'大容量合成D1検証')).store.id;
@@ -564,4 +652,50 @@ test('real local V3 near twenty-four MiB compatibility limit validates closed li
   await assert.rejects(command(db,owner,storeId,beforeRevision,{type:'importCustomers',customers:Array.from({length:100},(_,i)=>({name:`上限超過合成 ${i}`,photo}))}),{code:'store-size'});
   const latest=await readState(db,owner,storeId);assert.equal(latest.revision,beforeRevision);assert.deepEqual(latest,complete);
   t.diagnostic(`V3 near 24 MiB: ${latest.storage.bytes} total, ${latest.storage.liveBytes} live, ${latest.storage.normalizedHistoryBytes} history, 250 days, 25,250 lines; Workerd complete response ${elapsed}ms; excessive write rejected intact`);
+});
+
+// Actual Workerd/D1, V4 plus one historical register correction. The closed
+// day's ticket/line/tender rows, other day and both photos must stay exact.
+test('real V4 scoped historical register count updates only header and independently restores exact state',{skip:process.env.NP_POS_TEST_REGISTER_D1!=='1'},async t=>{
+ const {proxy,db}=await capacityProxy(t),storeId=(await createStore(db,owner,'分割レジ訂正の合成試験')).store.id;
+ const fixture=denseCapacityFixture(2);fixture.customers=syntheticCustomers(fixture,2);
+ let current=await migrateState(db,owner,storeId,{operationId:'register-v4-test-migration',snapshot:fixture});
+ current=await compactClosedHistory(db,owner,storeId,{operationId:'register-v4-test-history',expectedRevision:current.revision,reason:'隔離分割試験'});
+ current=await compactCustomerMedia(db,owner,storeId,{operationId:'register-v4-test-media',expectedRevision:current.revision,reason:'隔離写真分割試験'});
+ const fullBefore=await readState(db,owner,storeId),target=fullBefore.state.closedDays.at(-1),date=target.date;
+ const rawRows=async()=>{const all={};for(const [kind,{name,columns}] of Object.entries(closedLedgerTables))if(kind!=='days'){const {results}=await db.prepare(`SELECT ${columns.join(',')} FROM ${name} WHERE store_id=? ORDER BY 1,2,3`).bind(storeId).all();all[kind]=results;}return all;},before=await rawRows();
+ const action={type:'correctRegisterCount',date,actualCash:target.actualCash+550,reason:'隔離レジ金再確認'};
+ const started=performance.now(),result=await proxy.dispatchFetch('http://localhost/?storeId='+encodeURIComponent(storeId)+'&liveScope=1',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({operationId:'register-v4-test-adjust',expectedRevision:current.revision,historyRevision:current.historyRevision,liveScope:true,command:action})});
+ current=await result.json();assert.equal(result.ok,true,result.ok?'':JSON.stringify(current));assert.ok(current.liveScope);assert.ok(current.historyRevision>fullBefore.historyRevision);
+ const full=await readState(db,owner,storeId);assert.equal(full.state.closedDays.at(-1).actualCash,target.actualCash+550);assert.equal(full.state.closedDays.at(-1).discrepancy,target.discrepancy+550);assert.deepEqual(full.state.closedDays[0],fullBefore.state.closedDays[0]);assert.deepEqual(full.state.closedDays.at(-1).ticketSnapshots,target.ticketSnapshots);assert.deepEqual(full.state.customers,fullBefore.state.customers);assert.deepEqual(await rawRows(),before);
+ const restored=await restoreFixture(t,db,storeId);assert.deepEqual((await readState(restored,owner,storeId)).state,full.state);
+ t.diagnostic(`V4 old-day header correction and exact restoration; scoped HTTP ${Math.round(performance.now()-started)}ms including independent backup recheck`);
+});
+
+// Stress the explicit online scope on a seeded large V4 archive, not the old
+// complete-state compatibility path. All actors and data are synthetic.
+test('V4 large-scope 60 tables and 10 concurrent operators preserve exact orders and inventory',{skip:process.env.NP_POS_TEST_SCOPE_PEAK_D1!=='1'},async t=>{
+ const actors=[owner,...Array.from({length:9},(_,i)=>({uid:`scope-peak-${i}`,email:`scope-peak-${i}@example.test`}))];
+ const {proxy,db}=await capacityProxy(t,actors),storeId=(await createStore(db,owner,'大容量ピーク合成試験')).store.id;
+ for(const operator of actors.slice(1)){await inviteMember(db,owner,storeId,operator.email,'staff');await listStores(db,operator);}
+ const fixture=denseCapacityFixture(830);fixture.customers=syntheticCustomers(fixture,2350);fixture.customers[0].bottleKeeps=[{name:'合成ボトル',quantity:1,unit:'本',expiresAt:'2026-12-31',photo}];
+ fixture.archivedTables=fixture.tables;fixture.layoutAreas=Array.from({length:6},(_,i)=>`フロア${i+1}`);fixture.tables=Array.from({length:60},(_,i)=>({id:`scope-table-${i}`,name:`卓${i+1}`,area:fixture.layoutAreas[Math.floor(i/10)],capacity:4,x:(i%10)%5*2,y:Math.floor((i%10)/5)*2}));
+ const normalRecipe=createDemo('closed').menu.find(m=>m.id==='highball').recipe;fixture.menu.find(m=>m.id==='highball').recipe=normalRecipe;
+ const seeded=await seedDenseV3(db,storeId,fixture,{media:true}),base=storeStorageUsage(seeded);assert.ok(base.bytes>maxNormalizedStoreBytes);
+ const url='http://localhost/?storeId='+encodeURIComponent(storeId)+'&liveScope=1';let current=await readState(db,owner,storeId,undefined,{liveScope:true});
+ const step=async action=>current=await command(db,owner,storeId,current.revision,action,crypto.randomUUID(),{liveScope:true,historyRevision:current.historyRevision});
+ await step({type:'open',date:businessDate(),openingCash:1000});for(const table of fixture.tables)await step({type:'seat',tableIds:[table.id],guests:1,setId:'set60'});
+ const tickets=current.state.tickets.map(row=>row.id),start=current.revision,historyRevision=current.historyRevision,stockBefore=current.state.stock;
+ const durations=[];for(let round=0;round<6;round++){
+  const expectedRevision=start+round*10;
+  await Promise.all(actors.map(async(_,i)=>{
+   const began=performance.now(),res=await proxy.dispatchFetch(`${url}&actor=${i}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({operationId:`v4-peak-${round}-operator-${i}`,expectedRevision,historyRevision,allowConcurrentOrder:true,liveScope:true,command:{type:'order',ticketId:tickets[round*10+i],items:[{menuId:'highball',quantity:1,castIds:[]}]}})});
+   const json=await res.json();durations.push(performance.now()-began);assert.equal(res.ok,true,res.ok?'':JSON.stringify(json));assert.ok(json.liveScope);assert.equal(json.historyRevision,historyRevision);
+  }));
+ }
+ const saved=await readState(db,owner,storeId,undefined,{liveScope:true});assert.equal(saved.revision,start+60);assert.equal(saved.liveScope.closedDates.length,830);assert.equal(saved.storage.mediaCount,2351);
+ const lines=saved.state.tickets.flatMap(row=>row.lines).filter(row=>row.menuId==='highball');assert.equal(lines.length,60);assert.equal(new Set(lines.map(row=>row.id)).size,60);
+ for(const {stockId,quantity} of normalRecipe)assert.equal(saved.state.stock.find(row=>row.id===stockId).quantity,stockBefore.find(row=>row.id===stockId).quantity-quantity*60);
+ const audit=await db.prepare(`SELECT COUNT(*) AS count FROM np_operations o JOIN np_audit_events a ON a.store_id=o.store_id AND a.operation_id=o.operation_id AND a.revision=o.revision WHERE o.store_id=? AND o.operation='order'`).bind(storeId).first();assert.equal(audit.count,60);
+ durations.sort((a,b)=>a-b);t.diagnostic(JSON.stringify({bytes:base.bytes,days:830,media:2351,tables:60,operators:10,committedOrders:60,duplicates:0,audits:60,p50Ms:Math.round(durations[29]),p95Ms:Math.round(durations[56]),maxMs:Math.round(durations.at(-1))}));
 });

@@ -11,11 +11,14 @@ export function storageUsageModel(value){
   if(value.normalizedHistory===true&&natural(value.normalizedHistoryBytes)&&value.normalizedHistoryBytes<=value.bytes){
     result.normalizedHistory=true;result.normalizedHistoryBytes=value.normalizedHistoryBytes;
     const {liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable}=value;
+    const media=value.mediaNormalized===true;
+    if(media&&(!natural(value.mediaBytes)||!natural(value.mediaCount)||!natural(value.mediaMaxBytes)||value.mediaMaxBytes===0||(value.mediaCount===0)!==(value.mediaBytes===0)))return null;
+    const mediaBytes=media?value.mediaBytes:0;
     if(natural(liveBytes)&&natural(liveMaxBytes)&&liveMaxBytes>0&&natural(historyMaxBytes)&&historyMaxBytes>0
       &&natural(fullStateMaxBytes)&&fullStateMaxBytes>0&&typeof fullStateAvailable==='boolean'
-      &&liveBytes+value.normalizedHistoryBytes===value.bytes){
-      Object.assign(result,{liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable});
-    }
+      &&liveBytes+value.normalizedHistoryBytes+mediaBytes===value.bytes){
+      Object.assign(result,{liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable,...(media&&{mediaNormalized:true,mediaBytes,mediaCount:value.mediaCount,mediaMaxBytes:value.mediaMaxBytes})});
+    }else if(media)return null;
   }
   return result;
 }

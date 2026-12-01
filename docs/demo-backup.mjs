@@ -1,3 +1,4 @@
+import {validMenuPriceHistory} from './menu-price-history.mjs';
 import {validCalculationRuleHistory} from './calculation-settings.mjs';
 import {validCloseEvidenceSnapshot} from './close-evidence.mjs';
 import {validateStocktakeApprovalSnapshot} from './stocktake-approval.mjs';
@@ -52,7 +53,7 @@ function validateDemoSnapshot(state) {
       state[key] === undefined || identified(state[key]))) throw new Error(invalid);
   try {
     if (new Set(state.closedDays.map(({date})=>date)).size !== state.closedDays.length) throw new Error(invalid);
-    if(!validCloseEvidenceSnapshot(state)||!validCalculationRuleHistory(state))throw new Error(invalid);
+    if(!validCloseEvidenceSnapshot(state)||!validCalculationRuleHistory(state)||!validMenuPriceHistory(state))throw new Error(invalid);
     if (state.customers?.some(({anniversaries})=>!isCustomerAnniversaries(anniversaries))) throw new Error(invalid);
     parseStoreConfiguration(JSON.stringify(exportStoreConfiguration(state)));
     if (state.rolePolicy !== undefined) normalizeRolePolicy(state.rolePolicy);

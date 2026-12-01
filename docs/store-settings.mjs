@@ -1,3 +1,4 @@
+import {menuPriceDeletionBlocker} from './menu-price-history.mjs';
 import {normalizeBundleComponents,validateBundleCatalog} from './menu-bundles.mjs';
 import {isProductImage,validateProductImages} from './product-image.mjs';
 import {outstandingProcurement} from './procurement.mjs';
@@ -223,6 +224,7 @@ export function catalogDeletionBlocker(state, kind, id, menu = state.menu) {
   if (kind !== 'menu' && kind !== 'cast') return '削除する設定項目を確認してください。';
   const item = state[kind].find((entry) => entry.id === id);
   if (!item) return '削除する設定項目が見つかりません。';
+  if(kind==='menu'){const priceBlocker=menuPriceDeletionBlocker(state,id);if(priceBlocker)return priceBlocker;}
   const campaignBlocker=commissionCampaignDeletionBlocker(state,kind,id);
   if(campaignBlocker)return campaignBlocker;
   if (kind==='menu'&&menu.some(product=>product.bundleComponents?.some(component=>component.menuId===id))) return `「${item.name}」はセット商品の構成に使われているため削除できません。`;

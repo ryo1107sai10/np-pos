@@ -1,3 +1,4 @@
+import {validMenuPriceHistory,validMenuPriceCommand} from '../docs/menu-price-history.mjs';
 import {validCloseEvidenceSnapshot,sanitizeImportedCloseEvidence} from '../docs/close-evidence.mjs';
 import {stocktakeApprovalCommands,validStocktakeApprovalCommand,validateStocktakeApprovalSnapshot,sanitizeImportedStocktakes,projectStocktakeApproval} from '../docs/stocktake-approval.mjs';
 import {validIndividualCheckoutRequest,validIndividualCheckoutSnapshot} from '../docs/individual-checkout.mjs';
@@ -68,7 +69,7 @@ const roleCommands = {
     'mergeCustomers', 'linkCustomer', 'correctSettledTicketCustomer', 'correctSettledTicketCompanion', 'importCustomers', 'savePrintSettings', 'saveAccountingCsv','correctRegisterCount',
     'saveAutoExtensionSettings', 'saveCardFeeSettings', 'savePayrollDraft', 'finalizePayroll', 'savePayrollSettings',
     'savePayrollTemplate', 'assignPayrollTemplate', 'removePayrollTemplate', 'saveEmployeeProfile', 'saveAttendanceItems','savePayrollVariables',
-    'requestDailyPay', 'reviewDailyPay', 'payDailyPay', 'saveInitialSetSchedule', 'bindCastAccount', 'saveCalculationSettings','saveRolePolicy','saveCashAccounts',
+    'requestDailyPay', 'reviewDailyPay', 'payDailyPay', 'saveInitialSetSchedule', 'bindCastAccount', 'saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveRolePolicy','saveCashAccounts',
     'saveStaffPerson','saveStaffPayrollDraft','finalizeStaffPayroll','bindStaffPayrollAccount','assignStaffPayrollTemplate']),
 };
 const reasonCommands = new Set(['discount', 'cancelSettlement', 'reopenTicket', 'cancelLine', 'recordCashMovement', 'recordStockOperation',
@@ -160,6 +161,7 @@ export function verifyCommand(role, command, state, profileId) {
       && (castId === null || (typeof castId === 'string' && castId.length > 0 && castId.length <= 128 && castId === castId.trim())),
     400,'invalid-command','キャストと連携するアカウントを選択してください。');
   }
+  if(['saveMenuPrice','cancelMenuPrice'].includes(command.type))requireCondition(validMenuPriceCommand(command),400,'invalid-command','メニュー料金と適用日・変更理由を確認してください。');
   if (command.type === 'saveCalculationSettings') requireCondition(isValidCalculationSettings(command.settings)&&
     (command.effectiveFrom===undefined||validCalculationRuleDate(command.effectiveFrom))&&(command.reason===undefined||typeof command.reason==='string'&&command.reason.trim().length>0&&command.reason.length<=120),
     400,'invalid-command','会計ルールの入力内容を確認してください。');
@@ -528,6 +530,7 @@ export function projectState(state, role, actorUid, profileId) {
   }
   delete next.auditLog;
   delete next.calculationRuleHistory;
+  delete next.menuPriceHistory;
   delete next.operationalAlertReviews;
   delete next.profitInputs;
   delete next.coupons;
@@ -1027,7 +1030,7 @@ export function validateSnapshot(state) {
     }
     validateCastAttendanceSnapshot(state);
     if (state.attendanceItems !== undefined) normalizeAttendanceItems(state.attendanceItems);
-    requireCondition((state.calculationSettings === undefined || isValidCalculationSettings(state.calculationSettings))&&validCalculationRuleHistory(state),400,'invalid-snapshot',message);
+    requireCondition((state.calculationSettings === undefined || isValidCalculationSettings(state.calculationSettings))&&validCalculationRuleHistory(state)&&validMenuPriceHistory(state),400,'invalid-snapshot',message);
     requireCondition(isValidInitialSetSchedule(state.initialSetSchedule),400,'invalid-snapshot',message);
     validatePayrollCarrySnapshot(state);
     normalizedPayroll = normalizePayrollSnapshot(state);
@@ -1057,6 +1060,7 @@ export function validateSnapshot(state) {
   if (migrated.cashAccounts !== undefined) migrated.cashAccounts = normalizeCashAccounts(migrated.cashAccounts);
   if (migrated.calculationSettings !== undefined) migrated.calculationSettings = normalizeCalculationSettings(migrated.calculationSettings);
   if(migrated.calculationRuleHistory)for(const row of migrated.calculationRuleHistory.versions)row.actor={id:'imported-browser',label:'ブラウザー移行記録',role:'admin'};
+  if(migrated.menuPriceHistory)for(const book of migrated.menuPriceHistory)for(const row of book.versions)row.actor={id:'imported-browser',label:'ブラウザー移行記録',role:'admin'};
   if (normalizedPayroll !== undefined) migrated.payroll = normalizedPayroll;
   if (normalizedAttendances !== undefined) migrated.attendances = normalizedAttendances;
   if (normalizedLabor !== undefined) migrated.staffLabor = normalizedLabor;

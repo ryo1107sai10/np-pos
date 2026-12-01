@@ -26,6 +26,7 @@ export function renderWorkspaceMenu({pages, page, ready, isOpen, hasTables, stor
     {group:'店舗設定', title:'カード会計加算', glyph:'card', action:'billing-settings', id:'card'},
     {group:'店舗設定', title:'端末決済の結果確認', glyph:'card', action:'terminal-settings'},
     {group:'店舗設定', title:'税・サービス料', glyph:'wallet', action:'calculation-settings'},
+    {group:'店舗設定', title:'適用日別のメニュー料金',glyph:'clock',action:'menu-price-settings'},
     {group:'店舗設定', title:'運用設定', glyph:'settings', action:'ops-settings'},
     {group:'店舗設定', title:'役職・権限', glyph:'users', action:'role-policy'},
     {group:'店舗設定', title:'LINE通知', glyph:'bell', action:'line-notifications'},

@@ -329,6 +329,10 @@ export function renderSeatCustomerResults(state, query, selected, api) {
 }
 
 function renderSeatCustomerSuggestion(state, id, api) {
+  // A bounded cloud workspace does not contain the previous-visit history.
+  // Search/link existing customer master records, but never infer returning
+  // customer nominations or historical hints from a partial history.
+  if(api.liveOnly)return '';
   const customer = findCustomer(state, id);
   if (!canViewCustomer(customer, api)) return '';
   const {escape} = api;
@@ -364,7 +368,7 @@ function renderSeatCustomerPicker(state, api, {query, selected, label, help, sel
   const {escape} = api;
   const placeholder = state.offlineCustomerSearch ? '表示名・ふりがな' : canView(api) ? '表示名・ふりがな・電話番号' : '表示名';
   return `<fieldset class="np-seat-customer"><legend>${label}</legend>
-    ${field('顧客を検索', `<input name="customerQuery" type="search" autocomplete="off" value="${escape(query)}" placeholder="${placeholder}" maxlength="100" aria-controls="seat-customer-results">`, help)}
+    ${field('顧客を検索', `<input name="customerQuery" type="search" autocomplete="off" value="${escape(query)}" placeholder="${placeholder}" maxlength="100" aria-controls="seat-customer-results">`, help)}${api.liveOnly?'<p class="field-help">登録済みの顧客を検索できます。以前の来店履歴・指名履歴からの候補提案はこのモードでは行いません。</p>':''}
     <div id="seat-customer-results" class="np-seat-customer-results" role="group" aria-label="顧客の検索候補">${renderSeatCustomerResults(state, query, selected, api)}</div>
     <div id="seat-customer-selection" aria-live="polite">${selection}</div>
   </fieldset>`;
