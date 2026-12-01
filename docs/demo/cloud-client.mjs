@@ -1,3 +1,4 @@
+import {validAccountingRange,verifyScopedAccounting} from './scoped-accounting.mjs';
 import { getNextAutoExtensionAt } from './auto-extension.mjs';
 import { offlineCommands, offlineLimit, openOperationQueue, orderCanWait } from './offline-operations.mjs';
 import { getCastDutyMode } from './cast-duty.mjs';
@@ -1339,6 +1340,20 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       if(result?.source==='unavailable')return result;
       if(result?.source!=='indexed'||!Number.isSafeInteger(result.revision)||revision!=null&&result.revision!==revision||!Array.isArray(result.records)||result.records.length>limit||result.records.some((row,index)=>!Number.isSafeInteger(row.ordinal)||!row.movement||index>0&&row.ordinal>=result.records[index-1].ordinal))throw new CloudError('invalid-response','在庫履歴の取得結果を確認できませんでした。');
       return result;
+    },
+    async listScopedAccountingRange(range){
+      const scope=activeScope;assertScope(scope);const roleSerial=scope.roleSerial,revision=current.revision;
+      const check=()=>{assertWorkspaceUnlocked();assertScope(scope);
+        if(current.store?.role!=='admin'||current.restricted||scope.cold||scope.roleSerial!==roleSerial)throw new CloudError('forbidden','締め済み会計の出力には店舗管理者の権限が必要です。',403);
+        if(current.status!=='synced'||current.pending||current.revision!==revision||!Number.isSafeInteger(revision)||revision<=0)throw new CloudError('revision-conflict','最新の店舗データを取得してから出力してください。',409);
+      };
+      check();if(!validAccountingRange(range))throw new CloudError('ledger-accounting-invalid','366日以内の期間と出力形式を指定してください。');
+      const query=new URLSearchParams({start:range.start,end:range.end,format:range.format,revision:String(revision)});
+      const result=await request(`${storePath(scope)}/ledger/accounting-range?${query}`);check();
+      try{
+        if(!['stored','indexed'].includes(result?.source)||result.revision!==revision||current.liveScope&&result.historyRevision!==current.historyRevision)throw new Error();
+        return verifyScopedAccounting(result,range);
+      }catch{throw new CloudError('invalid-response','締め済み会計CSVの取得結果を確認できませんでした。');}
     },
     async listScopedPayrollRange(range){
       const scope=activeScope;assertScope(scope);const roleSerial=scope.roleSerial;

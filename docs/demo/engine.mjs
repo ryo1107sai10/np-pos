@@ -1,3 +1,5 @@
+import {archivedTenderCommand,validArchivedTenderCommand,archivedTenderDateAllowed,archivedTenderTargetAllowed} from './scoped-tender.mjs';
+import {archivedCashCommands,archivedCashCommandState,validArchivedCashHeader} from './archived-cash.mjs';
 import {preserveCloseEvidence} from './close-evidence.mjs';
 import {stocktakeApprovalCommands,applyStocktakeApproval,stocktakeApprovalEnabled} from './stocktake-approval.mjs';
 import {normalizeIndividualCheckout,individualCheckoutSnapshot} from './individual-checkout.mjs';
@@ -1020,6 +1022,10 @@ function correctSettledTicketPayments(state, action, now, actor) {
   const entry = findSettledCustomerTicket(state, action.ticketId);
   assert(entry, '会計済みの伝票を選んでください。');
   const { ticket, date } = entry;
+  if(archivedTenderCommand(action)){
+    const original=state.closedDays.find(day=>day.date===action.archiveDate)?.ticketSnapshots?.[action.recordOrdinal];
+    assert(validArchivedTenderCommand(action)&&archivedTenderDateAllowed(state,date)&&date===action.archiveDate&&original?.id===ticket.id&&archivedTenderTargetAllowed(state,ticket)&&archivedTenderTargetAllowed(state,original)&&JSON.stringify(ticket.payments)===JSON.stringify(original.payments)&&JSON.stringify(ticket.deposits)===JSON.stringify(original.deposits)&&JSON.stringify(ticket.settlement)===JSON.stringify(original.settlement),'締め済み伝票の支払記録を確認してください。');
+  }
   assert(!ticket.terminalPlanId,'端末結果を確認済みの会計は支払方法の帳簿訂正ができません。実返金として記録してください。');
   assert(!partialRefundsFor(state,ticket.id).length,'部分返金済みのため支払方法を訂正できません。');
   const originalTotal = getSettledTicketPaymentTotal(ticket);
@@ -1962,6 +1968,12 @@ export function previewRefundAuthorization(state,action,now=Date.now(),actor=dem
 }
 
 export function apply(state, action, now = Date.now(), actor = demoActor) {
+  const archivedCash=archivedCashCommands.includes(action?.type);
+  if(archivedCash){
+    assert(actor.role==='admin'&&!actor.profileId,'締め後の入出金訂正には店舗管理者の権限が必要です。');
+    assert(archivedCashCommandState(state,action),'締め済み入出金の元記録・関連履歴・残高を確認してください。');
+    action={...action,type:action.type==='editArchivedCashMovement'?'editCashMovement':'voidCashMovement'};
+  }
   assert(roleAllowsCommand(state,actor.role,action,actor.profileId),['saveStaffRate','savePayrollRate'].includes(action.type)
     ? '時給を変更する権限がありません。' : '店舗設定でこの役職には操作が許可されていません。');
   const authenticatedActor = {id:actor.id,label:actor.label,role:actor.role,...(actor.profileId && {profileId:actor.profileId})};
@@ -1981,7 +1993,9 @@ export function apply(state, action, now = Date.now(), actor = demoActor) {
   const audit = buildOperationAudit(state, next, auditAction, now, authenticatedActor);
   if(audit&&authorized&&needsRefundApproval(authorized.command))audit.after={...audit.after,refundApproval:{id:authorized.id,requested:authorized.history[0],reviewed:authorized.history[1],executed:refundApprovalEntry(next,authorized.id).history.at(-1)}};
   if (audit) next.auditLog = [audit, ...(next.auditLog ?? [])];
+  if(archivedCash)assert(audit,'訂正前後の入出金に変更がありません。');
   preserveCloseEvidence(state,next,auditAction,now,authenticatedActor,operationBusinessDate(state,now),audit);
+  if(archivedCash)assert(validArchivedCashHeader(next.closedDays.find(day=>day.date===action.archiveDate)),'訂正後の締め済み残高が一致しません。');
   return next;
 }
 

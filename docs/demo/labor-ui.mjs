@@ -43,18 +43,25 @@ export function renderLaborHighlights(state,filters,api) {
     <div class="ops-actions"><button type="button" class="btn btn-secondary" data-action="labor-open" data-start="${report.start}" data-end="${report.end}">${api.icon('users',16)}個人別・営業日別を表示</button></div>`);
 }
 
-function renderRoster(state,api) {
-  const {escape,yen} = api;
+function scopedLaborPage(rows,api,name){
+  if(!Number.isSafeInteger(api.page))return {rows,controls:''};
+  const pageSize=30,pages=Math.max(1,Math.ceil(rows.length/pageSize)),page=Math.max(0,Math.min(pages-1,api.page));
+  return {rows:rows.slice(page*pageSize,(page+1)*pageSize),controls:pages>1?`<div class="ops-actions"><span>${page+1} / ${pages}ページ（${rows.length}件）</span>${page>0?api.button('前のページ',`scope-staff-${name}-prev`,{id:page-1}):''}${page+1<pages?api.button('次のページ',`scope-staff-${name}-next`,{id:page+1}):''}</div>`:''};
+}
+
+export function renderStaffRoster(state,api) {
+  const {escape,yen,canEdit=true} = api;
   const {people,rates} = getStaffLabor(state);
-  return panel('勤務者台帳と時給',`<div class="ops-actions">${button('勤務者を登録','labor-person',api)}</div>
+  const page=scopedLaborPage(people,api,'roster');
+  return panel('勤務者台帳と時給',`<div class="ops-actions">${canEdit?button('勤務者を登録','labor-person',api):''}</div>
     <p class="field-help">管理者・マネージャー・スタッフ・体入を登録できます。キャストの時給は「給与・支給明細」で設定します。時給0円も登録できます。</p>
-    ${people.length ? `<ul class="cast-self-list">${people.map((person)=>{
+    ${people.length ? `<ul class="cast-self-list">${page.rows.map((person)=>{
       const history = rates.filter(({personId})=>personId === person.id).sort((a,b)=>b.effectiveDate.localeCompare(a.effectiveDate));
       return `<li><div><strong>${escape(person.name)}</strong><small>${escape(roleLabel(state,person.role,person.profileId))}${person.enabled ? '' : ' ／ 停止中'}</small>
         ${history.length ? `<details><summary>時給の履歴</summary>${history.map(({effectiveDate,hourlyRate})=>`<small>${escape(effectiveDate)}から ${yen(hourlyRate)}</small>`).join('')}</details>` : '<small>時給未登録</small>'}</div>
-        <div class="ops-actions">${button('勤務者を編集','labor-person',api,{id:person.id,glyph:'edit'})}
-        ${button('時給を登録','labor-rate',api,{id:person.id,glyph:'wallet'})}</div></li>`;
-    }).join('')}</ul>` : ''}`);
+        ${canEdit?`<div class="ops-actions">${button('勤務者を編集','labor-person',api,{id:person.id,glyph:'edit'})}
+        ${button('時給を登録','labor-rate',api,{id:person.id,glyph:'wallet'})}</div>`:''}</li>`;
+    }).join('')}</ul>` : ''}${page.controls}`);
 }
 
 export function renderLaborReport(state,filters,api) {
@@ -78,7 +85,7 @@ export function renderLaborReport(state,filters,api) {
     <div class="lr-period-exports">${report.valid && report.people.length ? button('人件費CSV','labor-export',api,{id:'summary',glyph:'download'}) : ''}
       ${report.valid && report.details.length ? button('日別勤怠CSV','labor-export',api,{id:'daily',glyph:'download'}) : ''}
       ${canPrint ? button('印刷','labor-print',api,{glyph:'printer'}) : ''}</div></section>`;
-  if (!report.valid) return `<div class="lr-view">${controls}<p class="ops-highlight" role="status">${escape(report.error)}</p>${renderRoster(state,api)}</div>`;
+  if (!report.valid) return `<div class="lr-view">${controls}<p class="ops-highlight" role="status">${escape(report.error)}</p>${renderStaffRoster(state,api)}</div>`;
   const peopleRows = report.people.map((row) => [row.personName,row.roleName,`${row.days}日`,formatLaborHours(row.minutes),
     row.hasKnownBase ? yen(row.hourlyPay) : placeholder,yen(row.extras),row.hasKnownCost ? yen(row.knownCost) : placeholder,row.issues.join('・') || '集計済み']);
   const daily = report.daily.map(({date,roleName,count,minutes})=>[date,roleName,`${count}名`,formatLaborHours(minutes)]);
@@ -95,22 +102,23 @@ export function renderLaborReport(state,filters,api) {
     ${peopleRows.length ? panel('勤務者別',table(['勤務者','役職','出勤日','勤務時間（時間）','時給分（判明分）','歩合等','人件費参考額（判明分）','確認事項'],peopleRows,api)) : ''}
     ${daily.length ? panel('営業日・役職別',table(['営業日','役職','出勤者','勤務時間（時間）'],daily,api)) : ''}
     ${attendance.length ? panel('勤怠明細',table(['営業日','役職','勤務者','勤務時間（時間）','時給','出退勤・記録元'],attendance,api)) : ''}
-    ${print ? '' : renderRoster(state,api)}</div>`;
+    ${print ? '' : renderStaffRoster(state,api)}</div>`;
 }
 
 export function renderStaffAttendance(state,api) {
   const {escape,canEdit} = api;
   const {people,attendance} = getStaffLabor(state);
   const rows = attendance.slice().sort((a,b)=>b.date.localeCompare(a.date) || b.clockInAt-a.clockInAt);
+  const page=scopedLaborPage(rows,api,'attendance');
   return `<div class="lr-view">${panel('管理者・マネージャー・スタッフ・体入の勤怠',`
     <div class="ops-actions">${canEdit && people.some(({enabled})=>enabled) ? button('勤務を記録','attendance-staff-editor',api) : ''}</div>
-    ${!people.length ? '<p class="field-help">店舗管理者が「勤怠・人件費」で勤務者を登録すると、ここで勤怠を記録できます。</p>' : ''}
-    ${rows.length ? `<ul class="cast-self-list">${rows.map((row)=>`<li><div><strong>${escape(row.personName)}</strong>
+    ${!people.length ? '<p class="field-help">店舗管理者が勤務者台帳で勤務者を登録すると、ここで勤怠を記録できます。</p>' : ''}
+    ${rows.length ? `<ul class="cast-self-list">${page.rows.map((row)=>`<li><div><strong>${escape(row.personName)}</strong>
       <small>${escape(row.roleName)} ／ ${escape(row.date)}</small><small>${time(row.clockInAt)} 〜 ${row.clockOutAt === null ? '勤務中' : time(row.clockOutAt)} ／ 休憩 ${row.breakMinutes}分</small>
       ${row.clockOutAt !== null && row.timeUnitMinutes > 1 ? `<small>集計 ${row.minutes}分 ／ ${row.timeUnitMinutes}分単位</small>` : ''}
       ${row.voidedAt ? `<small>取消済み　${escape(row.voidReason)}</small>` : ''}</div>
       ${canEdit && !row.voidedAt ? `<div class="ops-actions">${button('勤務を訂正','attendance-staff-editor',api,{id:row.id,glyph:'edit'})}
-        ${button('勤務を取消','attendance-staff-void',api,{id:row.id,glyph:'x'})}</div>` : ''}</li>`).join('')}</ul>` : ''}`)}</div>`;
+        ${button('勤務を取消','attendance-staff-void',api,{id:row.id,glyph:'x'})}</div>` : ''}</li>`).join('')}</ul>` : ''}${page.controls}`)}</div>`;
 }
 
 export function renderStaffPersonForm(state,person,api) {
