@@ -1,16 +1,21 @@
 import {test,expect} from '@playwright/test';
 import {apply,businessDate,createDemo,quote,summary} from '../../docs/engine.mjs';
+import {readFile} from 'node:fs/promises';
+import {liveScopeCommands} from '../../docs/live-scope.mjs';
+import {demoClosedPeriod} from '../../docs/closed-period.mjs';
+import {demoClosedLedgerPage} from '../../docs/archive-history-ui.mjs';
+import {projectState} from '../policy.mjs';
 const uid='v3-order-test',storeId='v3-store',actor={id:uid,label:'合成管理者',role:'admin'};
 const mib=1024*1024;
 const normalStorage={bytes:20*mib,maxBytes:24*mib,warning:true,normalizedHistory:true,normalizedHistoryBytes:8*mib,liveBytes:12*mib,liveMaxBytes:16*mib,historyMaxBytes:16*mib,fullStateMaxBytes:24*mib,fullStateAvailable:true};
-async function mockCloud(page,baseURL,{state:stateHandler,commands,archive,ledger,inventory}){
+async function mockCloud(page,baseURL,{state:stateHandler,commands,archive,ledger,inventory,role='admin'}){
  await page.addInitScript(({uid,storeId})=>localStorage.setItem('np-pos.cloud-workspace.v1',JSON.stringify({uid,id:storeId})),{uid,storeId});
  await page.route('**/*',async route=>{
   const u=new URL(route.request().url()),json=(body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
   if(u.hostname==='www.gstatic.com'&&u.pathname.endsWith('firebase-app.js'))return route.fulfill({contentType:'text/javascript',headers:{'access-control-allow-origin':'*'},body:'export const getApps=()=>[];export const initializeApp=()=>({});'});
   if(u.hostname==='www.gstatic.com'&&u.pathname.endsWith('firebase-auth.js'))return route.fulfill({contentType:'text/javascript',headers:{'access-control-allow-origin':'*'},body:`const user={uid:${JSON.stringify(uid)},email:'test@example.test',emailVerified:true,getIdToken:async()=> 'test-only'};const auth={currentUser:user};export const getAuth=()=>auth;export const onAuthStateChanged=(auth,fn)=>{queueMicrotask(()=>fn(user));return ()=>{};};`});
   if(u.origin!==baseURL)return route.abort();if(u.pathname==='/cloud-config.mjs')return route.fulfill({contentType:'text/javascript',body:`export const cloudConfig={firebase:{projectId:'mock-project',apiKey:'test-only'},apiBase:${JSON.stringify(baseURL+'/_v3-test')},providers:[]};`});
-  if(u.pathname==='/_v3-test/api/stores')return json({stores:[{id:storeId,name:'分割保存テスト店',role:'admin',hasState:true}]});
+  if(u.pathname==='/_v3-test/api/stores')return json({stores:[{id:storeId,name:'分割保存テスト店',role,hasState:true}]});
   if(u.pathname.endsWith('/events'))return json({kind:'idle',cursor:Number(u.searchParams.get('after'))});
   if(u.pathname.endsWith('/state'))return json(stateHandler(u));
   if(u.pathname.endsWith('/commands'))return commands?json(commands(route.request().postDataJSON())):json({error:{code:'forbidden',message:'閲覧専用'}},403);
@@ -51,4 +56,41 @@ test('oversize read-only response displays exact archive pages without fake sale
  await modal.getByRole('button',{name:'保存方式の事前確認'}).click();await expect(modal).toContainText('営業中・設定等');await expect(modal).toContainText('全体取得は上限を超えています');
  await modal.getByRole('button',{name:'閉じる',exact:true}).click();await page.getByRole('button',{name:'在庫履歴を分割表示',exact:true}).click();await expect(modal).toContainText('合成の在庫品目');await expect(modal.locator('[name=inventoryLedgerStock] option')).toHaveCount(1);
  expect(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
+});
+
+test('mobile scoped cloud serves live ordering and closes without loading historical snapshot; exact period CSV stays separate',async({page,baseURL})=>{
+ let at=Date.now()-86400000,current=createDemo('closed',at),revision=30,historyRevision=20;
+ const step=command=>{current=apply(current,command,at++,actor);};step({type:'open',date:businessDate(at),openingCash:20000});step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const id=current.tickets.at(-1).id;step({type:'settle',ticketId:id,payments:[{method:'cash',amount:quote(current,id).remaining}]});step({type:'depart',ticketId:id});step({type:'close',actualCash:summary(current).expectedCash});
+ const prior=current.closedDays[0];current.controls={...current.controls,register:{...current.controls?.register,openingMode:'previous'}};
+ const storage={...normalStorage,maxBytes:64*mib,bytes:30*mib,normalizedHistoryBytes:20*mib,liveBytes:10*mib,historyMaxBytes:56*mib,fullStateAvailable:false};
+ const scopes=[],commands=[],periods=[],ledgerRevisions=[];
+ const response=()=>({role:'admin',revision,historyRevision,storage,state:{...current,closedDays:[],floorMonthSales:null},liveScope:{commands:[...liveScopeCommands],closedDates:current.closedDays.map(x=>x.date),openingCashHints:[{date:current.closedDays[0].date,actualCash:current.closedDays[0].actualCash}]}});
+ await mockCloud(page,baseURL,{state:u=>{scopes.push(u.searchParams.toString());return response();},commands:body=>{commands.push(body);expect(body.expectedRevision).toBe(revision);expect(body.historyRevision).toBe(historyRevision);current=apply(current,body.command,Date.now(),actor);delete current.auditLog;revision++;if(body.command.type==='close')historyRevision=revision;return response();},ledger:u=>{const start=u.searchParams.get('start'),end=u.searchParams.get('end');if(u.pathname.endsWith('/ledger/period')){periods.push(u.pathname);return {...demoClosedPeriod(current,{start,end}),source:'indexed',revision:historyRevision};}ledgerRevisions.push(u.searchParams.get('revision'));return {...demoClosedLedgerPage(current,{date:u.pathname.split('/').at(-1),kind:u.searchParams.get('kind'),record:Number(u.searchParams.get('record'))}),source:'indexed',revision:historyRevision};}});
+ await page.setViewportSize({width:390,height:844});await page.goto('/#reports');await expect(page.getByRole('heading',{name:'営業限定モード（履歴は分割取得）'})).toBeVisible();
+ expect(new URL(page.url()).hash).toBe('#floor');await expect(page.getByText('取得不可',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'レイアウト編集',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'メニューを開く'}).click();await expect(page.getByRole('navigation',{name:'すべての機能'}).getByRole('button',{name:'日報',exact:true})).toHaveCount(0);await page.getByRole('button',{name:'メニューを閉じる'}).click();
+ await page.getByRole('button',{name:'開店する',exact:true}).click();const modal=page.locator('#dialog');await expect(modal.locator('[name=openingCash]')).toHaveValue(String(prior.actualCash));await modal.getByRole('button',{name:'開店を確定'}).click();await expect(modal).not.toBeVisible();
+ await page.getByRole('button',{name:/A-01 空席/}).click();await expect(modal.locator('[name=customerQuery]')).toHaveCount(0);await modal.getByRole('button',{name:'来店を確定'}).click();await expect(modal).not.toBeVisible();
+ await page.getByRole('button',{name:'注文',exact:true}).click();await modal.getByRole('button',{name:'ドリンク',exact:true}).click();await modal.locator('button.product[data-id=highball]').click();await modal.locator('[name=quantity]').fill('1');await modal.getByRole('button',{name:'注文を確定',exact:true}).click();await expect(modal).not.toBeVisible();await expect(page.locator('.detail')).toContainText('ハイボール');
+ await page.getByRole('button',{name:'会計へ進む',exact:true}).click();await modal.getByRole('button',{name:'会計を確定',exact:true}).click();await expect(modal).not.toBeVisible();
+ await page.getByRole('button',{name:'退店・卓を解放',exact:true}).click();await modal.getByRole('button',{name:'退店・卓を解放',exact:true}).click();await expect(modal).not.toBeVisible();
+ const closeDetails=page.getByRole('button',{name:'伝票詳細を閉じる',exact:true});if(await closeDetails.isVisible())await closeDetails.click();
+ await page.getByRole('button',{name:'閉店処理',exact:true}).click();await modal.getByRole('button',{name:'レジ金確認へ進む'}).click();await modal.locator('[name=actualCash]').fill(String(summary(current).expectedCash));await modal.getByRole('button',{name:'閉店を確定',exact:true}).click();await expect(modal).not.toBeVisible();
+ expect(new URL(page.url()).hash).toBe('#floor');expect(commands.map(x=>x.command.type)).toEqual(['open','seat','order','settle','depart','close']);expect(commands.every(x=>x.liveScope===true&&x.allowConcurrentOrder===(x.command.type==='order'?true:undefined)&&x.liveOrderPatch===undefined)).toBeTruthy();expect(scopes.every(q=>q.includes('liveScope=1')&&!q.includes('liveOrderPatch'))).toBeTruthy();
+ await page.getByRole('button',{name:'締め済み期間集計',exact:true}).click();await expect(modal.getByRole('heading',{name:'締め済み期間集計',exact:true})).toBeVisible();await modal.locator('[name=archiveStart]').fill(prior.date);await modal.locator('[name=archiveEnd]').fill(current.day.date);await modal.getByRole('button',{name:'期間集計',exact:true}).click();await expect(modal).toContainText('2営業日');
+ const [download]=await Promise.all([page.waitForEvent('download'),modal.getByRole('button',{name:'締め済み日別CSV',exact:true}).click()]);expect(download.suggestedFilename()).toMatch(/np-pos-closed-period.*\.csv/);
+ const csv=await readFile(await download.path(),'utf8');expect(csv).toContain(prior.date);expect(csv).toContain(current.day.date);expect(csv).not.toContain('売掛');expect(periods.every(path=>path.endsWith('/ledger/period'))).toBeTruthy();
+ await modal.getByText('日別の売上・受取・経費',{exact:true}).click();await modal.getByRole('button',{name:prior.date,exact:true}).click();await expect(modal).toContainText('締め済み伝票の詳細');await expect(modal.locator('tbody tr')).toHaveCount(1);expect(ledgerRevisions).toEqual([String(historyRevision),String(historyRevision)]);await modal.getByRole('button',{name:'期間集計へ戻る',exact:true}).click();await expect(modal).toContainText('2営業日');
+ expect(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
+});
+
+test('staff scoped mobile floor supports authorized order, not manager history, close or hidden sales',async({page,baseURL})=>{
+ let current=createDemo('live'),revision=70;current.rolePolicy={...current.rolePolicy,staff:{label:'スタッフ',disabled:['reports']}};
+ const commands=[],requests=[];const result=()=>({role:'staff',revision,historyRevision:60,state:{...projectState(current,'staff',uid),floorMonthSales:null},liveScope:{commands:['seat','order','settle','depart','move','extend'],closedDates:[],openingCashHints:[]}});
+ await mockCloud(page,baseURL,{role:'staff',state:u=>{requests.push(u.searchParams.toString());return result();},commands:body=>{commands.push(body);current=apply(current,body.command,Date.now(),{...actor,role:'staff'});revision++;return result();}});
+ await page.setViewportSize({width:390,height:844});await page.goto('/#floor');await expect(page.getByRole('heading',{name:'営業限定モード（履歴は分割取得）'})).toBeVisible();
+ for(const label of ['閉店処理','締め済み履歴を分割表示','締め済み期間集計','在庫履歴を分割表示','レイアウト編集'])await expect(page.getByRole('button',{name:label,exact:true})).toHaveCount(0);
+ await expect(page.getByText('月間売上',{exact:true})).toHaveCount(0);await expect(page.getByText('営業売上',{exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:/A-01 利用中/}).click();await page.getByRole('button',{name:'注文',exact:true}).click();const modal=page.locator('#dialog');await modal.getByRole('button',{name:'ドリンク',exact:true}).click();await modal.locator('button.product[data-id=highball]').click();await modal.locator('[name=quantity]').fill('1');await modal.getByRole('button',{name:'注文を確定',exact:true}).click();await expect(modal).not.toBeVisible();await expect(page.locator('.detail')).toContainText('ハイボール');
+ expect(commands[0]).toMatchObject({liveScope:true,historyRevision:60,expectedRevision:70,allowConcurrentOrder:true});expect(requests.every(q=>q.includes('liveScope=1'))).toBeTruthy();
 });

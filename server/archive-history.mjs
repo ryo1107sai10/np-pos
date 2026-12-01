@@ -56,6 +56,27 @@ export function archiveIndexStatements(db,storeId,next,previous,storage,previous
   return statements;
 }
 
+// Append-only companion to the authoritative ledger write. The old indexed
+// rows are deliberately untouched; all conditions are fenced by the command
+// transaction. Duplicated dates fail atomically via the existing primary keys.
+export function appendArchiveIndexStatements(db,storeId,next,storage,previousStorage,revision,condition,conditionArgs){
+  const date=storage?.appendedExternalDate;
+  requireCondition(storage?.format===3&&storage.historyOmitted===true&&previousStorage?.historyOmitted===true&&isReportDate(date)&&
+    next?.closedDays?.length===1&&next.closedDays[0].date===date&&next.day?.status==='closed'&&next.day.date===date&&
+    previousStorage.archiveSourceRevision===revision-1&&Number.isSafeInteger(previousStorage.archiveRevision)&&
+    !previousStorage.externalEntry?.dates?.includes(date),409,'history-scope','締め履歴の追加条件を確認してください。');
+  const projection=buildArchiveProjection(next),entry=projection.entries.get(date);
+  requireCondition(entry&&projection.unindexedDays===0,422,'history-append-unavailable','締め済み営業日の索引を確認してください。');
+  const statements=[prepared(db,`INSERT INTO np_archive_days (store_id,business_date,summary) SELECT ?,?,? WHERE ${condition}`,
+    storeId,date,JSON.stringify(entry.day),...conditionArgs)];
+  for(const data of batches(entry.tickets.map(ticket=>[date,ticket.ordinal,JSON.stringify(ticket)])))statements.push(prepared(db,
+    `INSERT INTO np_archive_tickets (store_id,business_date,ordinal,summary) SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?) WHERE ${condition}`,
+    storeId,data,...conditionArgs));
+  statements.push(prepared(db,`UPDATE np_archive_projection SET source_revision=?,archive_revision=? WHERE store_id=? AND ${condition}`,
+    revision,revision,storeId,...conditionArgs));
+  return statements;
+}
+
 // During isolation restore the projection is generated from verified canonical
 // data in the outer transaction (do not back up or trust derived summary rows).
 export function rebuildArchiveIndex(sqlite,storeId,state,revision){

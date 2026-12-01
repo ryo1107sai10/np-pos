@@ -1,4 +1,5 @@
 import {isReportDate} from './report-period.mjs';
+import {encodeCsv} from './csv-file.mjs';
 
 // Fixed whitelist: no customer details, notes, accounts receivable or inferred
 // values. Day receipts are saved combined payment + deposit totals.
@@ -7,6 +8,10 @@ export const closedPeriodFields=Object.freeze({
   expenses:'expenses',cashIn:'cashIn',cashOut:'cashOut',openingCash:'openingCash',expectedCash:'expectedCash',actualCash:'actualCash',discrepancy:'discrepancy',
 });
 export const maxClosedPeriodDays=366;
+export const closedPeriodColumns=Object.freeze([
+  ['sales','確定売上'],['guests','人数'],['tickets','組数'],['cash','現金受取'],['card','カード受取'],['qr','QR決済受取'],
+  ['expenses','経費'],['cashIn','入金'],['cashOut','出金'],['openingCash','開始現金'],['expectedCash','理論残高'],['actualCash','実残高'],['discrepancy','現金差異'],
+]);
 const signed=new Set(['expectedCash','discrepancy']);
 const nonAdditive=new Set(['openingCash','expectedCash','actualCash','discrepancy']);
 export function validClosedPeriodRange(start,end){return isReportDate(start)&&isReportDate(end)&&start<=end&&
@@ -33,4 +38,28 @@ export function demoClosedPeriod(state,{start,end}){
   if(!dates.every(isReportDate)||new Set(dates).size!==dates.length)throw new Error('旧履歴に日付不明または重複があります。対象範囲を確定できないため集計しません。');
   const rows=history.filter(day=>day.date>=start&&day.date<=end).map(projectClosedPeriodDay).sort((a,b)=>b.date.localeCompare(a.date));
   return {source:'demo',revision:0,...aggregateClosedPeriod(rows,start,end)};
+}
+
+// A dedicated CSV, not the full daily/freee accounting export. Blank means the
+// field was not available. No receipts, names, notes or synthetic totals are
+// embedded, and only a verified range's daily records can be exported.
+export function buildClosedPeriodCsv(result,storeName){
+  if(!result||!['indexed','demo'].includes(result.source)||!Number.isSafeInteger(result.revision)||result.revision<0)throw new Error('履歴の取得結果を確認してください。');
+  const verified=aggregateClosedPeriod(result.rows,result.start,result.end);
+  if(!verified.days||verified.days!==result.days)throw new Error('書き出しできる締め済み営業日がありません。');
+  return encodeCsv([
+    ['営業日','店舗名','集計開始営業日','集計終了営業日','履歴版','集計範囲（締め済み営業日のみ）',...closedPeriodColumns.map(([,label])=>label)],
+    ...verified.rows.map(row=>[row.date,storeName,result.start,result.end,result.revision,result.source==='demo'?'デモ（取得時点）':'クラウド（取得時点）',...closedPeriodColumns.map(([field])=>row[field])]),
+  ]);
+}
+
+export function closedPeriodSelection(interval,latest){
+  let start=interval?.start,end=interval?.end;
+  if(interval?.mode==='day'){start=end=interval.date||latest;}
+  if(interval?.mode==='month'){
+    start=`${interval.month??latest?.slice(0,7)}-01`;
+    if(isReportDate(start)){const last=new Date(start);last.setUTCMonth(last.getUTCMonth()+1,0);end=last.toISOString().slice(0,10);}
+  }
+  if(validClosedPeriodRange(start,end))return {start,end,valid:true};
+  return {start:isReportDate(start)?start:'',end:isReportDate(end)?end:'',valid:false};
 }

@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {apply,createDemo,quote,summary,exportStoreConfiguration,parseStoreConfiguration} from '../docs/engine.mjs';
+import {getCalculationSettings,validCalculationRuleHistory,calculationRuleAt} from '../docs/calculation-settings.mjs';
+import {validateSnapshot,projectState,verifyCommand} from '../server/policy.mjs';
+import {writeDemoBackup,readDemoBackup} from '../docs/demo-backup.mjs';
+const date='2026-11-30',nextDate='2026-12-01',laterDate='2026-12-03',now=Date.parse(date+'T21:00:00+09:00'),next=now+86400000;
+const actor={id:'rule-admin',label:'設定担当者',role:'admin'},manager={id:'manager',label:'店長',role:'manager'};
+const run=(s,a,at=now,who=actor)=>apply(s,a,at,who);
+const settings=(s,value,date,reason='変更理由')=>({type:'saveCalculationSettings',settings:{...getCalculationSettings(s),...value},effectiveFrom:date,reason});
+const seat=(s,tableIds,at=now)=>run(s,{type:'seat',tableIds,guests:1,setId:'set60'},at);
+const closeAll=(s,at=now)=>{for(const t of s.tickets){s=run(s,{type:'settle',ticketId:t.id,payments:[{method:'cash',amount:quote(s,t.id).remaining}]},at);s=run(s,{type:'depart',ticketId:t.id},at);}return run(s,{type:'close',actualCash:summary(s).expectedCash},at);};
+test('future rules, same-date supersession and immediate settings only affect new tickets; active day remains frozen across clock midnight',async()=>{
+ let s=run(createDemo('closed',now),{type:'open',date,openingCash:20000});s=seat(s,['a1']);const first=s.tickets[0],firstQuote=quote(s,first.id),initial=getCalculationSettings(s);
+ s=run(s,settings(s,{serviceRateBps:1000,priceMode:'inclusive'},nextDate,'明日の設定'),now+1);assert.deepEqual(getCalculationSettings(s),initial);assert.equal(s.calculationRuleHistory.versions.length,1);const originalFuture=structuredClone(s.calculationRuleHistory.versions[0]);
+ s=run(s,settings(s,{serviceRateBps:3000,taxRounding:'ceil'},nextDate,'明日の予定を差し替え'),now+2);assert.deepEqual(s.calculationRuleHistory.versions[0],originalFuture);assert.equal(s.calculationRuleHistory.versions[1].actor.id,actor.id);
+ s=seat(s,['a2'],now+3);assert.deepEqual(s.tickets[1].calculationSettings,initial);
+ s=run(s,settings(s,{serviceRateBps:1500},date,'本日の新規客'),now+4);s=seat(s,['a3'],now+5);assert.equal(s.tickets[2].calculationSettings.serviceRateBps,1500);assert.deepEqual(quote(s,first.id),firstQuote);assert.deepEqual(s.tickets[1].calculationSettings,initial);
+ assert.throws(()=>run(s,settings(s,{serviceRateBps:1},'2026-11-29'),now+6),/過去の営業日/);assert.throws(()=>run(s,settings(s,{serviceRateBps:1},nextDate),now+6,manager),/店舗管理者/);assert.throws(()=>verifyCommand('manager',settings(s,{serviceRateBps:1},nextDate),s),/権限/);
+ s=closeAll(s,now+10);const closed=structuredClone(s.closedDays[0].ticketSnapshots);s=run(s,{type:'open',date:nextDate,openingCash:20000},next);assert.equal(getCalculationSettings(s).serviceRateBps,3000);assert.equal(getCalculationSettings(s).taxRounding,'ceil');assert.equal(s.calculationRuleHistory.appliedDate,nextDate);assert.equal(s.auditLog[0].after.effectiveFrom,nextDate);
+ s=seat(s,['a1'],next+1);assert.equal(s.tickets[0].calculationSettings.serviceRateBps,3000);assert.deepEqual(s.closedDays[0].ticketSnapshots,closed);assert.equal(calculationRuleAt(s.calculationRuleHistory,nextDate).reason,'明日の予定を差し替え');assert.ok(validCalculationRuleHistory(s));validateSnapshot(s);assert.equal(projectState(s,'staff','staff').calculationRuleHistory,undefined);
+ const restored=await readDemoBackup(await writeDemoBackup(s));assert.deepEqual(restored.snapshot.calculationRuleHistory,s.calculationRuleHistory);const changed=structuredClone(s);changed.calculationRuleHistory.versions[1].settings.serviceRateBps=1;assert.throws(()=>validateSnapshot(changed),/営業データ/);
+});
+test('public configuration transfer includes future effective settings but not private rule history or actors; import records local provenance',()=>{
+ let s=run(createDemo('closed',now),settings(createDemo('closed',now),{serviceRateBps:1000},date));s=run(s,settings(s,{serviceRateBps:2300},laterDate),now+1);s=run(s,settings(s,{serviceRateBps:2800},laterDate),now+2);const file=exportStoreConfiguration(s);
+ assert.equal(file.calculationRuleHistory,undefined);assert.deepEqual(file.calculationSchedule.map(row=>[row.effectiveFrom,row.settings.serviceRateBps]),[[laterDate,2800]]);assert.equal(JSON.stringify(file).includes(actor.id),false);
+ const parsed=parseStoreConfiguration(JSON.stringify(file));let target=run(createDemo('closed',now),{type:'importStoreConfiguration',configuration:parsed},now+3);assert.equal(target.calculationRuleHistory.versions[0].source,'configuration');assert.equal(getCalculationSettings(target).serviceRateBps,1000);target=run(target,{type:'open',date:laterDate,openingCash:20000},next+172800000);assert.equal(getCalculationSettings(target).serviceRateBps,2800);
+ assert.throws(()=>run(createDemo('closed',next+4*86400000),{type:'importStoreConfiguration',configuration:parsed},next+4*86400000),/適用日が過ぎ/);
+ assert.throws(()=>parseStoreConfiguration(JSON.stringify({...file,calculationSchedule:[file.calculationSchedule[0],file.calculationSchedule[0]]})),/適用開始日/);
+});

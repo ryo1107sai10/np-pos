@@ -43,8 +43,8 @@ function renderLedger(modal,{escape,yen,button}){
   const more=result?.nextAfter==null?'':button('次の30件','archive-ledger-more',{tone:'primary'});
   const prev=result&&ledger.trail?.length?button('前の30件','archive-ledger-prev',{tone:'quiet'}):'';
   const page=result?`<p class="form-hint" role="status">ページ ${(ledger.trail?.length??0)+1} ／ 保存版 ${escape(result.revision)}</p>`:'';
-  const back=button('伝票概要へ','archive-ledger-back',{tone:'quiet'});
-  const reload=modal.failed?button('履歴を再取得','archive-ledger-reload',{tone:'primary'}):'';
+  const back=button(modal.periodLedger?'期間集計へ戻る':'伝票概要へ','archive-ledger-back',{tone:'quiet'});
+  const reload=modal.failed&&!modal.periodLedger?button('履歴を再取得','archive-ledger-reload',{tone:'primary'}):'';
   if(ledger.kind==='tickets'){
     const rows=(result?.records??[]).map(record=>[count(record.number),escape(record.kind==='cancellation'?statuses.cancelled:statuses[record.status]??'不明'),money(record.totalYen),button('明細を確認','archive-ledger-detail',{id:record.ordinal,tone:'quiet'})]);
     return `${intro}${info}${page}${failed}${header&&!header.ticketSnapshotsPresent?'<p class="notice">旧日報には元伝票配列がありません。</p>':''}${rows.length?table(['伝票番号','状態','確定金額','詳細'],rows):modal.failed?'':'<p class="notice">取得できる伝票明細はありません。</p>'}
@@ -69,7 +69,7 @@ function renderCapacity(modal,{escape,button}){
   const reasons={'already-normalized':'正規化台帳を締め済み履歴の保存元として使用しています。','owner-required':'保存方式の変更は店舗作成者に限定されます。','no-history':'締め済み営業日がありません。','store-open':'営業を閉店してから適合検査を実行してください。','unsupported':'分割保存に適合しない旧履歴または容量超過があります。元データは保持されています。','eligible':'分割保存に必要な形式の検査に合格しました。実際の切替はバックアップと隔離検証後に管理者が実施します。','demo-estimate':'これは端末内のデモデータの概算です。実際のクラウド保存方式の適合検査・切替は行いません。'};
   const split=capacity?.normalized===true&&Number.isSafeInteger(capacity.liveBytes)&&Number.isSafeInteger(capacity.liveMaxBytes)&&Number.isSafeInteger(capacity.historyMaxBytes);
   const count=capacity?.closedDays===null?'件数の全取得を省略':`${escape(capacity?.closedDays??'—')}日`;
-  const splitRows=split?`<dl class="lr-money-list"><div><dt>営業中・設定等</dt><dd>${size(capacity.liveBytes)} / ${size(capacity.liveMaxBytes)}</dd></div><div><dt>締め済み正規化履歴</dt><dd>${size(capacity.historyBytes)} / ${size(capacity.historyMaxBytes)}</dd></div><div><dt>全データ（論理容量）</dt><dd>${size(capacity.aggregateBytes)} / ${size(capacity.maxBytes)}</dd></div><div><dt>全体取得の上限</dt><dd>${size(capacity.fullStateMaxBytes)}</dd></div></dl>${capacity.fullStateAvailable===false?'<p class="notice">全体取得は上限を超えています。履歴の分割閲覧のみ可能です。</p>':''}`:'';
+  const splitRows=split?`<dl class="lr-money-list"><div><dt>営業中・設定等</dt><dd>${size(capacity.liveBytes)} / ${size(capacity.liveMaxBytes)}</dd></div><div><dt>締め済み正規化履歴</dt><dd>${size(capacity.historyBytes)} / ${size(capacity.historyMaxBytes)}</dd></div><div><dt>全データ（論理容量）</dt><dd>${size(capacity.aggregateBytes)} / ${size(capacity.maxBytes)}</dd></div><div><dt>全体取得の上限</dt><dd>${size(capacity.fullStateMaxBytes)}</dd></div></dl>${capacity.fullStateAvailable===false?`<p class="notice">全体取得は上限を超えています。${modal.liveScope?'履歴は分割閲覧し、営業限定モードで対応操作を行います。':'履歴の分割閲覧のみ可能です。'}</p>`:''}`:'';
   return `<div class="panel" style="margin-top:12px"><h3>締め済み履歴の保存方式</h3><p class="form-hint">履歴の重複保存を分離できるかを確認します。データは変更しません。</p><div class="actions">${button('保存方式の事前確認','archive-storage-check',{tone:'quiet'})}</div>${modal.capacityError?`<p class="notice" role="alert">${escape(modal.capacityError)}</p>`:''}${capacity?`<p role="status">締め済み営業日 ${count} ／ 履歴 ${size(capacity.historyBytes)} ／ 全データ ${size(capacity.aggregateBytes)}</p>${splitRows}<p class="form-hint">${escape(reasons[capacity.reason]??'最新の保存状態を確認してください。')}</p><p class="form-hint">全状態の取得には引き続き容量制限があります。データの削除は不要です。</p>`:''}</div>`;
 }
 
@@ -82,11 +82,11 @@ function renderPeriod(modal,{escape,yen,button}){
   const format=(key,value)=>value==null?'—':key==='guests'||key==='tickets'?escape(value):yen(value);
   const page=Number.isSafeInteger(modal.periodPage)&&modal.periodPage>=0?modal.periodPage:0;
   const rows=result.rows.slice(page*30,(page+1)*30);
-  const table=(fields)=>`<table class="np-history-table"><thead><tr><th scope="col">営業日</th>${fields.map(([,label])=>`<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr><td data-label="営業日">${escape(row.date)}</td>${fields.map(([key,label])=>`<td data-label="${label}">${format(key,row[key])}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+  const table=(fields,details=false)=>`<table class="np-history-table"><thead><tr><th scope="col">営業日</th>${fields.map(([,label])=>`<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr><td data-label="営業日">${details?button(escape(row.date),'archive-period-detail',{id:row.date,tone:'quiet'}):escape(row.date)}</td>${fields.map(([key,label])=>`<td data-label="${label}">${format(key,row[key])}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
   return `<section class="panel" style="margin-top:12px"><h3>締め済み期間集計</h3><p>${escape(result.start)} 〜 ${escape(result.end)} ／ ${escape(result.days)}営業日 ／ 履歴版 ${escape(result.revision)}</p>
     <p class="form-hint">訂正後の締め済み集計から取得しています。返金・取消の履歴は重複加算しません。受取額は保存された決済・前受の合計で、返金後の売上とは別です。営業中の金額や当初の締め証跡は含みません。</p>
     ${result.days?`<dl class="lr-money-list">${labels.map(([key,label])=>`<div><dt>${label}</dt><dd>${format(key,result.totals[key])}${result.missing[key]?`（${escape(result.missing[key])}日 不明）`:''}</dd></div>`).join('')}</dl><p class="form-hint">未保存・不正な集計値は「—」です。欠損日を0とはみなさず、該当項目の合計は表示しません。レジ残高は日別値のみで合算しません。</p>
-    <details><summary>日別の売上・受取・経費</summary>${table(labels)}</details><details><summary>日別のレジ残高</summary>${table(register)}</details>
+    <div class="actions">${button('締め済み日別CSV','archive-period-csv',{tone:'primary'})}</div><p class="form-hint">取得時点の全対象日（表示ページに限定しません）を書き出します。不明値は空欄、freee用CSVとは別形式です。日別一覧の営業日を選ぶと同じ履歴版の伝票を確認できます。</p><details><summary>日別の売上・受取・経費</summary>${table(labels,true)}</details><details><summary>日別のレジ残高</summary>${table(register)}</details>
     <p>日別ページ ${page+1} / ${Math.ceil(result.days/30)}</p><div class="actions">${page?button('前の30日','archive-period-prev',{tone:'quiet'}):''}${(page+1)*30<result.days?button('次の30日','archive-period-next',{tone:'quiet'}):''}</div>`:'<p class="notice">対象の確定済み営業日がありません。売上が0円だったという意味ではありません。</p>'}</section>`;
 }
 
@@ -98,7 +98,7 @@ export function renderArchiveHistory(modal,{escape,yen,button}){
   const table=(headers,rows)=>`<table class="np-history-table"><thead><tr>${headers.map(label=>`<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map((value,index)=>`<td data-label="${headers[index]}">${value}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
   const failed=modal.failed?`<p class="notice" role="alert">${escape(modal.failed)}</p>`:'';
   const busy=modal.loading===true;
-  const intro=`<p class="form-copy">締め済み営業日と伝票の金額概要を30件ずつ確認できます。個人情報は含まれません。${modal.historyReadOnly?'営業データ全体は未取得ですが、締め済みの限定期間（366日以内）は索引から集計できます。営業操作はできません。':'正式な帳票は従来の伝票履歴と日報で確認してください。'}</p>`;
+  const intro=`<p class="form-copy">締め済み営業日と伝票の金額概要を30件ずつ確認できます。個人情報は含まれません。${modal.historyReadOnly?'営業データ全体は未取得ですが、締め済みの限定期間（366日以内）は索引から集計できます。営業操作はできません。':modal.liveScope?'締め済みの限定期間（366日以内）は索引から取得できます。正式な帳票は、通常の全体取得ができる場合に限ります。':'正式な帳票は従来の伝票履歴と日報で確認してください。'}</p>`;
   const source=result?.source==='indexed'?'サーバー分割取得':result?.source==='canonical-fallback'?'分割索引の準備前（全状態から参照）':result?.source==='demo'?'デモデータから表示（取得時点）':'';
   const info=source?`<p class="form-hint" role="status">${source}</p>`:'';
   if(busy)return `${intro}<p class="notice" role="status">取得しています…</p>`;

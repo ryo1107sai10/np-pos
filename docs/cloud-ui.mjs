@@ -54,6 +54,7 @@ export function renderCloudBanner(cloud, api) {
   if (failed) caption = status === 'conflict' ? '操作内容を確認してください' : '接続を確認してください';
   if (connected && store?.hasState === false) caption = '営業データの準備が必要です';
   if(cloud.historyReadOnly)caption=waiting?'履歴閲覧専用 · 送信待ち保留':'履歴閲覧専用';
+  else if(cloud.liveScope&&connected)caption=waiting?'営業限定モード · 送信確認中':'営業限定モード · 同期済み';
   return `<section class="np-cloud-banner${failed || offline ? ' np-cloud-banner-warning' : ''}" aria-label="クラウド店舗">
     <span class="np-cloud-symbol">${icon('store', 18)}</span>
     <div class="np-cloud-banner-store"><strong>${escape(name)}</strong>${store?.role ? `<span>${escape(roleName(store.role,cloud,store.profileId))}</span>` : ''}</div>
@@ -244,13 +245,13 @@ export function renderStoreOverview({overview,loading,error,month},{escape,icon,
   const comparison=overview.comparison;
   return `<p class="form-copy">管理者として所属する店舗の、直近の営業日とその月の売上です。</p>
     <div class="actions"><label>比較する営業月 <input type="month" name="overviewMonth" value="${escape(month??stores[0]?.date?.slice(0,7)??'')}"></label>${button('期間指定で比較','cloud-overview-compare',{escape,icon},{glyph:'chart'})}</div>
-    ${comparison?`<p class="notice">${escape(comparison.month)} 表示店舗の税込売上：${yen(comparison.gross)} ／ 推定営業利益：${comparison.profit==null?'未確定':yen(comparison.profit)}（内部取引消去なしの参考合算）</p>`:''}
+    ${comparison?`<p class="notice">${escape(comparison.month)} 表示店舗の税込売上：${comparison.gross==null?'取得不可':yen(comparison.gross)} ／ 推定営業利益：${comparison.profit==null?'未確定':yen(comparison.profit)}（内部取引消去なしの参考合算）</p>`:''}
     ${overview.truncated ? '<p class="ops-highlight">表示は20店舗までです。</p>' : ''}
     <ul class="np-cloud-portfolio">${stores.map((store)=>`<li class="np-cloud-card"><div class="np-cloud-identity">
       <strong>${escape(store.name)}</strong><small>${escape(store.date ?? '')} ／ ${escape(store.hasState ? statuses[store.status] ?? '—' : '初期設定待ち')}</small>
-      </div><dl class="lr-money-list"><div><dt>営業日の売上</dt><dd>${store.hasState ? yen(store.dailySales) : '—'}</dd></div>
-      <div><dt>直近営業月の売上</dt><dd>${store.hasState ? yen(store.monthlySales) : '—'}</dd></div>
-      ${store.comparison?`<div><dt>${escape(store.comparison.month)} 売上</dt><dd>${yen(store.comparison.gross)}</dd></div><div><dt>推定営業利益</dt><dd>${store.comparison.profit==null?'未確定':yen(store.comparison.profit)}</dd></div><div><dt>損益分岐点</dt><dd>${store.comparison.breakEven==null?'未確定':yen(store.comparison.breakEven)}</dd></div>`:''}</dl>
+      </div><dl class="lr-money-list"><div><dt>営業日の売上</dt><dd>${store.hasState&&store.dailySales!=null ? yen(store.dailySales) : '—'}</dd></div>
+      <div><dt>直近営業月の売上</dt><dd>${store.hasState&&store.monthlySales!=null ? yen(store.monthlySales) : '—'}</dd></div>
+      ${store.comparison?`<div><dt>${escape(store.comparison.month)} 売上</dt><dd>${store.comparison.gross==null?'取得不可':yen(store.comparison.gross)}</dd></div><div><dt>推定営業利益</dt><dd>${store.comparison.profit==null?'未確定':yen(store.comparison.profit)}</dd></div><div><dt>損益分岐点</dt><dd>${store.comparison.breakEven==null?'未確定':yen(store.comparison.breakEven)}</dd></div>`:''}</dl>
       ${store.hasState ? button('この店舗を開く','cloud-select-store',{escape,icon},{id:store.id,glyph:'chevron-right'}) : ''}</li>`).join('')}</ul>`;
 }
 

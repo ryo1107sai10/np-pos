@@ -17,7 +17,7 @@ import { applyTicketTransfer, isTicketTransferCommand } from './ticket-transfer.
 import {isProcurementCommand, applyProcurementCommand} from './procurement.mjs';
 import { addCardFeeTax, canWaivePaymentFee, depositGrossAmount, getDepositPaymentTerms, getPaymentFeeGroups, normalizeCardFeeSettings } from './card-fee.mjs';
 import { calculationTaxGroup, canApplyOrderLineDiscount, canExcludeOrderService, canOverrideOrderTax, defaultItemTaxRateBps, getCalculationSettings, getTicketCalculationSettings,
-  castAllocationShare, castLineCost, commissionQuantityScale, normalizeCalculationSettings, roundCalculationRate, roundedCastIncentive } from './calculation-settings.mjs';
+  castAllocationShare, castLineCost, commissionQuantityScale, normalizeCalculationSettings, calculationRuleAt, calculationRuleMinimumDate, recordCalculationRule, activateCalculationRule, exportCalculationSchedule, normalizeCalculationSchedule, roundCalculationRate, roundedCastIncentive } from './calculation-settings.mjs';
 import { getOrderLineDiscountAmount, getTicketDiscountableSubtotal, isValidOrderLineDiscount } from './order-line-discount.mjs';
 import { getStoreSettings, normalizeStoreSettings, replaceStoreSettings } from './store-settings.mjs';
 import { resolveOrderMenu } from './menu-options.mjs';
@@ -36,7 +36,7 @@ import { createCashMovement, editableCashMovement, getCashMovement, getCashMovem
 import { calculateCashTender, getCashCountTotal } from './register-cash.mjs';
 import { applyPrintCommand } from './print-domain.mjs';
 import { applyAccountingCsv } from './accounting-csv.mjs';
-import { partialFinancialReceipt, planAdvancePartialRefund, partialRefundDelta, partialRefundsFor, originalRefundLineFields, planRefundLineQuantity, lineWithRefundFields, refundTenderAllocation, validRefundTenderSelection, planPartialRefundPayments, validRetainedRefundDeposits, validRefundPaymentRows, paymentPrincipal, originalRefundPaymentRows, planRowPartialRefundPayments, reductionTenderTotals, validRowRefundRequest, refundTerminalEvidence, attachRefundTerminalEvidence } from './partial-refund.mjs';
+import { partialFinancialReceipt, planAdvancePartialRefund, depositRefundAmounts, planTenderPartialRefund, validTenderRefundRequest, validRefundDepositRows, partialRefundDelta, partialRefundsFor, originalRefundLineFields, planRefundLineQuantity, lineWithRefundFields, refundTenderAllocation, validRefundTenderSelection, planPartialRefundPayments, validRetainedRefundDeposits, validRefundPaymentRows, paymentPrincipal, originalRefundPaymentRows, planRowPartialRefundPayments, reductionTenderTotals, validRowRefundRequest, refundTerminalEvidence, attachRefundTerminalEvidence } from './partial-refund.mjs';
 import { normalizeRolePolicy, roleAllowsCommand } from './role-policy.mjs';
 import { getPersonalSalesDiscountMode, isPersonalSalesDiscountMode, personalSalesAdjustmentDetails,
   recordPersonalSalesAdjustment } from './personal-sales.mjs';
@@ -157,6 +157,7 @@ export function exportStoreConfiguration(state) {
     ...(state.seatPricing !== undefined && {seatPricing:normalizeSeatPricing(state.seatPricing,{areas:getLayoutAreas(state),menu:state.menu})}),
     ...(state.bulkExtensionEnabled !== undefined && {bulkExtensionEnabled:state.bulkExtensionEnabled}),
     ...(state.calculationSettings && {calculationSettings:getCalculationSettings(state)}),
+    ...(state.calculationRuleHistory && {calculationSchedule:exportCalculationSchedule(state)}),
     ...(state.customerRankSettings !== undefined && {customerRankSettings:getCustomerRankSettings(state)}),
   };
 }
@@ -178,6 +179,7 @@ export function parseStoreConfiguration(text) {
     ...(file.commissionCampaigns!==undefined&&{commissionCampaigns:parseCommissionCampaigns(file.commissionCampaigns,settings.menu,settings.cast)}),
     ...(file.bulkExtensionEnabled !== undefined && {bulkExtensionEnabled:file.bulkExtensionEnabled}),
     ...(file.calculationSettings !== undefined && {calculationSettings:normalizeCalculationSettings(file.calculationSettings)}),
+    ...(file.calculationSchedule!==undefined&&{calculationSchedule:normalizeCalculationSchedule(file.calculationSchedule)}),
     ...(file.customerRankSettings !== undefined && {customerRankSettings:normalizeCustomerRankSettings(file.customerRankSettings)}),
     ...(rules && {initialSetSchedule:rules.map(({start,end,setId})=>({start,end,setId}))}) };
 }
@@ -829,6 +831,7 @@ function doOpen(state, action, now) {
   state.day = { status: 'open', date, openingCash, openedAt: now,
     ...(state.controls?.register && {openingExpected,openingDifference:openingCash - openingExpected}),
     closedAt: null, closingCash: null };
+  activateCalculationRule(state,date);
 }
 
 function doSeat(state, action, now, actor) {
@@ -839,7 +842,7 @@ function doSeat(state, action, now, actor) {
   const set = state.menu.find((entry) => entry.id === action.setId && entry.category === 'セット' && entry.enabled !== false);
   assert(set, '初回セットを選択してください。');
   const customer = customerForSeat(state, booking && !action.customerId ? {...action,customer:booking.alias} : action);
-  const calculationSettings = getCalculationSettings(state);
+  const calculationSettings = getCalculationSettings(state),calculationRule=calculationRuleAt(state.calculationRuleHistory,state.day.date);
   const arrivedAt = action.arrivedAt ?? now;
   assert(Number.isSafeInteger(arrivedAt) && arrivedAt <= now && arrivedAt >= now - 24 * 60 * minute,
     '来店時刻は現在から24時間以内の過去を指定してください。');
@@ -851,7 +854,7 @@ function doSeat(state, action, now, actor) {
     ...customer, ...(customer.customerId ? { seatedByUid: actor.id } : {}), createdAt: arrivedAt, status: 'open',
     ...(arrivedAt !== now && { seatRecordedAt: now, autoExtensionResumedAt: now }),
     endsAt, lines: [], discount: 0, deposits: [], payments: [], settledAt: null,
-    departedAt: null, serviceRate: calculationSettings.serviceRateBps, calculationSettings, settlement: null,
+    departedAt: null, serviceRate: calculationSettings.serviceRateBps, calculationSettings, ...(calculationRule&&{calculationRuleId:calculationRule.id}), settlement: null,
   };
   state.tickets.push(ticket);
   const initialLine = addLine(state, ticket, set, guests, [], now);
@@ -1162,20 +1165,23 @@ export function recalculatedPartialReceipt(ticket,payments,lines=ticket.lines,de
 export function previewPartialRefund(state,ticket,lineId,now=Date.now(),quantity=undefined) {
   assert(state.day.status==='open','最初に返金する営業日を開店してください。');
   assert(['paid','departed'].includes(ticket.status)&&ticket.settlement,'会計済みの伝票を選んでください。');
-  assert(validRetainedRefundDeposits(ticket.deposits) && !ticket.settlement.receivable && validRefundPaymentRows(ticket.payments),
-    '特殊決済・加算付き前受金・根拠不明の決済加算のある伝票は部分返金の対象外です。');
+  assert(validRefundDepositRows(ticket.deposits) && !ticket.settlement.receivable && validRefundPaymentRows(ticket.payments),
+    '特殊決済・根拠不明の前受金・決済加算のある伝票は部分返金の対象外です。');
   const line=ticket.lines.find(row=>row.id===lineId && row.cancelledAt===null);
   assert(line && !['セット','延長'].includes(line.category) && line.menuId!=='nominationExtra' && !line.extensionGroupId,
     '部分返金する通常注文明細を選択してください。');
   const quantityPlan=planRefundLineQuantity(line,originalRefundLineFields(state,ticket.id,line),quantity===undefined?line.quantity:quantity,now,stockReusable(line));
   const old=ticket.settlement;
   const revised={...ticket,lines:ticket.lines.map(row=>row.id===lineId?lineWithRefundFields(row,quantityPlan.after):row),payments:[]};
-  const totals=calculateQuote(revised);
+  // Strip both sets of tenders to calculate the revised principal. Frozen
+  // payment and advance fee differences are known only after row selection.
+  const totals=calculateQuote({...revised,deposits:[]});
   assert(revised.discount <= getTicketDiscountableSubtotal(totals),'値引き額を小計以下にしてください。');
   const deposit=totalDepositsReceived(ticket.deposits);
-  const advanceChoice=totals.total<deposit&&!ticket.payments.length&&ticket.deposits.length===1&&ticket.deposits[0].method==='cash'&&
+  const legacyEligible=validRetainedRefundDeposits(ticket.deposits)&&totals.total>=deposit&&(ticket.paymentsCorrectedAt===undefined||totals.total>deposit);
+  const advanceEligible=totals.total<deposit&&!ticket.payments.length&&ticket.deposits.length===1&&ticket.deposits[0].method==='cash'&&
     !old.cardFee&&!ticket.terminalPlanId&&ticket.paymentsCorrectedAt===undefined&&partialRefundsFor(state,ticket.id).every(row=>row.method==='advance');
-  assert(advanceChoice||totals.total>=deposit && (ticket.paymentsCorrectedAt===undefined||totals.total>deposit),
+  assert(legacyEligible||advanceEligible||ticket.deposits.length>0&&ticket.paymentsCorrectedAt===undefined,
     '訂正後の会計額が前受金を下回るか、訂正済み決済の残金がなくなります。この場合は部分返金を記録できません。');
   // The line changes principal; the surcharge depends on which original
   // payment rows the operator explicitly selects, not the current fee setting.
@@ -1189,9 +1195,10 @@ export function previewPartialRefund(state,ticket,lineId,now=Date.now(),quantity
   // External payment rows of the same method are ambiguous; do not select an
   // external transaction silently. Cash is fungible, including across its rows.
   const cashAvailable=Math.max(0,summary(state).expectedCash);
-  if(advanceChoice){
-    const depositId=ticket.deposits[0].id;
-    const makeAdvanceResult=id=>{
+  const advanceChoice=advanceEligible&&amount<=cashAvailable;
+  const advanceDepositId=advanceChoice?ticket.deposits[0].id:undefined;
+  const makeAdvanceResult=id=>{
+      assert(advanceChoice,'現金前受金の返金対象を確認してください。');
       const depositChange=planAdvancePartialRefund(ticket.deposits,id,amount);
       assert(amount<=cashAvailable,'レジの理論残高を超える現金返金は記録できません。');
       const advanceTotals=calculateQuote({...revised,deposits:depositChange.after});
@@ -1199,13 +1206,8 @@ export function previewPartialRefund(state,ticket,lineId,now=Date.now(),quantity
       const result=partialFinancialReceipt({...ticket,settlement:advanceTotals,payments:[],deposits:depositChange.after});
       const {refundPayments}=partialRefundDelta(original,result,'advance');
       return {totals:advanceTotals,result,depositChange,refundPayments,amount};
-    };
-    const advance=makeAdvanceResult(depositId),entry=findSettledCustomerTicket(state,ticket.id);
-    assert(entry&&state.day.date>=entry.date,'返金営業日または元会計日を確認してください。');
-    const carryPlan=planFinalPayrollCorrection(state,entry.date,old.commission,advance.totals.commission,{beforeTicket:ticket,afterTicket:{...revised,deposits:advance.depositChange.after,settlement:advance.totals}});
-    return {line,revised,totals:advance.totals,original,amount,options:[],mixed:false,caps:{cash:0,card:0,qr:0},requiresRows:false,rowChoice:false,rowCaps:[],advanceChoice:true,advanceDepositId:depositId,makeAdvanceResult,carryPlan,quantityPlan};
-  }
-  const caps=Object.fromEntries(methods.map(method=>[method,requiresRows?0:method==='cash'
+  };
+  const caps=Object.fromEntries(methods.map(method=>[method,!legacyEligible||requiresRows?0:method==='cash'
     ?Math.min(allocations.cash,cashAvailable)
     :ticket.payments.filter(row=>row.method===method).length===1?allocations[method]:0]));
   const options=methods.filter(method=>caps[method]>=amount);
@@ -1216,24 +1218,31 @@ export function previewPartialRefund(state,ticket,lineId,now=Date.now(),quantity
   const rowCaps=ticket.payments.map(row=>({paymentId:row.id,method:row.method,principal:paymentPrincipal(row),fee:row.cardFee??0,
     cap:row.method==='cash'?Math.min(paymentPrincipal(row),cashAvailable):paymentPrincipal(row),brandName:row.brandName??'',at:row.at,
     reference:terminalEvidence.find(item=>item.paymentId===row.id)?.reference??''}));
-  const rowChoice=rowEvidenceAvailable&&(requiresRows||['card','qr'].some(method=>ticket.payments.filter(row=>row.method===method).length>1))
+  const rowChoice=legacyEligible&&rowEvidenceAvailable&&(requiresRows||['card','qr'].some(method=>ticket.payments.filter(row=>row.method===method).length>1))
     &&amount<=Math.min(allocations.cash,cashAvailable)+rowCaps.filter(row=>row.method!=='cash').reduce((sum,row)=>sum+row.cap,0);
+    // Deposit and final tender rows share a drawer cap; externally refunded
+  // rows carry their original exact local IDs, with terminal references only
+  // where the original receipt provides a verified link.
+  const tenderCaps=[...rowCaps.map(({paymentId,...row})=>({kind:'payment',id:paymentId,...row})),...ticket.deposits.map(row=>({kind:'deposit',id:row.id,method:row.method,principal:row.amount,fee:row.cardFee??0,
+    cap:row.method==='cash'?Math.min(row.amount,cashAvailable):row.amount,brandName:row.brandName??'',at:row.at,reference:''}))];
+  const tenderChoice=ticket.deposits.length>0&&ticket.paymentsCorrectedAt===undefined&&rowEvidenceAvailable&&
+    amount<=Math.min(cashAvailable,tenderCaps.filter(row=>row.method==='cash').reduce((sum,row)=>sum+row.principal,0))+tenderCaps.filter(row=>row.method!=='cash').reduce((sum,row)=>sum+row.principal,0);
   assert(!requiresRows||rowEvidenceAvailable,'元の決済端末明細と決済IDを照合できません。');
-  assert(options.length>0||mixed||rowChoice,'元の決済残高・レジの理論残高で返金額を賄えません。');
+  assert(options.length>0||mixed||rowChoice||advanceChoice||tenderChoice,'元の決済残高・前受金・レジの理論残高で返金額を賄えません。');
   // Validate actual per-tender limits and the exact frozen tax delta. The UI
   // supplies an explicit allocation; no automatic proportional refund is recorded.
   const makeResult=(method,allocation)=>{
-    assert(!requiresRows,'決済加算付き会計は元決済明細ごとの返金を選択してください。');
+    assert(legacyEligible&&!requiresRows,'前受金・決済加算付き会計は元決済明細ごとの返金を選択してください。');
     const refundPayments=refundTenderAllocation(method,amount,allocation);
     assert(methods.every(name=>refundPayments[name]<=caps[name]),refundPayments.cash>caps.cash&&refundPayments.cash<=allocations.cash
       ?'レジの理論残高を超える現金返金は記録できません。':'元の決済方法と返金額を確認してください。');
     const paymentChange=planPartialRefundPayments(ticket.payments,refundPayments);
-    const result=partialFinancialReceipt({...ticket,settlement:totals,payments:paymentChange.after});
+    const result=partialFinancialReceipt({...ticket,settlement:calculateQuote({...revised,payments:paymentChange.after}),payments:paymentChange.after});
     partialRefundDelta(original,result,method,refundPayments);
     return result;
   };
   const makeRowResult=rows=>{
-    assert(validRowRefundRequest(rows,amount),'返金元本と決済明細の指定額を一致させてください。');
+    assert(legacyEligible&&validRowRefundRequest(rows,amount),'前受金・返金元本と決済明細の指定額を一致させてください。');
     const paymentChange=attachRefundTerminalEvidence(state,ticket,paymentBasis,planRowPartialRefundPayments(ticket.payments,paymentBasis,rows));
     const refundPayments=reductionTenderTotals(paymentChange.reductions);
     assert(refundPayments.cash<=cashAvailable,'レジの理論残高を超える現金返金は記録できません。');
@@ -1246,12 +1255,23 @@ export function previewPartialRefund(state,ticket,lineId,now=Date.now(),quantity
     partialRefundDelta(original,result,'rows',refundPayments);
     return {totals:rowTotals,result,paymentChange,refundPayments,amount:gross,baseAmount:amount,feeAmount:paymentChange.allocation.feeAmount};
   };
+  const makeTenderResult=rows=>{
+    assert(tenderChoice&&validTenderRefundRequest(rows,amount),'前受金・会計の元明細と返金元本を一致させてください。');
+    const plan=planTenderPartialRefund(state,ticket,paymentBasis,rows),{paymentChange,depositChange,tenderAllocation,refundPayments}=plan;
+    assert(refundPayments.cash<=cashAvailable,'レジの理論残高を超える現金返金は記録できません。');
+    const rowTotals=calculateQuote({...revised,payments:paymentChange.after,deposits:depositChange.after}),gross=amount+tenderAllocation.feeAmount;
+    assert((rowTotals.baseTotal??rowTotals.total)===totals.total&&old.total-rowTotals.total===gross&&rowTotals.remaining===0&&rowTotals.total>0,
+      '前受金・決済加算・返金額の内訳を確認してください。');
+    const result=partialFinancialReceipt({...ticket,settlement:rowTotals,payments:paymentChange.after,deposits:depositChange.after});
+    partialRefundDelta(original,result,'tenderRows',refundPayments);
+    return {totals:rowTotals,result,...plan,amount:gross,baseAmount:amount,feeAmount:tenderAllocation.feeAmount};
+  };
   if(options.length)makeResult(options[0]);
   else if(mixed) {
     let remaining=amount;
     const sample=Object.fromEntries(methods.map(name=>{const value=Math.min(caps[name],remaining);remaining-=value;return [name,value];}));
     makeResult('mixed',sample);
-  }else if(!requiresRows){
+  }else if(rowChoice&&!requiresRows){
     // No method is unique enough for the legacy selector, but explicit
     // row selection is possible. All no-fee allocations have identical taxes.
     let remaining=amount,cash=cashAvailable;const sample=[];
@@ -1263,8 +1283,9 @@ export function previewPartialRefund(state,ticket,lineId,now=Date.now(),quantity
   }
   const entry=findSettledCustomerTicket(state,ticket.id);
   assert(entry && state.day.date>=entry.date,'返金営業日または元会計日を確認してください。');
-  const carryPlan=planFinalPayrollCorrection(state,entry.date,old.commission,totals.commission,{beforeTicket:ticket,afterTicket:{...revised,settlement:totals}});
-  return {line,revised,totals,original,amount,options,mixed,caps,requiresRows,rowChoice,rowCaps,makeResult,makeRowResult,carryPlan,quantityPlan};
+  const baseTotals=calculateQuote(revised);
+  const carryPlan=planFinalPayrollCorrection(state,entry.date,old.commission,totals.commission,{beforeTicket:ticket,afterTicket:{...revised,settlement:baseTotals}});
+  return {line,revised,totals:validRetainedRefundDeposits(ticket.deposits)?baseTotals:totals,original,amount,options,mixed,caps,requiresRows,rowChoice,rowCaps,makeResult,makeRowResult,advanceChoice,advanceDepositId,makeAdvanceResult,tenderChoice,tenderCaps,makeTenderResult,carryPlan,quantityPlan};
 }
 
 function refundSettledLine(state,action,now,actor) {
@@ -1279,15 +1300,14 @@ function refundSettledLine(state,action,now,actor) {
   const {line,revised,original,quantityPlan}=preview;
   assert(action.refundQuantity===undefined?action.expectedQuantity===undefined:action.expectedQuantity===line.quantity,'返金対象の残り数量が更新されました。再確認してください。');
   assert(validRefundTenderSelection(action),'元の決済方法と返金額を確認してください。');
-  assert(!preview.requiresRows||action.method==='rows','決済加算付き会計は元決済明細ごとの返金を選択してください。');
-  const rowMode=action.method==='rows',advanceMode=action.method==='advance';
-  assert(Boolean(preview.advanceChoice)===advanceMode,'現金前受金の返金対象を確認してください。');
-  const planned=rowMode?preview.makeRowResult(action.refundRows):advanceMode?preview.makeAdvanceResult(action.refundDepositId):null;
+  assert(!preview.requiresRows||['rows','tenderRows'].includes(action.method),'決済加算付き会計は元決済明細ごとの返金を選択してください。');
+  const rowMode=action.method==='rows',advanceMode=action.method==='advance',tenderMode=action.method==='tenderRows';
+  const planned=rowMode?preview.makeRowResult(action.refundRows):advanceMode?preview.makeAdvanceResult(action.refundDepositId):tenderMode?preview.makeTenderResult(action.refundTenderRows):null;
   const amount=planned?.amount??preview.amount,totals=planned?.totals??preview.totals;
   assert(action.expectedAmount===amount && action.expectedTotal===totals.total
-    &&(!rowMode||action.expectedBaseAmount===planned.baseAmount&&action.expectedFeeAmount===planned.feeAmount),'返金額が更新されました。再確認してください。');
-  const carryPlan=rowMode?planFinalPayrollCorrection(state,date,ticket.settlement.commission,totals.commission,
-    {beforeTicket:ticket,afterTicket:{...revised,payments:planned.paymentChange.after,settlement:totals}}):preview.carryPlan;
+    &&(!(rowMode||tenderMode)||action.expectedBaseAmount===planned.baseAmount&&action.expectedFeeAmount===planned.feeAmount),'返金額が更新されました。再確認してください。');
+  const carryPlan=planned?planFinalPayrollCorrection(state,date,ticket.settlement.commission,totals.commission,
+    {beforeTicket:ticket,afterTicket:{...revised,payments:planned.paymentChange?.after??ticket.payments,deposits:planned.depositChange?.after??ticket.deposits,settlement:totals}}):preview.carryPlan;
   const closed=state.closedDays.find(day=>day.date===date);
   const archived=closed?.ticketSnapshots?.find(row=>row.id===ticket.id);
   assert(!closed || (archived && settledSnapshots(closed).length===closed.tickets && Number.isSafeInteger(closed.sales)
@@ -1300,7 +1320,7 @@ function refundSettledLine(state,action,now,actor) {
   const paymentChange=advanceMode?null:planned?.paymentChange??planPartialRefundPayments(ticket.payments,refundPayments);
   const record={id:createId(state,'partial-refund'),ticketId:ticket.id,ticketNumber:ticket.number,lineId:line.id,
     date,refundDate:state.day.date,at:now,reason,method:action.method,original,result,refundPayments,
-    quantityChange:{...quantityPlan,stockMovementIds:[]},...(paymentChange&&{paymentChange}),...(depositChange&&{depositChange})};
+    quantityChange:{...quantityPlan,stockMovementIds:[]},...(paymentChange&&{paymentChange}),...(depositChange&&{depositChange}),...(tenderMode&&{tenderAllocation:planned.tenderAllocation})};
   for(const use of quantityPlan.returns) {
     const stock=correctionStock(state,use,true);
     const movement=newStockMovement(state,stock,use.quantity,'return',reason,now,ticket.id,line.id,use.unitCost);
@@ -1526,7 +1546,7 @@ function reopenArchivedTicket(state,record,action,now) {
     ...(receipt.personalSalesAdjustments && {personalSalesAdjustments:receipt.personalSalesAdjustments.map((row) =>
       ({...row,id:createId(state,'personal-sales')}))}),
     createdAt:now,endsAt:now,lines,status:'open',discount:receipt.coupon?0:receipt.discount,deposits:[],payments:[],settledAt:null,departedAt:null,
-    settlement:null,serviceRate:receipt.serviceRate,calculationSettings:getTicketCalculationSettings(receipt),
+    settlement:null,serviceRate:receipt.serviceRate,calculationSettings:getTicketCalculationSettings(receipt),...(receipt.calculationRuleId&&{calculationRuleId:receipt.calculationRuleId}),
     autoExtensionPausedAt:now,autoExtensionPauseSource:'manual',
     tableHistory:tableIds.map((tableId) => ({tableId,attachedAt:now,releasedAt:null})),
     reopenedFrom:{ticketId:record.ticketId,date:record.date,cancellationId:record.id},
@@ -1922,7 +1942,7 @@ export function previewRefundAuthorization(state,action,now=Date.now(),actor=dem
   return {ticketId:ticket.id,ticketNumber:ticket.number,sourceDate:date,currentDate:state.day.date,dayStatus:state.day.status,
     businessDate:operationBusinessDate(state,now),revision:ticket.settlementRevision??0,paymentRevision:ticket.paymentsCorrectedAt??0,
     before,after:after?approvalFinancial(after.ticket):null,refundPayments:structuredClone(result.refundPayments??{cash:0,card:0,qr:0}),
-    line:line?{id:line.id,name:line.name,quantity:line.quantity,...(action.refundQuantity!==undefined&&{refundQuantity:result.quantityChange.refundQuantity,remainingQuantity:result.quantityChange.remainingQuantity})}:null,stockReturns,additional:{cashDrawerDelta:summary(copy).expectedCash-summary(state).expectedCash,payrollCorrections:(copy.payrollCorrections??[]).filter(row=>!(state.payrollCorrections??[]).some(old=>old.id===row.id)).map(({id,at,actor,...row})=>row),...(part&&action.method==='rows'&&{paymentAllocation:result.paymentChange.allocation,paymentReductions:result.paymentChange.reductions,...(result.paymentChange.terminalEvidence&&{paymentTerminalEvidence:result.paymentChange.terminalEvidence})})}};
+    line:line?{id:line.id,name:line.name,quantity:line.quantity,...(action.refundQuantity!==undefined&&{refundQuantity:result.quantityChange.refundQuantity,remainingQuantity:result.quantityChange.remainingQuantity})}:null,stockReturns,additional:{cashDrawerDelta:summary(copy).expectedCash-summary(state).expectedCash,payrollCorrections:(copy.payrollCorrections??[]).filter(row=>!(state.payrollCorrections??[]).some(old=>old.id===row.id)).map(({id,at,actor,...row})=>row),...(part&&['rows','tenderRows'].includes(action.method)&&{paymentAllocation:result.paymentChange.allocation,paymentReductions:result.paymentChange.reductions,...(result.paymentChange.terminalEvidence&&{paymentTerminalEvidence:result.paymentChange.terminalEvidence})}),...(part&&action.method==='tenderRows'&&{tenderAllocation:result.tenderAllocation,depositReductions:result.depositChange.reductions})}};
 }
 
 export function apply(state, action, now = Date.now(), actor = demoActor) {
@@ -2167,8 +2187,10 @@ function reduce(state, action, now, actor) {
   if (action.type === 'saveCalculationSettings') {
     assert(actor.role === 'admin', '会計の計算設定は店舗管理者が変更できます。');
     const previous = getCalculationSettings(state);
-    next.calculationSettings = normalizeCalculationSettings({serviceRoundingUnit:previous.serviceRoundingUnit,
+    const settings=normalizeCalculationSettings({serviceRoundingUnit:previous.serviceRoundingUnit,
       castAllocation:previous.castAllocation,personalSalesDiscountMode:previous.personalSalesDiscountMode,...action.settings});
+    const minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state,now));
+    recordCalculationRule(next,{settings,effectiveFrom:action.effectiveFrom??minimumDate,minimumDate,reason:action.reason??'新規来店の会計計算設定を更新',actor,at:now,id:createId(next,'calculation-rule')});
     return next;
   }
   if (action.type === 'saveLayout') {
@@ -2189,7 +2211,7 @@ function reduce(state, action, now, actor) {
     return next;
   }
   if (action.type === 'importStoreConfiguration') {
-    const { layout, settings, initialSetSchedule, calculationSettings, bulkExtensionEnabled,commissionCampaigns,seatPricing } = action.configuration ?? {};
+    const { layout, settings, initialSetSchedule, calculationSettings, calculationSchedule, bulkExtensionEnabled,commissionCampaigns,seatPricing } = action.configuration ?? {};
     const validated = settings === null ? null : validatedStoreSettings(settings, next);
     const calculation = calculationSettings === undefined ? null : normalizeCalculationSettings(calculationSettings);
     assert(isValidInitialSetSchedule(initialSetSchedule), '時間帯別セットの設定を確認してください。');
@@ -2210,7 +2232,15 @@ function reduce(state, action, now, actor) {
       assert(validated,'顧客ランク基準の読み込みには店舗設定が必要です。');
       next.customerRankSettings=normalizeCustomerRankSettings(action.configuration.customerRankSettings);
     }
-    if (calculation) next.calculationSettings = calculation;
+    if(calculation||calculationSchedule!==undefined){
+      assert(actor.role==='admin','会計の計算設定は店舗管理者が変更できます。');
+      const minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state,now));
+      const schedule=calculationSchedule===undefined?[]:normalizeCalculationSchedule(calculationSchedule);
+      // A stale transfer must not overwrite a past business day's rule.
+      assert(schedule.every(row=>row.effectiveFrom>=minimumDate),'店舗設定の将来適用日が過ぎています。最新の設定ファイルを書き出してください。');
+      if(calculation)recordCalculationRule(next,{settings:calculation,effectiveFrom:minimumDate,minimumDate,reason:'店舗設定ファイルを読み込み',actor,at:now,id:createId(next,'calculation-rule'),source:'configuration'});
+      for(const row of schedule)recordCalculationRule(next,{...row,minimumDate,reason:'店舗設定ファイルの将来計算設定を読み込み',actor,at:now,id:createId(next,'calculation-rule'),source:'configuration'});
+    }
     if (bulkExtensionEnabled !== undefined) next.bulkExtensionEnabled = bulkExtensionEnabled;
     if (initialSetSchedule) next.initialSetSchedule = initialSetSchedule.map(({start,end,setId})=>({start,end,setId}));
     return next;
@@ -2550,8 +2580,8 @@ export function summary(state) {
     depositsApplied += totalDepositsReceived(record.receipt.deposits);
   }
   for (const record of state.partialRefunds ?? []) if (record.date === state.day.date) {
-    if(record.method==='advance'){depositsReceived.cash+=record.refundPayments.cash;depositsApplied+=record.refundPayments.cash;}
-    else for (const method of methods) tenderPayments[method] += record.refundPayments[method];
+    const advanceRefunds=depositRefundAmounts(record.original,record.result);
+    for(const method of methods){depositsReceived[method]+=advanceRefunds[method];depositsApplied+=advanceRefunds[method];tenderPayments[method]+=record.refundPayments[method]-advanceRefunds[method];}
   }
   const payments = Object.fromEntries(methods.map((method) => [method, tenderPayments[method] + depositsReceived[method]]));
   return { sales, receivableSales, recoveries, recoveryRows, guests, tickets, occupied, totalTables: state.tables.length,

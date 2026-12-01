@@ -138,6 +138,30 @@ export function closedLedgerStatements(db,storeId,next,previous,storage,previous
   return statements;
 }
 
+// Scoped close appends exactly one day to an existing V3 archive. Do not use
+// the ordinary projection updater: the omitted prior days are not deletions.
+// All INSERTs are intentionally non-upserts, so a pre-existing date aborts
+// the canonical transaction rather than replacing possibly damaged evidence.
+export function appendClosedLedgerStatements(db,storeId,next,storage,previousStorage,revision,condition,conditionArgs){
+  const date=storage?.appendedExternalDate,day=next?.closedDays?.[0];
+  requireCondition(storage?.format===3&&storage.historyOmitted===true&&previousStorage?.historyOmitted===true&&isReportDate(date)&&
+    next.closedDays.length===1&&day?.date===date&&next.day?.status==='closed'&&next.day.date===date&&
+    previousStorage.ledgerSourceRevision===revision-1&&previousStorage.ledgerFormat===formatVersion&&previousStorage.ledgerOmittedDays===0&&
+    Number.isSafeInteger(previousStorage.ledgerRevision)&&!previousStorage.externalEntry?.dates?.includes(date),409,
+    'history-scope','締め履歴の追加条件を確認してください。');
+  const normalized=normalizeClosedLedgerDay({day,cancellations:(next.cancelledSettlements??[]).filter(row=>row.date===date)});
+  requireCondition(normalized,422,'history-append-unavailable','締め済み営業日の分割保存内容を確認してください。');
+  const statements=[];
+  for(const [key,table] of Object.entries(tables)){
+    const writer=rowWriter(db,storeId,table,condition,conditionArgs);
+    for(const values of normalized[key])writer.add(values);
+    statements.push(...writer.finish());
+  }
+  statements.push(prepared(db,`UPDATE np_closed_ledger_projection SET source_revision=?,ledger_revision=? WHERE store_id=? AND ${condition}`,
+    revision,revision,storeId,...conditionArgs));
+  return statements;
+}
+
 // Restore from the verified canonical backup, not from untrusted derived rows.
 // Compare every relational tuple (including exact entity JSON) read back from
 // SQLite before the outer restore transaction is allowed to commit.

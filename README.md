@@ -285,3 +285,7 @@ node --test tests/*.test.mjs server/*.test.mjs
 公開画面を変更したら `node scripts/update-offline-assets.mjs` を実行し、オフライン用の一覧もコミットします。新しい版は一式を取得できた時点で準備され、開いている旧版のNP POSタブを閉じて開き直すと切り替わります。
 
 GitHub Pages は `main` の `docs/` を配信します。`docs/cloud-config.mjs` はブラウザー向けのFirebase設定とクラウドAPIの接続先です。Workerは `server/` のAPIでFirebaseのログイン情報と店舗・グループの権限を検証し、D1に保存します。`server/schema.sql` が初期テーブル定義で、`wrangler.jsonc` がWorkerの接続設定です。既存のD1では、Workerを更新する前に `server/migrations/` の `20261117-store-groups.sql`、`20261117-guide-assistant.sql`、`20261117-store-access-blocks.sql`、`20261117-custom-store-roles.sql`、`20261117-line-notifications.sql`、`20261117-line-pairing.sql`、`20261117-daily-backups.sql` を順に適用してください。
+
+## 2026-12-01 大容量利用と追加機能
+
+開発版のV3分割営業モードでは、22MiB以上の店舗で過去履歴を全量取得せず、組み込み役職の権限内の営業を継続できます（オンライン限定・最大48MiB論理容量、旧全量互換上限24MiB）。公開デモでは締め済み期間の日別CSV、複数前受金・会計時決済の明細別部分返金、会計計算ルールの適用日予約を試せます。実本番データには未適用です。詳細と実測条件は [大容量分割営業・追加開発記録](SCOPED-RELEASE-20261201.md) をご確認ください。

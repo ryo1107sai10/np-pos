@@ -5,10 +5,12 @@ import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
 import { applyCommand, compactClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
-import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
+import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
 import { restoreArchives } from './restore-backup.mjs';
 import { backupPrefix } from './backup-format.mjs';
+import {closedLedgerTables,normalizeClosedLedgerDay,reconstructClosedHistory} from './closed-ledger.mjs';
+import {buildArchiveProjection} from '../docs/archive-history.mjs';
 
 const schema = readFileSync(new URL('./schema.sql',import.meta.url),'utf8');
 const migration = readFileSync(new URL('./migrations/20261130-state-sections.sql',import.meta.url),'utf8');
@@ -83,19 +85,19 @@ function encryptedFixtureBucket() {
   read:key=>objects.get(key)};
 }
 
-async function restoreFixture(t,db,storeId) {
+async function restoreFixture(t,db,storeId,{withSqlite=false,maxTicks=160}={}) {
   const bucket=encryptedFixtureBucket();
   const secret='39'.repeat(32);
   const day='2026-11-30';
   const start=Date.parse(`${day}T06:15:00+09:00`);
   const marker=`${backupPrefix}/${day}/complete.npb`;
-  for(let tick=0;tick<160&&!bucket.objects.has(marker);tick++)await runDailyBackup({DB:db,NP_POS_BACKUPS:bucket,
+  for(let tick=0;tick<maxTicks&&!bucket.objects.has(marker);tick++)await runDailyBackup({DB:db,NP_POS_BACKUPS:bucket,
     NP_POS_BACKUP_KEY:secret,NP_POS_BACKUP_RUN:'1'},{now:start+tick*minute});
   assert.ok(bucket.objects.has(marker));
   const restored=new DatabaseSync(':memory:');
   t.after(()=>restored.close());
   await restoreArchives(restored,secret,day,[storeId],bucket.read);
-  return databaseAdapter(restored);
+  return withSqlite?{sqlite:restored,db:databaseAdapter(restored)}:databaseAdapter(restored);
 }
 
 test('legacy chunked snapshot is still readable, backed up, and migrates in one successful revision',async(t)=>{
@@ -286,9 +288,10 @@ async function capacityProxy(t){
   // route or bundle of the deployable application Worker.
   const {Miniflare}=await import('miniflare'),{build}=await import('esbuild'),{fileURLToPath}=await import('node:url');
   const {outputFiles}=await build({stdin:{contents:`
-    import {readState} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
+    import {readState,applyCommand} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
     export default {async fetch(request,env){
-      try{return Response.json(await readState(env.DB,${JSON.stringify(owner)},new URL(request.url).searchParams.get('storeId')));}
+      try{const url=new URL(request.url),storeId=url.searchParams.get('storeId'),actor=${JSON.stringify(owner)};
+      return Response.json(request.method==='POST'?await applyCommand(env.DB,actor,storeId,await request.json()):await readState(env.DB,actor,storeId,undefined,{liveScope:url.searchParams.get('liveScope')==='1'}));}
       catch(error){return Response.json({name:error.name,code:error.code,message:error.message},{status:500});}
     }};`,resolveDir:fileURLToPath(new URL('.',import.meta.url)),sourcefile:'capacity-local-fixture.mjs'},bundle:true,format:'esm',platform:'browser',target:'es2022',write:false});
   const proxy=new Miniflare({host:'127.0.0.1',workers:[{config:{name:'np-pos-capacity-synthetic',compatibilityDate:'2026-11-16',
@@ -344,6 +347,74 @@ test('real local V3 D1 continues beyond the old sixteen MiB aggregate ceiling an
   t.diagnostic(`V3 crossed 16 MiB: ${latest.storage.bytes} total, ${latest.storage.liveBytes} live, ${latest.storage.normalizedHistoryBytes} history, ${latest.state.customers.length} customers, 365 days, exact Workerd HTTP ${httpMs}ms and independent restore`);
 });
 
+// This local-only scenario crosses the compatibility boundary through a real
+// closed-day append, continues the next business day, then verifies the entire
+// history against the independent encrypted backup and restore. It uses dense
+// genuine ticket lines plus valid synthetic customer data, no production data.
+test('real local V3 scoped close crosses twenty-four MiB and survives next opening and exact independent restore',{skip:process.env.NP_POS_TEST_CAPACITY_SCOPED_D1!=='1'},async t=>{
+  const {proxy,db}=await capacityProxy(t);
+  const storeId=(await createStore(db,owner,'実D1 分割営業の容量検証')).store.id;
+  const fixture=denseCapacityFixture(400),historyBytes=Buffer.byteLength(JSON.stringify(fixture.closedDays));
+  assert.ok(historyBytes>14_000_000&&Buffer.byteLength(JSON.stringify(fixture))<maxStoreSnapshotBytes);
+  let current=await migrateState(db,owner,storeId,{operationId:'scoped-v2-fixture',snapshot:fixture});
+  current=await compactClosedHistory(db,owner,storeId,{operationId:'scoped-v3-fixture',expectedRevision:current.revision,reason:'隔離環境の長期履歴検証'});
+  const originalHistory=current.state.closedDays,originalRevision=current.historyRevision;
+  // Approach the old full-state cap from below using ordinary customer import;
+  // use the resulting close append (not an oversized marker) to cross it.
+  for(let batch=0;batch<5;batch++){
+    const count=Math.min(500,Math.floor((maxFullStateBytes-current.storage.bytes-85_000)/12_500));
+    if(count<=0)break;
+    current=await command(db,owner,storeId,current.revision,{type:'importCustomers',customers:Array.from({length:count},(_,i)=>({name:`合成分割顧客 ${batch}-${i}`,photo,memo:'容量検証'}))});
+  }
+  assert.ok(current.storage.bytes>maxFullStateBytes-300_000&&current.storage.bytes<maxFullStateBytes);
+  const customers=current.state.customers;
+  const url='http://localhost/?storeId='+encodeURIComponent(storeId)+'&liveScope=1';
+  const timings={};
+  const get=async()=>{const start=performance.now(),response=await proxy.dispatchFetch(url);const value=await response.json();assert.equal(response.ok,true,response.ok?'':JSON.stringify(value));timings.get=Math.round(performance.now()-start);return value;};
+  current=await get();assert.ok(current.liveScope);assert.equal(current.historyRevision,originalRevision);
+  const step=async function(value){
+    const start=performance.now(),response=await proxy.dispatchFetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({operationId:crypto.randomUUID(),expectedRevision:current.revision,historyRevision:current.historyRevision,command:value,liveScope:true})});
+    const json=await response.json();assert.equal(response.ok,true,response.ok?'':JSON.stringify(json));
+    (timings[value.type]??=[]).push(Math.round(performance.now()-start));current=json;assert.ok(current.liveScope);return current;
+  };
+  await step({type:'open',date:businessDate(),openingCash:1000});
+  await step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+  const ticketId=current.state.tickets[0].id;
+  for(let i=0;i<3;i++)await step({type:'order',ticketId,items:Array.from({length:100},()=>({menuId:'highball',quantity:1,castIds:[]}))});
+  await step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(current.state,ticketId).remaining}]});
+  await step({type:'depart',ticketId});
+  const beforeCloseBytes=current.storage.bytes;
+  assert.ok(beforeCloseBytes<maxFullStateBytes,`before close ${beforeCloseBytes}`);
+  await step({type:'close',actualCash:summary(current.state).expectedCash});
+  const afterCloseBytes=current.storage.bytes;
+  assert.ok(afterCloseBytes>maxFullStateBytes&&afterCloseBytes<maxNormalizedStoreBytes,`after close ${afterCloseBytes}`);
+  assert.equal(current.storage.fullStateAvailable,false);
+  assert.equal(current.liveScope.closedDates.length,originalHistory.length+1);
+  const closedDate=current.state.day.date,closedRevision=current.historyRevision;
+  assert.ok(closedRevision>originalRevision);
+  const limited=await readState(db,owner,storeId);assert.equal(limited.historyReadOnly,true);assert.equal(limited.state,null);
+  const archive=await listArchiveHistory(db,owner,storeId,{limit:30});assert.equal(archive.source,'indexed');assert.equal(archive.days[0].date,closedDate);
+  assert.equal(archive.days[0].sales,summary(current.state).sales);
+  const nextDate=businessDate(Date.parse(closedDate+'T12:00:00+09:00')+86_400_000);
+  await step({type:'open',date:nextDate,openingCash:1000});
+  await step({type:'seat',tableIds:['a2'],guests:1,setId:'set60'});
+  for(let i=0;i<4;i++){
+    await step({type:'order',ticketId:current.state.tickets[0].id,items:Array.from({length:100},()=>({menuId:'highball',quantity:1,castIds:[]}))});
+    if(current.storage.bytes>maxFullStateBytes)break;
+  }
+  assert.equal(current.historyRevision,closedRevision);assert.ok(current.storage.bytes>maxFullStateBytes);
+  const restored=await restoreFixture(t,db,storeId,{withSqlite:true,maxTicks:1000});
+  const restoredState=await readState(restored.db,owner,storeId,undefined,{liveScope:true});
+  assert.deepEqual(restoredState.state,current.state);assert.deepEqual(restoredState.storage,current.storage);
+  const chunks=restored.sqlite.prepare('SELECT position,payload FROM np_state_chunks WHERE store_id=? ORDER BY position').all(storeId),sections=restored.sqlite.prepare('SELECT section,position,payload FROM np_state_sections WHERE store_id=? ORDER BY section,position').all(storeId),ledger=restored.sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(storeId);
+  const complete=decodeStoreSections(chunks,sections,current.revision,{historyRows:normalizedHistorySqliteRows(restored.sqlite,storeId),ledgerSourceRevision:ledger.source_revision,ledgerFormat:ledger.format_version,ledgerOmittedDays:ledger.omitted_days,allowLargeRestore:true});
+  assert.deepEqual(complete.state.closedDays.slice(1),originalHistory);
+  assert.equal(complete.state.closedDays[0].date,closedDate);assert.equal(complete.state.closedDays[0].ticketSnapshots[0].lines.length,301);
+  assert.deepEqual(complete.state.customers,customers);
+  assert.equal(complete.storage.totalBytes,current.storage.bytes);
+  t.diagnostic(`Scoped close ${beforeCloseBytes} -> ${afterCloseBytes}; final ${current.storage.bytes} total, ${current.storage.liveBytes} live, ${current.storage.normalizedHistoryBytes} history, 401 days, 40,701 historical lines, exact retained history and independent encrypted restore, Workerd HTTP ${JSON.stringify(timings)}ms (includes ${current.state.customers.length} customer photos)`);
+});
+
 // Construct a dense but economical synthetic history: the template is a
 // genuine engine-calculated day with 101 line records; historical copies
 // retain all calculations while assigning unique dates, IDs and timestamps.
@@ -375,6 +446,84 @@ function denseCapacityFixture(dayCount=250){
   state.customers=[];
   return state;
 }
+
+// Seed an isolated V3 fixture directly, not by claiming 820 simulated visits
+// were executed over HTTP. The marker is assembled by the actual scoped
+// encoder; each entity is produced by the canonical normalizer. No production
+// data or deployed endpoint participates in this optional stress test.
+async function seedDenseV3(db,storeId,state){
+  const chronological=[...state.closedDays].reverse();
+  const seed={...state,customers:[],closedDays:[chronological[0]]};
+  const encoded=encodeStoreSections(seed,{compact:true});
+  const sectionRows=storage=>[...storage.fields].flatMap(([section,pieces])=>pieces.map((payload,position)=>({section,position,payload})));
+  let previous=decodeStoreSections([{position:0,payload:encoded.manifest}],sectionRows(encoded),1,{ledgerSourceRevision:1,ledgerFormat:1,ledgerOmittedDays:0,omitExternalHistory:true}).storage;
+  const commands=[];
+  const execute=async()=>{if(commands.length){await db.batch(commands.splice(0));}};
+  const insertTuples=(table,columns,rows)=>{if(rows.length)commands.push(db.prepare(`INSERT INTO ${table}(store_id,${columns.join(',')}) SELECT ?,${columns.map((_,i)=>`json_extract(value,'$[${i}]')`).join(',')} FROM json_each(?)`).bind(storeId,JSON.stringify(rows)));};
+  const index=buildArchiveProjection(state);assert.equal(index.unindexedDays,0);
+  for(const [i,day] of chronological.entries()){
+    if(i)previous=encodeStoreSections({...seed,day:{...seed.day,date:day.date},closedDays:[day]},{previousStorage:previous,preserveExternalHistory:true,appendExternalDay:true,allowLargeHistory:true});
+    const normalized=normalizeClosedLedgerDay({day,cancellations:[]});assert.ok(normalized);
+    for(const [key,{name,columns}] of Object.entries(closedLedgerTables))insertTuples(name,columns,normalized[key]);
+    const entry=index.entries.get(day.date);
+    insertTuples('np_archive_days',['business_date','summary'],[[day.date,JSON.stringify(entry.day)]]);
+    insertTuples('np_archive_tickets',['business_date','ordinal','summary'],entry.tickets.map(ticket=>[day.date,ticket.ordinal,JSON.stringify(ticket)]));
+    if(commands.length>=72)await execute();
+  }
+  await execute();
+  const storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:previous,preserveExternalHistory:true,allowLargeHistory:true});
+  assert.equal(storage.totalBytes,Buffer.byteLength(JSON.stringify(state)));assert.equal(storage.externalEntry.bytes,Buffer.byteLength(JSON.stringify(state.closedDays)));assert.deepEqual(storage.externalEntry.dates,state.closedDays.map(row=>row.date));
+  const sections=sectionRows(storage);
+  for(let i=0;i<sections.length;i+=16)await db.batch(sections.slice(i,i+16).map(row=>db.prepare('INSERT INTO np_state_sections(store_id,section,position,payload) VALUES(?,?,?,?)').bind(storeId,row.section,row.position,row.payload)));
+  await db.batch([
+    db.prepare('INSERT INTO np_state_chunks(store_id,position,payload) VALUES(?,0,?)').bind(storeId,storage.manifest),
+    db.prepare('INSERT INTO np_operations(store_id,operation_id,actor_uid,operation,fingerprint,revision,recorded_at) VALUES(?,?,?,?,?,1,?)').bind(storeId,'synthetic-dense-v3-seed',owner.uid,'migrate','synthetic-isolated-fixture',Date.now()),
+    db.prepare('INSERT INTO np_closed_ledger_projection(store_id,source_revision,ledger_revision,format_version,omitted_days) VALUES(?,1,1,1,0)').bind(storeId),
+    db.prepare('INSERT INTO np_archive_projection(store_id,source_revision,archive_revision,unindexed_days) VALUES(?,1,1,0)').bind(storeId),
+    db.prepare('UPDATE np_stores SET revision=1 WHERE id=?').bind(storeId),
+  ]);
+  return storage;
+}
+
+test('seeded forty-plus MiB V3 normalized D1 supports live scope and complete independent restoration',{skip:process.env.NP_POS_TEST_CAPACITY_LARGE_SCOPED_D1!=='1'},async t=>{
+  const {proxy,db}=await capacityProxy(t),storeId=(await createStore(db,owner,'大容量合成D1検証')).store.id;
+  const fixture=denseCapacityFixture(830);fixture.customers=syntheticCustomers(fixture,1100);
+  const seeded=await seedDenseV3(db,storeId,fixture),seedUsage=storeStorageUsage(seeded);
+  assert.ok(seedUsage.bytes>40*1024*1024&&seedUsage.bytes<maxNormalizedStoreBytes);
+  assert.ok(seedUsage.normalizedHistoryBytes>28*1024*1024&&seedUsage.normalizedHistoryBytes<seedUsage.historyMaxBytes);
+  t.diagnostic(`Seeded synthetic normalized V3: ${JSON.stringify(seedUsage)}, ${fixture.closedDays.length} days`);
+  const url='http://localhost/?storeId='+encodeURIComponent(storeId)+'&liveScope=1',timings={};
+  async function call(action,current){
+    const start=performance.now(),response=await proxy.dispatchFetch(url,action?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({operationId:crypto.randomUUID(),expectedRevision:current.revision,historyRevision:current.historyRevision,command:action,liveScope:true})}:{});
+    const text=await response.text(),value=JSON.parse(text);assert.equal(response.ok,true,response.ok?'':text);
+    timings[action?.type??'get']={ms:Math.round(performance.now()-start),bytes:Buffer.byteLength(text)};assert.ok(value.liveScope);return value;
+  }
+  let current=await call();assert.deepEqual(current.storage,seedUsage);assert.equal(current.liveScope.closedDates.length,830);
+  current=await call({type:'open',date:businessDate(),openingCash:1000},current);
+  current=await call({type:'seat',tableIds:['a1'],guests:1,setId:'set60'},current);
+  const ticketId=current.state.tickets[0].id;
+  current=await call({type:'order',ticketId,items:[{menuId:'highball',quantity:2,castIds:[]}]},current);
+  current=await call({type:'settle',ticketId,payments:[{method:'cash',amount:quote(current.state,ticketId).remaining}]},current);
+  current=await call({type:'depart',ticketId},current);
+  current=await call({type:'close',actualCash:summary(current.state).expectedCash},current);
+  assert.equal(current.liveScope.closedDates.length,831);assert.ok(current.storage.bytes>40*1024*1024);
+  assert.equal((await readState(db,owner,storeId)).historyReadOnly,true);
+  const closedDate=current.state.day.date,page=await listArchiveHistory(db,owner,storeId,{limit:30});assert.equal(page.days[0].date,closedDate);
+  const lastRows=[];
+  for(const [row_kind,{name,columns}] of Object.entries(closedLedgerTables)){
+    const {results}=await db.prepare(`SELECT ${columns.join(',')} FROM ${name} WHERE store_id=? AND business_date=?`).bind(storeId,closedDate).all();
+    for(const row of results)lastRows.push({row_kind,payload:JSON.stringify(columns.map(column=>row[column]))});
+  }
+  const newDay=reconstructClosedHistory(lastRows,[closedDate]).closedDays[0];
+  assert.equal(newDay.ticketSnapshots[0].lines.length,2);assert.equal(newDay.sales,summary(current.state).sales);
+  t.diagnostic(`Scoped HTTP from seeded fixture: ${JSON.stringify(timings)}`);
+  const restored=await restoreFixture(t,db,storeId,{withSqlite:true,maxTicks:1000});
+  const recovered=await readState(restored.db,owner,storeId,undefined,{liveScope:true});assert.deepEqual(recovered.state,current.state);assert.deepEqual(recovered.storage,current.storage);
+  const chunks=restored.sqlite.prepare('SELECT position,payload FROM np_state_chunks WHERE store_id=? ORDER BY position').all(storeId),sections=restored.sqlite.prepare('SELECT section,position,payload FROM np_state_sections WHERE store_id=? ORDER BY section,position').all(storeId),ledger=restored.sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(storeId);
+  const exact=decodeStoreSections(chunks,sections,current.revision,{historyRows:normalizedHistorySqliteRows(restored.sqlite,storeId),ledgerSourceRevision:ledger.source_revision,ledgerFormat:ledger.format_version,ledgerOmittedDays:ledger.omitted_days,allowLargeRestore:true});
+  assert.deepEqual(exact.state.closedDays,[newDay,...fixture.closedDays]);assert.deepEqual(exact.state.customers,fixture.customers);assert.equal(exact.storage.totalBytes,current.storage.bytes);
+  t.diagnostic(`Restored ${current.storage.bytes} bytes: ${current.storage.liveBytes} live, ${current.storage.normalizedHistoryBytes} archive, 831 days, 83,832 lines, 1,100 photos, exact retained and added days`);
+});
 
 // Separate opt-in boundary stress: significant normalized history (>9 MB,
 // 25,250 ticket line rows) plus regular live data, near the deliberate

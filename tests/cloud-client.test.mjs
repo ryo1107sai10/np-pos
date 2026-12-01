@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createCloudClient } from '../docs/cloud-client.mjs';
 import { createDemo } from '../docs/engine.mjs';
 import { offlineWorkspaceLifetime } from '../docs/offline-snapshot.mjs';
+import {liveScopeCommands} from '../docs/live-scope.mjs';
 
 const account = {
   uid: 'user-a',
@@ -941,4 +942,40 @@ test('stale history page cannot return under a demoted actor or mismatched histo
  setRevision(5,{...patchLive,closedDays:[]});await client.start();await client.enterStore('shop');const pending=client.listArchiveHistory({before:'2026-11-29',revision:3});await begin;
  setRole('staff');setRevision(6,{...patchLive,closedDays:[]});await client.retrySync();release(Response.json({revision:3,source:'indexed',days:[{date:'2026-11-28',sales:1234}],nextBefore:null}));
  await assert.rejects(pending,{code:'forbidden'});
+});
+
+const scopedV3=(revision,state,historyRevision=20)=>({revision,state,role:'admin',historyRevision,liveScope:{commands:[...liveScopeCommands],closedDates:['2026-11-29'],openingCashHints:[{date:'2026-11-29',actualCash:15000}]}});
+test('scoped large-store state never saves offline data or sends history-dependent commands; online writes have exact scope and revision',async t=>{
+ const cacheWrites=[];const bodies=[];const cached=testOfflineCache();const live={...createDemo('live'),closedDays:[],floorMonthSales:null};
+ let fail=false;const {client,calls,setRevision,setOnline}=service(t,{offlineCache:{...cached,write:async(key,record)=>{cacheWrites.push(record);await cached.write(key,record);}},offlineAccessAllowed:()=>true,
+  readState({role,revision,state,query}){assert.equal(query.get('liveScope'),'1');assert.notEqual(query.get('liveOrderPatch'),'1');return Response.json(query.get('since')===String(revision)?{revision,role,unchanged:true}:scopedV3(revision,state));},
+  command(body,{setRevision}){bodies.push(body);if(fail){fail=false;throw new Error('lost response');}setRevision(body.expectedRevision+1,{...live,floorMonthSales:999});return Response.json(scopedV3(body.expectedRevision+1,{...live,floorMonthSales:999}));}
+ });
+ setRevision(30,live);await client.start();await client.enterStore('shop');assert.ok(client.snapshot.liveScope);assert.equal(client.snapshot.state.floorMonthSales,null);assert.equal(await client.saveOfflineSnapshot({force:true}),false);assert.ok(cacheWrites.every(row=>row===null));
+ assert.throws(()=>client.submit({type:'cancelSettlement'}),{code:'live-scope-command'});assert.throws(()=>client.submit(simpleOrder,29),{code:'revision-conflict'});
+ setOnline(false);assert.throws(()=>client.submit(simpleOrder),{code:'offline-command'});assert.equal(client.snapshot.pending,0);
+ setOnline(true);await client.submit(simpleOrder);assert.equal(client.snapshot.revision,31);assert.equal(client.snapshot.state.floorMonthSales,999);assert.equal(bodies[0].liveScope,true);assert.equal(bodies[0].historyRevision,20);assert.equal(bodies[0].allowConcurrentOrder,true);assert.equal(bodies[0].liveOrderPatch,undefined);
+ fail=true;const queued=await client.submit({type:'deposit',ticketId:'tab',method:'cash',amount:300});assert.equal(queued.queued,true);assert.equal(client.snapshot.pending,1);
+ await client.retrySync();assert.equal(bodies.at(-1).operationId,queued.operationId);assert.equal(bodies.at(-1).expectedRevision,31);assert.equal(bodies.at(-1).historyRevision,20);assert.equal(client.snapshot.pending,0);
+ await client.retrySync();assert.equal(calls.at(-1).query.has('liveOrderPatch'),false);assert.ok(client.snapshot.liveScope);assert.ok(cacheWrites.every(row=>row===null));
+});
+
+test('an unreadable scoped command response leaves exact operation pending while latest state cannot be confirmed',async t=>{
+ const live={...createDemo('live'),closedDays:[],floorMonthSales:1234};let unavailable=false;let first=true;const bodies=[];
+ const {client,setRevision}=service(t,{readState({revision,state}){return unavailable?failure('temporarily-unavailable',503):Response.json(scopedV3(revision,state));},command(body,{setRevision}){
+  bodies.push(body);if(first){first=false;unavailable=true;setRevision(31,live);const corrupt=scopedV3(31,live);corrupt.liveScope.commands=['unknown'];return Response.json(corrupt);}return Response.json(scopedV3(31,live));
+ }});
+ setRevision(30,live);await client.start();await client.enterStore('shop');const outcome=await client.submit(simpleOrder);assert.equal(outcome.queued,true);assert.equal(client.snapshot.state,null);assert.equal(client.snapshot.liveScope,null);assert.equal(client.snapshot.pending,1);
+ unavailable=false;await client.retrySync();assert.ok(client.snapshot.liveScope);assert.equal(client.snapshot.revision,31);await client.retrySync();assert.equal(client.snapshot.pending,0);assert.equal(bodies.length,2);assert.equal(bodies[0].operationId,bodies[1].operationId);assert.equal(bodies[0].expectedRevision,bodies[1].expectedRevision);assert.equal(bodies[0].allowConcurrentOrder,true);assert.equal(bodies[1].allowConcurrentOrder,undefined);
+});
+
+test('scoped demotion replaces privileged state, clears old drawer hints and forbids archive access; manager and staff opt in independently',async t=>{
+ let role='admin';const current={...createDemo('live'),closedDays:[],floorMonthSales:321};const bodies=[];
+ const scoped=(revision,state)=>{const result=scopedV3(revision,state);result.role=role;if(role==='staff'){result.liveScope.commands=['order','settle','seat'];result.liveScope.closedDates=[];result.liveScope.openingCashHints=[];}return result;};
+ const {client,setRevision,setRole,calls}=service(t,{readState({revision,state,query}){assert.equal(query.get('liveScope'),'1');return Response.json(scoped(revision,state));},command(body,{setRevision}){bodies.push(body);setRevision(body.expectedRevision+1,current);return Response.json(scoped(body.expectedRevision+1,current));}});
+ setRevision(30,{...current,privateAdminMetadata:'admin-only'});await client.start();await client.enterStore('shop');assert.equal(client.snapshot.liveScope.role,'admin');assert.ok(client.snapshot.liveScope.openingCashHints.length);
+ role='manager';setRole(role);setRevision(31,current);await client.retrySync();assert.equal(client.snapshot.liveScope.role,'manager');assert.equal(client.snapshot.state.privateAdminMetadata,undefined);await assert.rejects(client.listClosedPeriod({start:'2026-11-01',end:'2026-11-30'}),{code:'forbidden'});
+ role='staff';setRole(role);setRevision(32,current);await client.retrySync();assert.equal(client.snapshot.liveScope.role,'staff');assert.deepEqual(client.snapshot.liveScope.closedDates,[]);assert.deepEqual(client.snapshot.liveScope.openingCashHints,[]);assert.throws(()=>client.submit({type:'close'}),{code:'live-scope-command'});await assert.rejects(client.listArchiveHistory(),{code:'forbidden'});
+ await client.submit(simpleOrder);assert.equal(client.snapshot.revision,33);assert.equal(bodies[0].liveScope,true);assert.equal(bodies[0].historyRevision,20);
+ assert.ok(calls.filter(c=>c.path.endsWith('/state')).every(c=>c.query.get('liveScope')==='1'&&!c.query.has('liveOrderPatch')));
 });

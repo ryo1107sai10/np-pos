@@ -152,7 +152,7 @@ test('dual approval binds selected payment rows, fee rule and exact tax/amount; 
   assert.ok(validRefundApprovalSnapshot(s));validateSnapshot(s);
   assert.throws(()=>run(s,execute,now+130,A),/承認済み/);
 });
-test('row-specific refund refuses ambiguous corrected fee, unsupported surcharge deposit, excess or malformed allocations',()=>{
+test('row-specific refund refuses ambiguous corrected fee, ambiguous surcharge deposit, excess or malformed allocations',()=>{
   const initial=fixture({multiple:true}),t=initial.tickets[0],p=previewPartialRefund(initial,t,line(t).id,now+100,1);
   const action=command(initial,1,[{paymentId:t.payments[0].id,baseAmount:p.amount}]);
   for(const rows of [[{paymentId:'unknown',baseAmount:p.amount}],[{paymentId:t.payments[0].id,baseAmount:p.amount-1}],[{paymentId:t.payments[0].id,baseAmount:100},{paymentId:t.payments[0].id,baseAmount:p.amount-100}]]){
@@ -167,7 +167,8 @@ test('row-specific refund refuses ambiguous corrected fee, unsupported surcharge
   let deposit=open(),id=deposit.tickets[0].id;
   deposit=run(deposit,{type:'deposit',ticketId:id,method:'card',amount:1000,expectedCardFee:78});
   deposit=run(deposit,{type:'settle',ticketId:id,payments:[{method:'cash',amount:quote(deposit,id).remaining}],expectedCardFee:0},now+50);
-  assert.throws(()=>previewPartialRefund(deposit,deposit.tickets[0],line(deposit.tickets[0]).id,now+100,1),/加算付き前受金/);
+  const depositPreview=previewPartialRefund(deposit,deposit.tickets[0],line(deposit.tickets[0]).id,now+100,1);
+  assert.equal(depositPreview.tenderChoice,true);assert.throws(()=>depositPreview.makeRowResult([{paymentId:deposit.tickets[0].payments[0].id,baseAmount:depositPreview.amount}]),/前受金/);
 });
 
 test('after returning all fee-bearing principal the next legacy no-fee refund keeps one continuous history',()=>{

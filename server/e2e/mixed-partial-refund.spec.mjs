@@ -28,8 +28,8 @@ for(const width of [1440,390]) test(`mixed-only quantity refund and exact alloca
   await modal.getByRole('button',{name:'部分返金',exact:true}).click();
   await modal.locator(`[data-action=partial-refund-line][data-id="${lineId}"]`).click();
   await modal.locator('[name=partialRefundQuantity]').selectOption('3');
-  if(deposit)await expect(modal.getByText('全額維持する前受金（返金対象外）')).toBeVisible();
-  await expect(modal.locator('[name=partialRefundMethod] option')).toHaveCount(2);
+  if(deposit){await expect(modal.getByText('元の前受金（返金前）')).toBeVisible();await expect(modal.locator('[name=partialRefundMethod] option[value=tenderRows]')).toHaveCount(1);}
+  await expect(modal.locator('[name=partialRefundMethod] option')).toHaveCount(deposit?3:2);
   await modal.locator('[name=partialRefundMethod]').selectOption('mixed');
   await expect(modal.locator('[data-refund-allocation]')).toBeVisible();
   for(const [method,amount] of Object.entries(refundPayments))await modal.locator(`[name=partialRefund_${method}]`).fill(String(amount));

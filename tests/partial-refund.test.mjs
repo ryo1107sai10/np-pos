@@ -96,7 +96,7 @@ test('previous-day partial refund preserves the closed drawer and reports the ex
   assert.doesNotThrow(()=>validateSnapshot(state));
 });
 
-test('partial refund cannot silently use another tender, initial set, stale quote, deposit-funded refunds, or finalized payroll',()=>{
+test('partial refund cannot silently use another tender, initial set, stale quote, unspecified deposit-funded refunds, or finalized payroll',()=>{
   const state=paid(started(),'card'),ticket=state.tickets[0];
   const cmd=request(state,ticket,'castDrink','card');
   assert.throws(()=>run(state,{...cmd,expectedAmount:cmd.expectedAmount+1}),/返金額が更新/);
@@ -107,7 +107,8 @@ test('partial refund cannot silently use another tender, initial set, stale quot
   assert.throws(()=>run(payroll,cmd),/確定済み給与/);
   let deposited=started();deposited=run(deposited,{type:'deposit',ticketId:deposited.tickets[0].id,method:'cash',amount:quote(deposited,deposited.tickets[0].id).total-100});
   deposited=run(deposited,{type:'settle',ticketId:deposited.tickets[0].id,payments:[{method:'cash',amount:quote(deposited,deposited.tickets[0].id).remaining}]});
-  assert.throws(()=>previewPartialRefund(deposited,deposited.tickets[0],deposited.tickets[0].lines.find(row=>row.menuId==='castDrink').id),/前受金/);
+  const preview=previewPartialRefund(deposited,deposited.tickets[0],deposited.tickets[0].lines.find(row=>row.menuId==='castDrink').id);
+  assert.equal(preview.tenderChoice,true);assert.throws(()=>preview.makeResult('cash'),/前受金/);
 });
 
 test('tax-rate breakdown is an exact before-and-after difference and surviving card brand metadata is retained',()=>{

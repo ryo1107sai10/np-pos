@@ -67,6 +67,9 @@ test('admin demo pages closed-day, ticket summaries and exact detail on mobile w
   await expect(period).toContainText('QR決済受取');await period.getByText('日別の売上・受取・経費',{exact:true}).click();
   await expect(period.locator('details').first().locator('tbody tr')).toHaveCount(30);
   await period.getByRole('button',{name:'次の30日',exact:true}).click();await expect(period.locator('details').first().locator('tbody tr')).toHaveCount(4);
+  await period.getByText('日別の売上・受取・経費',{exact:true}).click();
+  await period.getByRole('button',{name:state.closedDays.at(-1).date,exact:true}).click();await expect(modal).toContainText('締め済み伝票の詳細');await expect(modal.locator('tbody tr')).toHaveCount(1);
+  await modal.getByRole('button',{name:'期間集計へ戻る',exact:true}).click();await expect(period).toContainText('日別ページ 2 / 2');
   await expect(period).not.toContainText('売掛');
   expect(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
 });

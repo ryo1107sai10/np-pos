@@ -7,6 +7,7 @@ import { isConcurrentOrder, orderConcurrencyWindow } from './order-concurrency.m
 import {isRevisionStream,readRevisionStream} from './revision-stream.mjs';
 import {liveOrderBasis,mergeLiveOrderResponse,storageUsageModel,verifiedHistoryRevision} from './live-order-response.mjs';
 import {aggregateClosedPeriod} from './closed-period.mjs';
+import {verifiedLiveScope,scopedCommandAllowed} from './live-scope.mjs';
 
 const authSDK = 'https://www.gstatic.com/firebasejs/13.3.0/';
 const conflictMessage = '別の端末でデータが更新されました。最新の内容を確認し、操作をやり直してください。';
@@ -14,6 +15,7 @@ const lockedMessage = '送信結果を確認中の操作があります。同期
 const offlineOrderMessage = '同じ伝票や卓に送信待ちの操作があります。同期後に最新の内容を確認してください。';
 const dutyOfflineMessage = '担当キャストの勤務状況を確認するため、接続が回復してから注文を確定してください。';
 const historyReadOnlyMessage = '履歴の分割閲覧モードです。営業データの全体を取得できないため、送信待ち操作は保持し、確定は店舗管理者へ確認してください。';
+const scopeQueueMessage = '営業限定モードで送信待ちの内容を照合できません。送信待ちと最新の伝票を確認してください。';
 const coldOfflineUnavailable = 'この端末に利用できる店舗データがありません。オンラインで店舗を開き直してください。';
 const workspaceRoles = new Set(['admin','manager','staff','cast','trainee']);
 const invalidSessionCodes = new Set(['auth/user-token-expired','auth/invalid-user-token','auth/user-disabled','auth/user-not-found']);
@@ -98,7 +100,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
   const cacheKey = JSON.stringify([endpoint,firebase?.projectId]);
   let current = {
     status: configured ? 'idle' : 'unavailable', cloudConfigured: configured,
-    user: null, userVerified: false, stores: [], store: null, state: null, revision: null, storage: null, historyRevision:null,historyReadOnly:false,
+    user: null, userVerified: false, stores: [], store: null, state: null, revision: null, storage: null, historyRevision:null,historyReadOnly:false,liveScope:null,
     restricted: false, pending: 0, waiting: [], pendingVolatile: false, conflict: '', error: '',
     coldOffline: false, offlineSavedAt: null, offlineExpiresAt: null,
     mfaEnabled:mfaEnabled===true, mfaSupported:false, mfaEnrollmentSupported:false,
@@ -224,7 +226,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     stopRevisionWait();
     activeScope = undefined;
     clearTimeout(leaseTimer);
-    patch({ store: null, state: null, revision: null, storage: null, historyRevision:null,historyReadOnly:false,restricted: false, pending: 0, waiting: [], pendingVolatile: false, conflict: '',
+    patch({ store: null, state: null, revision: null, storage: null, historyRevision:null,historyReadOnly:false,liveScope:null,restricted: false, pending: 0, waiting: [], pendingVolatile: false, conflict: '',
       coldOffline:false, offlineSavedAt:null, offlineExpiresAt:null });
   }
 
@@ -240,7 +242,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
 
   async function saveOfflineSnapshot({force = false} = {}) {
     const scope = activeScope;
-    if (scope && current.historyReadOnly) {await clearOfflineSnapshot();return false;}
+    if (scope && (current.historyReadOnly||current.liveScope)) {await clearOfflineSnapshot();return false;}
     if (!scope || scope.cold || !isOnline() || current.userVerified !== true || !offlineAccessAllowed(scope.uid,scope.storeId)) return false;
     const savedAt = now();
     const key = offlineKeyFor(scope.uid);
@@ -407,7 +409,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       if(!merged){
         let store=current.store;
         if(workspaceRoles.has(result.role)&&!sameRole){scope.roleSerial=serial;store={...store,role:result.role,profileId:result.profileId};}
-        patch({store,state:null,revision:null,storage:null,historyRevision:null,historyReadOnly:false,restricted:false,status:'connecting'});
+        patch({store,state:null,revision:null,storage:null,historyRevision:null,historyReadOnly:false,liveScope:null,restricted:false,status:'connecting'});
         void clearOfflineSnapshot();
         return true;
       }
@@ -417,7 +419,14 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     const role = result.role ?? current.store.role;
     const restricted = Boolean(result.restricted || role === 'trainee' || (role === 'cast' && result.scope !== 'cast'));
     const readOnly = result.historyReadOnly===true && workspaceRoles.has(result.role) && !restricted && !result.state;
-    if(result.historyReadOnly===true&&!readOnly){patch({state:null,historyRevision:null,status:'connecting'});void clearOfflineSnapshot();throw new CloudError('invalid-response','履歴の分割閲覧状態を確認できませんでした。');}
+    if(result.historyReadOnly===true&&!readOnly){patch({state:null,historyRevision:null,liveScope:null,status:'connecting'});void clearOfflineSnapshot();throw new CloudError('invalid-response','履歴の分割閲覧状態を確認できませんでした。');}
+    const nextLiveScope=Object.hasOwn(result,'liveScope')?verifiedLiveScope(result):null;
+    if(Object.hasOwn(result,'liveScope')&&!nextLiveScope){
+      // A command may have committed before an unreadable response reached the
+      // browser. Invalidate the projection and keep its operation ID until a
+      // fresh authorized read confirms the result (same as a malformed patch).
+      patch({state:null,revision:null,storage:null,historyRevision:null,liveScope:null,status:'connecting'});void clearOfflineSnapshot();return true;
+    }
     let store = current.store;
     const changedRole = result.role && (store.role !== result.role || store.profileId !== result.profileId);
     if (scope.cold && (result.unchanged || !workspaceRoles.has(result.role) || (!restricted && !result.state && !readOnly))) {
@@ -427,7 +436,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       scope.roleSerial = serial;
       store = { ...store, role: result.role, profileId:result.profileId };
       if (result.unchanged && !restricted) {
-        patch({ store, state: null, revision: null, storage:null, historyRevision:null,historyReadOnly:false, restricted, status: 'connecting' });
+        patch({ store, state: null, revision: null, storage:null, historyRevision:null,historyReadOnly:false,liveScope:null, restricted, status: 'connecting' });
         return true;
       }
     }
@@ -439,21 +448,22 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       clearTimeout(leaseTimer);
     }
     const historyReadOnly=!restricted&&(result.unchanged?current.historyReadOnly:readOnly);
+    const liveScope=!restricted&&!historyReadOnly?(result.unchanged?current.liveScope:nextLiveScope):null;
     // Queued writes remain durable; an explicit read-only mode never replays
     // them against a workspace whose complete financial data is unavailable.
-    const conflict=historyReadOnly&&scope.queue.length?historyReadOnlyMessage:current.conflict;
+    const conflict=historyReadOnly&&scope.queue.length?historyReadOnlyMessage:liveScope&&scope.queue.some(operation=>operation.body.liveScope!==true)?scopeQueueMessage:current.conflict;
     patch({
       store,
       state: restricted || historyReadOnly ? null : result.unchanged ? current.state : (result.state ?? null),
       revision: result.revision,
       storage: role !== 'admin' || restricted ? null : result.unchanged ? current.storage : storageUsageModel(result.storage),
       historyRevision: restricted || historyReadOnly ? null : result.unchanged ? current.historyRevision : verifiedHistoryRevision(result),
-      historyReadOnly,restricted,conflict,
+      historyReadOnly,liveScope,restricted,conflict,
       status: conflict ? 'conflict' : scope.queue.length ? 'offline' : 'synced',
       error: '',
       ...(cold && {coldOffline:false,offlineSavedAt:null,offlineExpiresAt:null}),
     });
-    if(historyReadOnly)void clearOfflineSnapshot();
+    if(historyReadOnly||liveScope)void clearOfflineSnapshot();
     return false;
   }
 
@@ -547,10 +557,12 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     const at = Date.now();
     const deadline=timedRefreshAt();
     const due=deadline!=null&&deadline<=at;
-    const since = force || scope.cold || current.revision === null || current.restricted || (!current.state&&!current.historyReadOnly) || due
-      ? '' : `?since=${current.revision}`;
-    const basis=since&&allowPatch?liveOrderBasis(current):null;
-    const result = await request(`${storePath(scope)}/state${since}${basis?`&liveOrderPatch=1&historyRevision=${basis.historyRevision}`:''}`,{signal});
+    const since = force || scope.cold || current.revision === null || current.restricted || (!current.state&&!current.historyReadOnly) || due?null:current.revision;
+    const basis=since!==null&&allowPatch&&!current.liveScope?liveOrderBasis(current):null;
+    const query=new URLSearchParams();if(since!==null)query.set('since',String(since));
+    if(['admin','manager','staff'].includes(current.store?.role)&&current.store.profileId==null)query.set('liveScope','1');
+    if(basis){query.set('liveOrderPatch','1');query.set('historyRevision',String(basis.historyRevision));}
+    const result = await request(`${storePath(scope)}/state${query.size?`?${query}`:''}`,{signal});
     if(signal?.aborted)return currentStoreResult();
     assertWorkspaceUnlocked();
     if (acceptState(scope, result, serial,basis)) {
@@ -612,7 +624,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
         // projection. Clear the old projection and invalidate older responses
         // before subscribing again, including a genuinely lower restored cursor.
         scope.roleSerial=++scope.sequence;
-        patch({state:null,revision:null,storage:null,historyRevision:null,historyReadOnly:false,status:'connecting'});
+        patch({state:null,revision:null,storage:null,historyRevision:null,historyReadOnly:false,liveScope:null,status:'connecting'});
         await clearOfflineSnapshot();
         if(!stopped())await refreshStore(scope,{force:true,signal:controller.signal});
       }else if(result.kind==='revisions'&&Number.isSafeInteger(result.cursor)&&result.cursor>cursor&&
@@ -643,6 +655,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
   function currentStoreResult() {
     const profileId = current.store?.profileId;
     return { state: current.state, revision: current.revision, role: current.store?.role, restricted: current.restricted,
+      ...(current.liveScope&&{liveScope:current.liveScope}),
       ...(profileId && {profileId}) };
   }
 
@@ -675,6 +688,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       if (scope.cold) await revalidateOfflineScope(scope);
       await refreshQueue(scope);
       if (workspaceLocked) return;
+      if(scope.queue[0]?.body.liveScope===true&&!current.state&&!current.historyReadOnly){await refreshStore(scope,{force:true});return;}
       if (scope.queue.length && !current.conflict && !current.historyReadOnly) {
         const result = await sendPending(scope);
         sent = Boolean(result && !result.queued);
@@ -737,7 +751,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       cold:true,fromOffline:true,savedAt:record.savedAt,expiresAt,
     };
     activeScope = scope;
-    patch({user:{uid},userVerified:false,stores:[],store:record.store,state,revision:record.revision,storage:null,historyRevision:null,historyReadOnly:false,restricted:false,
+    patch({user:{uid},userVerified:false,stores:[],store:record.store,state,revision:record.revision,storage:null,historyRevision:null,historyReadOnly:false,liveScope:null,restricted:false,
       status:'offline',coldOffline:true,offlineSavedAt:record.savedAt,offlineExpiresAt:expiresAt,conflict:'',error:''});
     leaseTimer = setTimeout(() => expireOfflineScope(scope),Math.max(0,expiresAt - now()));
     await refreshQueue(scope);
@@ -772,7 +786,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     if (activeScope) await clearOfflineSnapshot();
     const scope = { uid: actor.uid, storeId, key:JSON.stringify([endpoint,actor.uid,storeId]), sequence:0,roleSerial:0,queue:[] };
     activeScope = scope;
-    patch({ store, state: null, revision: null, storage:null, historyRevision:null,historyReadOnly:false,restricted: false, status: 'connecting', conflict: '', error: '' });
+    patch({ store, state: null, revision: null, storage:null, historyRevision:null,historyReadOnly:false,liveScope:null,restricted: false, status: 'connecting', conflict: '', error: '' });
     try {
       await refreshQueue(scope);
       if (!isOnline()) {
@@ -793,7 +807,11 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     assertScope(scope);
     const operation = scope.queue[0];
     if (!operation || current.conflict || current.historyReadOnly) return null;
-    if (workspaceLocked || scope.cold) return { queued: true, operationId: operation.body.operationId };
+    if (workspaceLocked || scope.cold || operation.body.liveScope===true&&!isOnline()) return { queued: true, operationId: operation.body.operationId };
+    if(Boolean(current.liveScope)!==(operation.body.liveScope===true)){
+      patch({status:'conflict',conflict:scopeQueueMessage,error:''});
+      return {queued:true,operationId:operation.body.operationId};
+    }
     if (scope.fromOffline && (current.restricted || !offlineRoleAllows(operation.body.command))) {
       const reason = '現在の店舗権限では送信待ちの操作を処理できません。管理者に確認してください。';
       patch({status:'conflict',conflict:reason,error:''});
@@ -806,7 +824,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       // Background and reconnect replay must keep its original strict revision check.
       const allowConcurrentOrder = operation.body.operationId === immediateId && scope.queue.length === 1
         && isOnline() && isConcurrentOrder(operation.body.command);
-      const basis=allowConcurrentOrder&&operation.body.expectedRevision===current.revision?liveOrderBasis(current):null;
+      const basis=allowConcurrentOrder&&!current.liveScope&&operation.body.expectedRevision===current.revision?liveOrderBasis(current):null;
       const body = allowConcurrentOrder ? {...operation.body,allowConcurrentOrder:true,...(basis&&{liveOrderPatch:true,historyRevision:basis.historyRevision})} : operation.body;
       const result = await request(`${storePath(scope)}/${operation.route}`, { method: 'POST', body });
       assertScope(scope);assertWorkspaceUnlocked();
@@ -824,7 +842,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       }
       assertScope(scope);
       await removePending(scope,operation);
-      const conflict=current.historyReadOnly&&scope.queue.length?historyReadOnlyMessage:'';
+      const conflict=current.historyReadOnly&&scope.queue.length?historyReadOnlyMessage:current.liveScope&&scope.queue.some(entry=>entry.body.liveScope!==true)?scopeQueueMessage:'';
       patch({ status: conflict?'conflict':scope.queue.length ? 'offline' : 'synced', conflict, error: '' });
       await saveOfflineSnapshot();
       return currentStoreResult();
@@ -838,6 +856,11 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       if (transient(error) || error.code === 'device-locked') {
         patch({ status: 'offline', error: '' });
         return { queued: true, operationId: operation.body.operationId };
+      }
+      if(operation.body.liveScope===true&&['live-scope-stale','live-scope-unavailable','invalid-response'].includes(error.code)){
+        patch({status:'conflict',conflict:scopeQueueMessage,error:''});
+        void refreshStore(scope,{force:true}).catch(()=>{});
+        return {queued:true,operationId:operation.body.operationId};
       }
       if (error.code === 'mfa-required') {
         if(operation.body.operationId===immediateId&&scope.queue.length===1)await removePending(scope,operation);
@@ -869,7 +892,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     if(typeof operationId!=='string'||!/^[a-f0-9-]{36}$/i.test(operationId))throw new CloudError('invalid-operation','操作番号を確認してください。');
     if (takingOrder || writingQueue || current.conflict) throw new CloudError('sync-pending', lockedMessage);
     stopRevisionWait();
-    const durable = route === 'commands' && offlineCommands.has(data.command?.type) && !isDutyOrder(data.command)
+    const durable = route === 'commands' && (data.liveScope===true||offlineCommands.has(data.command?.type)) && !isDutyOrder(data.command)
       && !(current.state?.terminalPaymentControl?.enabled&&data.command?.type==='settle');
     const operation = {route,body:{...data,operationId},createdAt:Date.now()};
     const append = (rows) => {
@@ -922,7 +945,10 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
   function submit(command, expectedRevision = current.revision,{onEnqueued,operationId}={}) {
     assertScope(activeScope);
     if (current.restricted || !current.state) throw new CloudError('store-restricted', 'この権限では営業データを変更できません。');
-    const canCheckNewerOrders = expectedRevision > 0 && expectedRevision < current.revision && !current.pending
+    const liveScope=current.liveScope;
+    if(liveScope&&(!isOnline()||current.status!=='synced'||current.pending||activeScope.cold))throw new CloudError('offline-command','営業限定モードでは同期済みのオンライン接続が必要です。');
+    if(liveScope&&!scopedCommandAllowed(liveScope,current.state,command))throw new CloudError('live-scope-command','この操作は過去履歴の全体確認が必要です。営業限定モードでは利用できません。');
+    const canCheckNewerOrders = !liveScope&&expectedRevision > 0 && expectedRevision < current.revision && !current.pending
       && current.revision - expectedRevision <= orderConcurrencyWindow && isOnline() && !activeScope.cold && isConcurrentOrder(command);
     if (!Number.isSafeInteger(expectedRevision) || (expectedRevision !== current.revision && !canCheckNewerOrders)) {
       throw new CloudError('revision-conflict', conflictMessage, 409);
@@ -930,7 +956,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     if (activeScope.cold) validateColdCommand(command);
     if (!isOnline() && isDutyOrder(command)) throw new CloudError('offline-command',dutyOfflineMessage);
     if (!isOnline() && !offlineRoleAllows(command)) throw new CloudError('offline-command', 'この操作にはインターネット接続が必要です。');
-    return queueOrSend('commands', { command: structuredClone(command), expectedRevision },{onEnqueued,operationId});
+    return queueOrSend('commands', { command: structuredClone(command), expectedRevision,...(liveScope&&{liveScope:true,historyRevision:current.historyRevision}) },{onEnqueued,operationId});
   }
 
   function offlineRoleAllows(command) {
@@ -1342,6 +1368,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
         catch (error) { topicDenied(scope,error); throw error; }
       }
       await refreshQueue(scope);
+      if(scope.queue[0]?.body.liveScope===true&&!current.state&&!current.historyReadOnly)return refreshStore(scope,{force:true});
       if (current.conflict || current.historyReadOnly) return refreshStore(scope);
       if (scope.queue.length) return sendPending(scope);
       return refreshStore(scope);

@@ -1,0 +1,44 @@
+/* Keep the glass design in its default mode; increase hit areas on touch
+   surfaces and respect OS contrast / transparency preferences independently. */
+@media screen and (max-width: 760px), screen and (pointer: coarse) {
+  .btn, .icon-btn, .nav-link, .workspace-menu-trigger, .workspace-menu-close,
+  .workspace-menu-item, .seg button, .lr-period-modes button,
+  .visit-end-notices button, .table-auto-extension-opener, .auto-extension-warning,
+  .choice, .np-seat-customer-choice, .payment-row .icon-btn, .mini-tools .btn,
+  .detail-aux .btn, .notice .btn, .deposit-list .btn {
+    min-height: 48px !important;
+    min-width: 48px !important;
+  }
+  .icon-btn, .modal-head .icon-btn, .detail-mobile-close, .payment-row .icon-btn,
+  .workspace-menu-close {width: 48px !important; height: 48px !important; flex-shrink: 0;}
+  .field input:not([type=checkbox],[type=radio],[type=range]), .field select,
+  .field textarea, .form-grid select, .form-grid input:not([type=checkbox],[type=radio],[type=range]) {
+    min-height: 48px !important;
+  }
+  .seg, .seating-toolbar, .detail-aux, .mini-tools {flex-wrap: wrap;}
+  .btn, .workspace-menu-item {white-space: normal; overflow-wrap: anywhere;}
+  .shell {padding-bottom: calc(85px + env(safe-area-inset-bottom));}
+  .modal-foot {flex-wrap: wrap;}
+}
+@media (prefers-contrast: more) {
+  :root {--line: #6b7280; --muted: #374151; --accent: #443397;}
+  :root[data-theme="dark"] {--line: #c3c5d1; --muted: #e4e5eb; --accent: #d7caff;}
+  .btn, .icon-btn, .nav-link, .workspace-menu-trigger, .seat, .choice,
+  .field input, .field select, .field textarea { border-color: currentColor; }
+  :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 3px solid currentColor; outline-offset: 3px;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :where(.sidebar,.workspace-top,.glass,.modal,.workspace-menu,.detail,.seg,.np-cloud-banner) {
+    backdrop-filter: none !important;
+    background: var(--panel) !important;
+  }
+  dialog::backdrop { backdrop-filter: none !important; background: #141827b8; }
+}
+@media (forced-colors: active) {
+  .btn, .icon-btn, .seat, .nav-link, .seg button, .choice, .workspace-menu-item {border: 1px solid ButtonText; forced-color-adjust: auto;}
+  .btn:disabled, button:disabled {color: GrayText; border-color: GrayText;}
+  .nav-link[aria-current="page"], button[aria-pressed="true"] {border: 2px solid Highlight;}
+  :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {outline: 3px solid Highlight; outline-offset: 3px;}
+}

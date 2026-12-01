@@ -25,9 +25,9 @@ export function verifiedHistoryRevision(response){
 }
 
 export function liveOrderBasis(current){
-  const {store,state,revision,historyRevision,restricted,coldOffline,historyReadOnly}=current;
+  const {store,state,revision,historyRevision,restricted,coldOffline,historyReadOnly,liveScope}=current;
   const role=store?.role,omitted=omittedForRole[role];
-  if(!store?.id||!current.user?.uid||!omitted||store.profileId!=null||restricted||coldOffline||historyReadOnly
+  if(!store?.id||!current.user?.uid||!omitted||store.profileId!=null||restricted||coldOffline||historyReadOnly||liveScope
     ||!object(state)||!natural(revision)||revision===0||!natural(historyRevision)||historyRevision>revision)return null;
   if(!Object.hasOwn(state,omitted)||(omitted==='closedDays'?!Array.isArray(state.closedDays):!natural(state.floorMonthSales)))return null;
   if(!object(state.day)||!['tables','tickets','stock','menu','cast'].every(key=>Array.isArray(state[key])))return null;
@@ -37,7 +37,7 @@ export function liveOrderBasis(current){
 export function mergeLiveOrderResponse(current,result,basis){
   if(!basis||basis.uid!==current.user?.uid||basis.storeId!==current.store?.id||basis.state!==current.state
     ||basis.role!==current.store?.role||basis.profileId!==(current.store?.profileId??null)||basis.revision!==current.revision
-    ||basis.historyRevision!==current.historyRevision||current.restricted||current.coldOffline||current.historyReadOnly)return null;
+    ||basis.historyRevision!==current.historyRevision||current.restricted||current.coldOffline||current.historyReadOnly||current.liveScope)return null;
   const patch=result?.liveOrderPatch;
   if(!object(patch)||Object.hasOwn(result,'state')||result.unchanged||result.restricted||result.historyReadOnly
     ||result.role!==basis.role||(result.profileId??null)!==basis.profileId||verifiedHistoryRevision(result)!==basis.historyRevision
