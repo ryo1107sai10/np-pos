@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {readFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import {databaseAdapter} from './restore-drill.mjs';
+import {apply,businessDate,createDemo,quote,summary} from '../docs/engine.mjs';
+import {getStaffPayrollDraft,previewStaffPayroll,previewStaffPayrollRange} from '../docs/staff-payroll.mjs';
+import {scopedStaffPayrollCommands} from '../docs/scoped-staff-payroll.mjs';
+import {verifyScopedStaffPayrollMutation} from './scoped-staff-payroll.mjs';
+import {staffPayrollPrintRecord} from '../docs/staff-payroll-ui.mjs';
+import {renderPayrollPrint} from '../docs/payroll-ui.mjs';
+import {applyCommand,compactClosedHistory,compactCustomerMedia,createStore,inviteMember,listStores,migrateState,readState,listAudit} from './database.mjs';
+
+const schema=readFileSync(new URL('./schema.sql',import.meta.url),'utf8');
+const owner={uid:'scope-staff-payroll-owner',email:'owner@payroll.example.test'};
+const manager={uid:'scope-staff-payroll-manager',email:'manager@payroll.example.test'};
+const staff={uid:'scope-staff-payroll-staff',email:'staff@payroll.example.test'};
+const photo='data:image/png;base64,'+'AAAA'.repeat(100);
+const args=(r,command)=>({expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true,operationId:crypto.randomUUID(),command});
+const unchangedRows=(sqlite,id)=>['np_closed_ledger_days','np_closed_ledger_tickets','np_closed_ledger_lines','np_closed_ledger_tenders','np_customer_media'].map(name=>sqlite.prepare(`SELECT * FROM ${name} WHERE store_id=? ORDER BY 1,2,3`).all(id));
+for(const v4 of [false,true])test(`V${v4?4:3} scoped internal staff payroll uses exact retained evidence, preserves final records and rejects unrelated operations`,async t=>{
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());sqlite.exec(schema);
+ const db=databaseAdapter(sqlite),id=(await createStore(db,owner,'合成従業員給与検証')).store.id;
+ const at=Date.now()-2*86400000,date=businessDate(at),month=date.slice(0,7);
+ let state=createDemo('closed',at);
+ const step=command=>state=apply(state,command,at,{id:owner.uid,label:owner.email,role:'admin'});
+ step({type:'open',date,openingCash:10000});step({type:'saveCustomer',customer:{name:'合成顧客',photo}});
+ step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=state.tickets[0].id;
+ step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]});
+ step({type:'depart',ticketId});step({type:'close',actualCash:summary(state).expectedCash});
+ step({type:'savePayrollTemplate',name:'勤務日手当',rules:[{label:'勤務日手当',kind:'allowance',basis:'formula',left:'workdays',operator:'*',right:'number',rightValue:500}]});
+ const templateId=state.payroll.templates.at(-1).id;
+ let r=await migrateState(db,owner,id,{operationId:crypto.randomUUID(),snapshot:state});
+ for(const [actor,role] of [[manager,'manager'],[staff,'staff']]){await inviteMember(db,owner,id,actor.email,role);await listStores(db,actor);}
+ r=await compactClosedHistory(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,reason:'分割検証'});
+ if(v4)r=await compactCustomerMedia(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,reason:'写真分割検証'});
+ const rows=unchangedRows(sqlite,id),fullBefore=await readState(db,owner,id),historyRevision=fullBefore.historyRevision;
+ const send=async command=>{r=await applyCommand(db,owner,id,args(r,command));assert.ok(r.liveScope);assert.equal(r.historyRevision,historyRevision);};
+ const startRevision=r.revision;
+ await send({type:'saveStaffPerson',name:'合成内勤A',role:'staff',enabled:true});
+ assert.ok(scopedStaffPayrollCommands.every(type=>r.liveScope.commands.includes(type)));
+ const personId=r.state.staffLabor.people.at(-1).id;
+ const wage={type:'saveStaffRate',personId,effectiveDate:date,hourlyRate:2400};
+ await assert.rejects(applyCommand(db,manager,id,args(r,wage)));
+ await assert.rejects(applyCommand(db,staff,id,args(r,wage)));
+ await assert.rejects(applyCommand(db,owner,id,args(r,{type:'bindStaffPayrollAccount',memberUid:staff.uid,personId})),{code:'live-scope-command'});
+ await assert.rejects(applyCommand(db,owner,id,args(r,{type:'savePayrollTemplate',name:'対象外',rules:[]})),{code:'live-scope-command'});
+ await send(wage);
+ const clockInAt=Date.parse(date+'T18:00:00+09:00'),clockOutAt=clockInAt+150*60000;
+ await send({type:'saveStaffAttendance',personId,date,clockInAt,clockOutAt,breakMinutes:30,reason:'正確な勤怠'});
+ const attendanceId=r.state.staffLabor.attendance.at(-1).id;
+ await send({type:'assignStaffPayrollTemplate',personId,templateId});
+ const draft={type:'saveStaffPayrollDraft',personId,month,allowances:[{label:'定額手当',amount:1000}],deductions:[{label:'調整控除',amount:300}]};
+ await send(draft);
+ const preview=previewStaffPayroll(r.state,draft);
+ assert.equal(preview.net,6000);assert.equal(preview.minutes,120);
+ const full=await readState(db,owner,id);assert.deepEqual(previewStaffPayroll(full.state,draft),preview);
+ await assert.rejects(applyCommand(db,owner,id,args(r,{type:'finalizeStaffPayroll',personId,month,expectedNet:5999})),{code:'rejected-command'});
+ await send({type:'finalizeStaffPayroll',personId,month,expectedNet:6000});
+ const frozen=structuredClone(getStaffPayrollDraft(r.state,personId,month));
+ assert.equal(frozen.status,'final');assert.deepEqual(frozen.snapshot,preview);
+ const html=renderPayrollPrint(staffPayrollPrintRecord(frozen),{escape:String,yen:n=>`${n}円`,storeName:'合成店'});
+ assert.ok(html.includes('合成内勤A'));assert.ok(html.includes('6000円'));
+ await assert.rejects(applyCommand(db,owner,id,args(r,{...draft,allowances:[]})),{code:'rejected-command'});
+ await send({...wage,hourlyRate:3000});
+ await send({type:'voidStaffAttendance',attendanceId,reason:'勤怠訂正'});
+ await send({type:'saveStaffPerson',personId,name:'合成内勤A・改名',role:'staff',enabled:false});
+ await send({type:'assignStaffPayrollTemplate',personId,templateId:null});
+ assert.deepEqual(getStaffPayrollDraft(r.state,personId,month),frozen);assert.equal(previewStaffPayrollRange(r.state,{personId,start:date,end:date}).snapshot.hourlyPay,4800);
+ const latest=await readState(db,owner,id);assert.deepEqual(getStaffPayrollDraft(latest.state,personId,month),frozen);
+ for(const field of ['closedDays','customers','stock','movements','cashMovements','tickets','payroll'])assert.deepEqual(latest.state[field],fullBefore.state[field]);
+ assert.deepEqual(unchangedRows(sqlite,id),rows);assert.equal(latest.historyRevision,historyRevision);
+ assert.equal(latest.revision,startRevision+10);
+ const events=(await listAudit(db,owner,id,{limit:40})).events;assert.ok(events.some(row=>row.action==='finalizeStaffPayroll'&&row.actor.id===owner.uid));
+});
+
+test('scoped payroll postcondition rejects changes to frozen payroll, account links, cash, archive or unrelated cast payroll',()=>{
+ const final={personId:'staff1',month:'2026-11',status:'final',snapshot:{net:3000}};
+ const before={staffLabor:{people:[],rates:[],attendance:[]},staffPayroll:{records:[final],links:[{uid:'staff',personId:'staff1'}]},closedDays:[],payroll:{records:[]},cashMovements:[]};
+ const allowed={...structuredClone(before),staffLabor:{people:[{id:'staff2'}],rates:[],attendance:[]}};
+ assert.doesNotThrow(()=>verifyScopedStaffPayrollMutation(before,allowed,{type:'saveStaffPerson'}));
+ for(const mutate of [state=>state.staffPayroll.records[0].snapshot.net++,state=>state.staffPayroll.links=[],state=>state.closedDays.push({date:'2026-11-01'}),state=>state.cashMovements.push({amount:1}),state=>state.payroll.records.push({})]){
+  const after=structuredClone(before);mutate(after);
+  assert.throws(()=>verifyScopedStaffPayrollMutation(before,after,{type:'saveStaffRate'}),{code:'scoped-staff-payroll-integrity'});
+ }
+});

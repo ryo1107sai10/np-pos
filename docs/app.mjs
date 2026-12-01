@@ -1,3 +1,7 @@
+import {scopedStaffPayrollAvailable,scopedStaffPayrollActions,scopedStaffPayrollReadActions} from './scoped-staff-payroll.mjs';
+import {archivedTenderView} from './scoped-tender.mjs';
+import {archivedCashCommands,archivedCashView} from './archived-cash.mjs';
+import {buildScopedAccounting,validAccountingRange,renderScopedAccounting} from './scoped-accounting.mjs';
 import {scopedSettlementAllowed} from './scoped-settlement.mjs';
 import {localInventoryPage,renderInventoryLedger,validInventoryHistoryFilters} from './inventory-ledger-ui.mjs';
 import {parseMerchantCsv,reconcileMerchant,merchantTemplate,syntheticMerchantCsv,merchantResultCsv} from './merchant-reconciliation.mjs';
@@ -125,7 +129,7 @@ import { findManagedPayrollRecord, getManagedPayrollOptions, readStaffPayrollAdj
   renderStaffPayrollRange, renderStaffPayrollRangePrint, renderStaffPayrollTemplates, staffPayrollPrintRecord } from './staff-payroll-ui.mjs';
 import { buildLaborCsv, getLaborReport } from './labor-report.mjs';
 import { renderLaborHighlights, renderLaborReport, renderStaffAttendance, renderStaffAttendanceForm,
-  renderStaffPersonForm, renderStaffRateForm } from './labor-ui.mjs';
+  renderStaffPersonForm, renderStaffRateForm,renderStaffRoster } from './labor-ui.mjs';
 import { getAvailableInitialSets, initialSetForSeat } from './set-schedule.mjs';
 import { requiredSeatSet, freeTimeCutoff, nextFreeTimeEnd, seatQuote } from './seat-pricing.mjs';
 import { getCastWorkspace, listCastAttendance } from './cast-self.mjs';
@@ -220,6 +224,7 @@ let payrollMonth = '';
 let payrollCastId = '';
 let staffPayrollMonth = '';
 let staffPayrollPersonKey = '';
+let scopedStaffPages={roster:0,attendance:0};
 let teamRange = {};
 let laborRange = {};
 let teamRole = 'all';
@@ -565,6 +570,7 @@ function canOpenPage(key) {
     if(key==='floor')return true;
     if(key==='kitchen')return roleGroupAllowed(state,role,'orders')&&roleAllowsPage(state,role,key);
     if(key==='stock')return roleGroupAllowed(state,role,'inventory')&&roleAllowsPage(state,role,key);
+    if(['staff-payroll','attendance'].includes(key))return role==='admin'&&scopedStaffPayrollAvailable(cloudState.liveScope)&&roleAllowsPage(state,role,key);
     if(key==='refund-approvals')return role==='admin'&&cloudState.liveScope.commands.includes('reviewRefundApproval');
     if(key==='customers')return cloudState.liveScope.commands.includes('saveCustomer')&&['admin','manager'].includes(role)&&roleGroupAllowed(state,role,'customers')&&roleAllowsPage(state,role,key);
     return (key==='reports'||key==='cash'&&role!=='staff')&&Boolean(cloudState.liveScope.todayReport)&&roleGroupAllowed(state,role,'reports');
@@ -595,7 +601,7 @@ function ownStaffPayroll() {
 
 function managedStaffPayroll() {
   const admin = currentRole() === 'admin';
-  const model = admin || !cloudState.store ? getStaffPayrollDelegation(state,currentRole(),currentProfileId()) : state.staffPayrollDelegation;
+  const model = admin || !cloudState.store ? getStaffPayrollDelegation(state,currentRole(),currentProfileId(),{staffOnly:Boolean(cloudState.liveScope)}) : state.staffPayrollDelegation;
   const options = getManagedPayrollOptions(model,admin);
   const person = options.find(({key}) => key === staffPayrollPersonKey) ?? options.find(({enabled}) => enabled) ?? options[0];
   return {model,admin,person,month:staffPayrollMonth || state.day.date.slice(0,7),...staffPayrollGrants()};
@@ -650,7 +656,11 @@ function approvalPage(){page='refund-approvals';history.replaceState(null,'','#r
 function permittedAction(action) {
   if (isDeviceLocked()) return false;
   if(action.startsWith('stock-ledger-'))return currentRole()==='admin'&&!cloudState.coldOffline&&(!cloudState.store||(cloudState.status==='synced'||(cloudState.historyReadOnly||cloudState.liveScope)&&cloudState.status==='conflict')&&cloudState.store.hasState);
+  if(['archive-cash-edit','archive-cash-void','archive-cash-page'].includes(action))return currentRole()==='admin'&&!cloudState.coldOffline&&!cloudState.historyReadOnly&&!cloudState.pending&&(!cloudState.store||
+    cloudState.status==='synced'&&cloudState.store.hasState===true&&(!cloudState.liveScope||archivedCashCommands.every(type=>cloudState.liveScope.commands.includes(type))));
+  if(action==='archive-tender-correct')return currentRole()==='admin'&&!cloudState.coldOffline&&!cloudState.historyReadOnly&&(!cloudState.store||cloudState.liveScope?.commands.includes('correctSettledTicketPayments')&&cloudState.status==='synced'&&!cloudState.pending&&cloudState.store?.hasState===true);
   if(action==='archive-register-correct')return currentRole()==='admin'&&cloudState.liveScope?.commands.includes('correctRegisterCount')&&cloudState.status==='synced'&&!cloudState.pending&&!cloudState.coldOffline&&!cloudState.historyReadOnly&&cloudState.store?.hasState===true;
+  if(action.startsWith('archive-accounting-'))return currentRole()==='admin'&&!cloudState.coldOffline&&!cloudState.historyReadOnly&&(!cloudState.store||cloudState.status==='synced'&&!cloudState.pending&&cloudState.store.hasState);
   if(action.startsWith('archive-payroll-range'))return currentRole()==='admin'&&!cloudState.coldOffline&&!cloudState.historyReadOnly&&(!cloudState.store||cloudState.status==='synced'&&cloudState.store.hasState);
   if(action.startsWith('archive-'))return currentRole()==='admin'&&!cloudState.coldOffline&&(!cloudState.store||(cloudState.status==='synced'||(cloudState.historyReadOnly||cloudState.liveScope)&&cloudState.status==='conflict')&&cloudState.store.hasState);
   if(cloudState.historyReadOnly)return action==='dismiss'||action.startsWith('cloud-');
@@ -663,6 +673,11 @@ function permittedAction(action) {
       if(scopedViewActions.has(action)||scopedCloudActions.has(action))return true;
       return navigator.onLine===false&&cloudState.scopedOfflineReady&&cloudState.liveScope.commands.includes('order')
         && scopedOfflineOrderActions.has(action)&&roleAllowsAction(state,currentRole(),action,currentProfileId());
+    }
+    if(Object.hasOwn(scopedStaffPayrollActions,action)||scopedStaffPayrollReadActions.includes(action)){
+      return currentRole()==='admin'&&scopedStaffPayrollAvailable(cloudState.liveScope)&&cloudState.status==='synced'&&!cloudState.pending
+        &&['staff-payroll','attendance'].includes(page)&&roleAllowsAction(state,currentRole(),action,currentProfileId())
+        &&(!Object.hasOwn(scopedStaffPayrollActions,action)||cloudState.liveScope.commands.includes(scopedStaffPayrollActions[action]));
     }
     if(['audit-log','audit-more'].includes(action))return currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.pending;
     if(['cancelled-receipt','scope-cancelled-page'].includes(action))return currentRole()==='admin'&&cloudState.status==='synced'&&Boolean(cloudState.liveScope.todayReport);
@@ -1343,6 +1358,7 @@ function render({ preserveFocus = false } = {}) {
     else if (page === 'staff-payroll') {
       const payroll = managedStaffPayroll();
       view = renderManagedStaffPayroll(state,payroll.model,payroll,{escape,yen,button});
+      if(cloudState.liveScope)view=`<p class="notice">分割営業モードの従業員専用給与です。キャスト給与・実際の支給・店舗アカウント連携はここでは行いません。</p><div class="ops-actions">${button('従業員の勤怠を確認','navigate',{id:'attendance',glyph:'calendar'})}</div>`+view+renderStaffRoster(state,{escape,icon,yen,button,page:scopedStaffPages.roster,canEdit:permittedAction('labor-person')});
     }
     else if (page === 'staff-payroll-own') {
       const own = ownStaffPayroll();
@@ -1350,6 +1366,8 @@ function render({ preserveFocus = false } = {}) {
     }
     else if (page === 'shifts') view = renderShifts(state,{escape,icon,date:shiftDate || state.day.date,mode:shiftMode,
       canEdit:permittedAction('shift-new')});
+    else if (page === 'attendance'&&cloudState.liveScope) view=`<p class="notice">管理者・マネージャー・スタッフ・体入の勤怠専用です。</p><div class="ops-actions">${button('従業員の給与・時給','navigate',{id:'staff-payroll',glyph:'wallet'})}</div>`
+      +renderStaffAttendance(state,{escape,icon,button,page:scopedStaffPages.attendance,canEdit:permittedAction('attendance-staff-editor')});
     else if (page === 'attendance') view = `<div class="ops-tools">${button('勤怠を一括登録・訂正','attendance-batch',{glyph:'calendar',tone:'primary'})}</div>`
       + renderStaffAttendance(state,{escape,icon,canEdit:permittedAction('attendance-staff-editor')})
       + renderCastAttendance(state,listCastAttendance(state),{escape,icon,yen,canEdit:permittedAction('attendance-editor')});
@@ -1485,6 +1503,8 @@ function cloudUpdated(next) {
   else if(before.user?.uid&&next.user?.uid!==before.user.uid)orderDraftStore.retainCloudUser(next.user?.uid??null);
   if(next.store&&next.user?.uid&&contextChanged)orderDraftStore.discardCloudRole(next.user.uid,next.store.id,next.store.role,next.store.profileId??'');
   if((accountChanged||next.store&&!next.state)&&dialog.open&&modal?.type==='order')dialog.close();
+  if(dialog.open&&modal?.type==='archive-tender-correct'&&(contextChanged||accountChanged||next.coldOffline||next.store&&(!next.liveScope||!next.state||next.restricted||!committing&&(next.status!=='synced'||next.pending||next.revision!==modal.revision))))dialog.close();
+  if(dialog.open&&modal?.type==='archive-accounting'&&(contextChanged||accountChanged||next.coldOffline||next.store&&(!next.state||next.status!=='synced'||next.pending||before.revision!==next.revision)))dialog.close();
   if(dialog.open&&modal?.type==='archive-payroll-range'&&(contextChanged||accountChanged||next.coldOffline||!next.state&&next.store||next.store&&next.status!=='synced'))dialog.close();
   const ownPrintResult=committing&&modal?.type==='print-result'&&next.state&&next.store?.id===modal.storeId;
   if(dialog.open&&['archive-history','print-history','print-result','merchant-reconciliation','stock-ledger'].includes(modal?.type)&&(contextChanged||accountChanged||next.coldOffline||before.historyReadOnly!==next.historyReadOnly||next.store&&((!next.state&&!(['archive-history','stock-ledger'].includes(modal.type)&&next.historyReadOnly))||(next.status!=='synced'&&!ownPrintResult&&!(['archive-history','stock-ledger'].includes(modal.type)&&(next.historyReadOnly||next.liveScope)&&next.status==='conflict')))))dialog.close();
@@ -1526,7 +1546,7 @@ function cloudUpdated(next) {
     selected = null; mobileDetails = false; area = null; filter = 'all'; reportDate = ''; commissionCast = '';
     reportInterval = {mode:'day'}; cashReportInterval = {mode:'day'}; commissionPeriod = {mode:'day'}; reportExportError = '';
     couponSearch='';couponFilter='all';
-    analyticsRange = {}; payrollMonth = ''; payrollCastId = ''; staffPayrollMonth = ''; staffPayrollPersonKey = '';
+    analyticsRange = {}; payrollMonth = ''; payrollCastId = ''; staffPayrollMonth = ''; staffPayrollPersonKey = ''; scopedStaffPages={roster:0,attendance:0};
     laborRange = {};
     const view = next.store ? {view: 'list', area: null} : loadFloorView();
     floorView = view.view; planArea = view.area;
@@ -2058,7 +2078,7 @@ async function commit(command, message, after, {fromFloor = false} = {}) {
   } finally {
     committing = false;
     if (submit?.isConnected) {
-      if (modal?.type === 'settled-ticket-payment') refreshPaymentCorrection();
+      if (['settled-ticket-payment','archive-tender-correct'].includes(modal?.type)) refreshPaymentCorrection();
       else if (hasTicketCustomerEditor()) syncTicketCustomerSubmit();
       else if(activeModal?.type==='order')updateOrderDraftBanner();
       else submit.disabled = false;
@@ -2333,6 +2353,22 @@ async function loadArchiveHistory(query={}, {trail=[]}={}){
   finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
 }
 
+async function loadScopedAccounting(range){
+  const active=modal;
+  if(active?.type!=='archive-accounting'||active.loading||!permittedAction('archive-accounting-search'))return;
+  active.range=range;active.result=null;active.error='';active.sourceState=null;
+  if(!validAccountingRange(range)){active.error='366日以内の期間と出力形式を指定してください。';paintDialog();return;}
+  active.loading=true;paintDialog();
+  try{
+    const demo=cloudState.store?null:state;
+    const result=demo?buildScopedAccounting(demo,range,{storeName:'NP POS デモ店舗',storeId:'np-pos-demo'}):await cloud.listScopedAccountingRange(range);
+    if(modal===active&&dialog.open&&permittedAction('archive-accounting-search')){active.result=result;active.sourceState=demo;}
+  }catch(error){if(modal===active&&dialog.open)active.error=error.message;}
+  finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
+}
+function scopedAccountingInput(){
+ return {start:dialog.querySelector('[name=archiveAccountingStart]')?.value??'',end:dialog.querySelector('[name=archiveAccountingEnd]')?.value??'',format:dialog.querySelector('[name=archiveAccountingFormat]')?.value??''};
+}
 async function loadScopedPayrollRange(range){
   const active=modal;
   if(active?.type!=='archive-payroll-range'||active.loading||!permittedAction('archive-payroll-range-search'))return;
@@ -2536,8 +2572,16 @@ async function explainGuideTopic(id,target) {
   }
 }
 
+function currentArchivedCashView(header){
+  if(!permittedAction('archive-cash-edit'))return null;
+  return archivedCashView(state,header,cloudState.liveScope,header?.source==='canonical-fallback'?cloudState.revision:cloudState.historyRevision,{demo:!cloudState.store});
+}
 function paintDialog(layoutFileInput) {
   if (isDeviceLocked() || !modal) return;
+  if(modal.type==='archive-accounting'){
+    if(!permittedAction('archive-accounting-open')){present('締め済み会計CSV','<p class="notice">店舗管理者の権限と同期が必要です。</p>',null);return;}
+    present('締め済み会計CSV',renderScopedAccounting(modal,{escape,button,yen}),null,{style:'ops-modal modal-wide'});return;
+  }
   if(modal.type==='archive-payroll-range'){
     if(!permittedAction('archive-payroll-range-open')){present('日付指定の給与集計','<p class="notice">店舗管理者の権限と同期が必要です。</p>',null);return;}
     present('日付指定の給与集計',renderScopedPayrollRange(modal,{escape,button,yen}),null,{style:'ops-modal modal-wide'});return;
@@ -2545,7 +2589,8 @@ function paintDialog(layoutFileInput) {
   if(modal.type==='archive-history'){
     if(currentRole()!=='admin'){present('締め済み営業日・伝票概要','<p class="notice">店舗管理者の権限が必要です。</p>',null);return;}
     const registerCorrection=permittedAction('archive-register-correct')?scopedRegisterRecord(cloudState.liveScope,state,modal.ledger?.header,cloudState.historyRevision):null;
-    present('締め済み営業日・伝票概要',renderArchiveHistory(modal,{escape,yen,button,registerCorrection}),null,{style:'ops-modal'});return;
+    const cashCorrection=currentArchivedCashView(modal.ledger?.header);
+    present('締め済み営業日・伝票概要',renderArchiveHistory(modal,{escape,yen,button,registerCorrection,cashCorrection,paymentCorrection:permittedAction('archive-tender-correct')&&!modal.failed?archivedTenderView(state,modal.ledger,cloudState.liveScope,cloudState.historyRevision):null}),null,{style:'ops-modal'});return;
   }
   const ticket = modal.ticketId ? state.tickets.find((item)=>item.id===modal.ticketId) : null;
   const id = modal.ticketId;
@@ -2810,6 +2855,15 @@ function paintDialog(layoutFileInput) {
       },customerUIApi()),'顧客の訂正を保存',{style:'modal-wide customer-dialog'});
       syncTicketCustomerSubmit();
       return;
+    }
+    case 'archive-tender-correct': {
+      const record=permittedAction(modal.type)&&archivedTenderView(state,modal.archiveTenderLedger,cloudState.liveScope,cloudState.historyRevision);
+      if(!record||cloudState.store&&modal.revision!==cloudState.revision){
+        present('締め済み伝票の支払方法を訂正','<p class="notice">締め済み伝票が更新されました。履歴を取得し直してください。</p>',null);return;
+      }
+      const model=modal.paymentCorrection=paymentCorrectionModel(record.ticket);
+      present('締め済み伝票の支払方法を訂正',`<p class="form-copy"><strong>${escape(record.date)} 伝票 No. ${escape(record.ticket.number)}</strong>。帳簿上の支払内訳だけを変更します。元の会計額、前受金、当日の実残高、在庫、歩合は変わりません。資金移動は行いません。</p>`+renderPaymentCorrection(model,{escape,yen}),'支払方法の訂正を保存',{style:'ops-modal'});
+      refreshPaymentCorrection();return;
     }
     case 'settled-ticket-payment': {
       const entry = findSettledCustomerTicket(state,id);
@@ -3546,6 +3600,15 @@ function paintDialog(layoutFileInput) {
       if (state.day.status !== 'open') { present('入出金を記録','<p class="form-copy">開店後に入出金を記録できます。</p>',null); return; }
       present('入出金を記録',renderCashMovementForm(),'入出金を保存',{style:'ops-modal cash-dialog'});
       return;
+    case 'archive-cash-edit':
+    case 'archive-cash-void': {
+      const view=currentArchivedCashView(modal.archivedCashHeader),entry=view?.editable.includes(modal.movementId)?view.rows.find(row=>row.id===modal.movementId):null;
+      const editing=modal.type==='archive-cash-edit';
+      if(!entry||modal.revision!==cloudState.revision){present('締め済み入出金の訂正・取消','<p class="notice">締め済み入出金の情報が更新されたか、変更できない記録です。履歴を再取得してください。</p>',null,{style:'ops-modal cash-dialog'});return;}
+      const note='<p class="form-hint">過去の帳簿記録を訂正します。本日のレジ残高は変更しません。元の締め証跡と変更前後の監査履歴を保持します。</p>';
+      present(editing?'締め済み入出金を訂正':'締め済み入出金を取り消す',note+(editing?renderCashMovementForm(entry,true):`<p class="form-copy">${escape(entry.date)}の入出金 ${yen(entry.amount)} を取り消します。</p>`)
+        +label('訂正理由','<textarea name="cashCorrectionReason" maxlength="120" rows="2" required></textarea>'),editing?'訂正を保存':'取消を確定',{style:'ops-modal cash-dialog'});return;
+    }
     case 'edit-cash-movement':
     case 'void-cash-movement': {
       const entry = editableCashMovement(state,modal.movementId);
@@ -3902,7 +3965,7 @@ async function settleAndPrint(command) {
 window.addEventListener('afterprint',clearPrintOutput);
 
 function cashCategoryOptions(kind, selected) {
-  return Object.entries(cashMovementCategories[kind] ?? {}).filter(([value])=>!cloudState.liveScope||value!=='safe').map(([value,text]) =>
+  return Object.entries(cashMovementCategories[kind] ?? {}).filter(([value])=>!(cloudState.liveScope||modal?.type==='archive-cash-edit')||value!=='safe').map(([value,text]) =>
     `<option value="${value}"${value === selected ? ' selected' : ''}>${text}</option>`).join('');
 }
 
@@ -3916,7 +3979,7 @@ function cashAccountSelect(kind, category, selected, editing) {
       ${entry.kind === 'vault' ? ' ／ ' + yen(vaultBalance(state,entry)) : ''}</option>`).join('')}</select>`);
 }
 
-function renderCashMovementForm(entry) {
+function renderCashMovementForm(entry,archived=false) {
   const kind = entry?.kind ?? 'expense';
   const counterparty = cashAccountSelect(kind,entry?.category,entry?.cashAccountId,Boolean(entry));
   const kinds = Object.entries(cashMovementKinds).map(([value,text]) =>
@@ -3931,7 +3994,7 @@ function renderCashMovementForm(entry) {
     <div data-cash-counterparty${counterparty ? '' : ' hidden'}>${counterparty}</div>
     ${label('相手先・移動先（任意）',`<input name="cashDestination" type="text" maxlength="80" value="${escape(entry?.destination ?? '')}" placeholder="例　金庫、仕入先">`)}
     </div>${label('具体的な理由',`<textarea name="reason" maxlength="120" rows="2" required>${escape(entry?.reason ?? '')}</textarea>`)}
-    <p class="field-help">レジで実際に出し入れした現金を記録します。${cloudState.liveScope?'営業限定モードでは金庫との移動は記録できません。':''}</p>`;
+    <p class="field-help">${archived?'締め済み日の誤記を訂正します。実際の現金は移動しません。':'レジで実際に出し入れした現金を記録します。'}${cloudState.liveScope?'営業限定モードでは金庫との移動は記録できません。':''}</p>`;
 }
 
 function renderRegisterClose(totals, archived) {
@@ -4892,6 +4955,21 @@ function clickAction(target) {
       downloadFile(`np-pos-${action==='scope-today-csv'?'current-day':'current-cash'}-${report.date}.csv`,data,'text/csv;charset=utf-8');toast('本営業日のCSVを書き出しました。');
     }catch(error){toast(error.message,{error:true});}return;
   }
+  if(action==='archive-accounting-open'){
+    if(permittedAction(action)){const range=closedPeriodSelection({mode:'month'},state.day.date);openDialog('archive-accounting',{range:{start:range.start,end:range.end,format:'daily'}});}
+    return;
+  }
+  if(action.startsWith('archive-accounting-')&&modal?.type==='archive-accounting'&&!modal.loading&&permittedAction(action)){
+    if(action==='archive-accounting-search'){void loadScopedAccounting(scopedAccountingInput());return;}
+    if(action==='archive-accounting-download'&&modal.result){
+      const r=modal.result,input=scopedAccountingInput();
+      if(input.start!==r.start||input.end!==r.end||input.format!==r.format||cloudState.store&&r.revision!==cloudState.revision||!cloudState.store&&modal.sourceState!==state){
+        modal.range=input;modal.result=null;modal.error='期間または営業データが変更されました。再度照合してください。';paintDialog();return;
+      }
+      if(r.recordCount)downloadFile(`np-pos-accounting-${r.format}-${r.start}-${r.end}.csv`,r.csv,'text/csv;charset=utf-8');
+    }
+    return;
+  }
   if(action==='archive-payroll-range-open'){
     if(permittedAction(action)){const range=closedPeriodSelection({mode:'month'},state.day.date);openDialog('archive-payroll-range',{range:{start:range.start,end:range.end,kind:'all'},page:0});}
     return;
@@ -4935,6 +5013,19 @@ function clickAction(target) {
     if(action==='archive-period-prev'&&modal.periodPage>0){modal.periodPage--;paintDialog();return;}
     if(action==='archive-period-next'&&modal.period&&(modal.periodPage+1)*30<modal.period.rows.length){modal.periodPage++;paintDialog();return;}
 
+    if(action==='archive-cash-page'&&modal.ledger?.kind==='tickets'){
+      const value=Number(id);if(Number.isSafeInteger(value)&&value>=0){modal.cashArchivePage=value;paintDialog();}return;
+    }
+    if(['archive-cash-edit','archive-cash-void'].includes(action)){
+      const header=modal.ledger?.header,view=permittedAction(action)&&currentArchivedCashView(header);
+      if(!view||modal.failed||modal.ledger.kind!=='tickets'||!view.editable.includes(id)){toast('締め済み入出金を再取得してご確認ください。',{error:true});return;}
+      openDialog(action,{movementId:id,archivedCashHeader:structuredClone(header)});return;
+    }
+    if(action==='archive-tender-correct'){
+      const record=permittedAction(action)&&!modal.failed&&archivedTenderView(state,modal.ledger,cloudState.liveScope,cloudState.historyRevision);
+      if(!record||record.ticket.id!==id){toast('締め済み伝票が更新されています。履歴を再取得してください。',{error:true});return;}
+      openDialog(action,{archiveTenderLedger:structuredClone(modal.ledger)});return;
+    }
     if(action==='archive-register-correct'){
       const header=modal.ledger?.header,record=permittedAction(action)&&scopedRegisterRecord(cloudState.liveScope,state,header,cloudState.historyRevision);
       if(!record||modal.failed||modal.ledger.kind!=='tickets'||record.date!==id){toast('締め済みレジの情報が更新されています。履歴を再取得してください。',{error:true});return;}
@@ -5410,6 +5501,11 @@ function clickAction(target) {
     if (!canOpenPage(page)) go(defaultPage()); else render();
     return;
   }
+  if(['scope-staff-roster-prev','scope-staff-roster-next','scope-staff-attendance-prev','scope-staff-attendance-next'].includes(action)){
+    const key=action.includes('roster')?'roster':'attendance';const next=Number(id);
+    if(Number.isSafeInteger(next)&&next>=0){scopedStaffPages[key]=next;render({preserveFocus:true});}
+    return;
+  }
   if (action.startsWith('staff-payroll-')) {
     if (modal?.type === 'staff-payroll-draft' && ['staff-payroll-add-adjustment','staff-payroll-remove-adjustment'].includes(action)) {
       if (action === 'staff-payroll-remove-adjustment') target.closest('[data-staff-payroll-adjustment]')?.remove();
@@ -5574,7 +5670,7 @@ function clickAction(target) {
     go('labor');
     return;
   }
-  if (action.startsWith('labor-') && page === 'labor') {
+  if (action.startsWith('labor-') && (page === 'labor'||cloudState.liveScope&&page==='staff-payroll'&&['labor-person','labor-rate'].includes(action))) {
     if (action === 'labor-print' && canOpenPage(page)) {
       const html = renderLaborReport(state,laborRange,{escape,yen,print:true,storeName:cloudState.store?.name ?? '銀座店'});
       if (html) printWorkspace(html);
@@ -5866,7 +5962,7 @@ function clickAction(target) {
     area=null; filter='all'; showHiddenStock=false; mobileDetails=false;
     reportDate = ''; cashReportInterval = {mode:'day'}; commissionCast = ''; commissionPeriod = {mode:'day'}; customersQuery = ''; customerFilters = {}; customerInsightView = {rank:'',page:0};
     analyticsRange = analyticsSample ? {start:getReportDates(sample)[0],end:sample.day.date} : {};
-    payrollMonth = ''; payrollCastId = ''; staffPayrollMonth = ''; staffPayrollPersonKey = '';
+    payrollMonth = ''; payrollCastId = ''; staffPayrollMonth = ''; staffPayrollPersonKey = ''; scopedStaffPages={roster:0,attendance:0};
     teamRange = {}; teamRole = 'all'; shiftDate = ''; shiftMode = 'week';
     laborRange = laborSample ? {start:getStaffLabor(sample).attendance[0].date,end:sample.day.date} : {};
     reportInterval = reportSample ? {mode:'range',start:getReportDates(sample)[0],end:sample.day.date} : {mode:'day'};
@@ -6390,6 +6486,13 @@ function submitDialog(form) {
         '会計済み伝票の顧客を訂正しました。');
       break;
     }
+    case 'archive-tender-correct': {
+      const record=permittedAction(modal.type)&&archivedTenderView(state,modal.archiveTenderLedger,cloudState.liveScope,cloudState.historyRevision);
+      if(!record||cloudState.store&&modal.revision!==cloudState.revision)throw new Error('締め済み伝票が更新されました。履歴を再取得してください。');
+      const {difference,changed,payments}=readPaymentCorrection(form,modal.paymentCorrection),reason=value('reason')?.trim();
+      if(difference!==0||!changed||!reason)throw new Error('訂正後の支払内訳と理由を確認してください。');
+      void commit({type:'correctSettledTicketPayments',ticketId:record.ticket.id,archiveDate:record.date,recordOrdinal:record.ordinal,payments,reason},'締め済み伝票の支払方法を訂正しました。');break;
+    }
     case 'settled-ticket-payment': {
       const {difference,changed,payments} = readPaymentCorrection(form,modal.paymentCorrection);
       const reason = value('reason')?.trim();
@@ -6709,6 +6812,14 @@ function submitDialog(form) {
         amount:numeric('cashAmount'),destination:value('cashDestination'),reason:value('reason'),cashAccountId:value('cashAccountId')},
         '入出金を記録し、レジの理論残高を更新しました。');
       break;
+    case 'archive-cash-edit':
+    case 'archive-cash-void': {
+      const view=currentArchivedCashView(modal.archivedCashHeader);
+      if(!view?.editable.includes(modal.movementId)||!permittedAction(modal.type)||modal.revision!==cloudState.revision)throw new Error('締め済み入出金が更新されました。履歴を再取得してください。');
+      const editing=modal.type==='archive-cash-edit';
+      commit({type:editing?'editArchivedCashMovement':'voidArchivedCashMovement',archiveDate:view.date,movementId:modal.movementId,correctionReason:value('cashCorrectionReason'),
+        ...(editing&&{kind:value('cashKind'),category:value('cashCategory'),amount:numeric('cashAmount'),destination:value('cashDestination'),reason:value('reason'),cashAccountId:value('cashAccountId')})},editing?'締め済み入出金を訂正しました。':'締め済み入出金を取り消しました。');break;
+    }
     case 'edit-cash-movement':
       commit({type:'editCashMovement',movementId:modal.movementId,kind:value('cashKind'),category:value('cashCategory'),
         amount:numeric('cashAmount'),destination:value('cashDestination'),reason:value('reason'),correctionReason:value('cashCorrectionReason'),
@@ -7069,7 +7180,7 @@ dialog.addEventListener('change', (event) => {
     const category = dialog.querySelector('[name=cashCategory]');
     if (event.target.name === 'cashKind') category.innerHTML = cashCategoryOptions(kind);
     const field = dialog.querySelector('[data-cash-counterparty]');
-    field.innerHTML = cashAccountSelect(kind,category.value,null,modal?.type === 'edit-cash-movement');
+    field.innerHTML = cashAccountSelect(kind,category.value,null,['edit-cash-movement','archive-cash-edit'].includes(modal?.type));
     field.hidden = !field.firstElementChild;
   }
   if(modal?.type==='settle'&&event.target.name==='paymentPerson')updatePaymentNote();

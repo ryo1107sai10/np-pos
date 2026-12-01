@@ -1,3 +1,4 @@
+import {archivedCashCommands} from './archived-cash.mjs';
 import { terminalCheckoutCommands } from './terminal-payments.mjs';
 export const roleLabels = Object.freeze({
   admin:'店舗管理者', manager:'マネージャー', staff:'スタッフ', cast:'キャスト', trainee:'体入',
@@ -177,6 +178,7 @@ function roleAllows(state, role, kind, value, profileId) {
 }
 
 export function roleAllowsCommand(state, role, command, profileId) {
+  if(archivedCashCommands.includes(command.type))return role==='admin'&&!profileId;
   if(['saveTerminalPaymentControl','reverseTerminalAttempt','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule'].includes(command.type))return role==='admin';
   if(command.type==='saveStocktakeApprovalSetting')return role==='admin';
   if(command.type==='reviewStocktake'&&command.decision!=='withdraw')return role==='admin';

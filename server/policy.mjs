@@ -1,3 +1,5 @@
+import {archivedTenderCommand,validArchivedTenderCommand} from '../docs/scoped-tender.mjs';
+import {archivedCashCommands,validArchivedCashCommand} from '../docs/archived-cash.mjs';
 import {validMenuPriceHistory,validMenuPriceCommand} from '../docs/menu-price-history.mjs';
 import {validCastRateHistory,validCastRateCommand} from '../docs/cast-rate-history.mjs';
 import {validCloseEvidenceSnapshot,sanitizeImportedCloseEvidence} from '../docs/close-evidence.mjs';
@@ -67,7 +69,7 @@ const roleCommands = {
   manager: new Set(managerCommands),
   admin: new Set([...managerCommands, ...procurementAdminCommands, ...commissionCampaignCommands, ...couponActions,'saveTerminalPaymentControl','reverseTerminalAttempt', ...refundApprovalCommands,'saveStocktakeApprovalSetting', 'saveHelpRate','reviewHelpInterval','savePayrollCarrySetting','saveProfitInputs', 'saveAlertThresholds', 'saveCustomerRankSettings', 'reviewOperationalAlert', 'saveLayout', 'importLayout', 'saveStoreSettings', 'importStoreConfiguration',
     'approveDiscount', 'rejectDiscount', 'saveControls', 'cancelSettlement', 'reopenTicket', 'correctSettledTicketPayments','correctSettledContents','refundSettledLine',
-    'mergeCustomers', 'linkCustomer', 'correctSettledTicketCustomer', 'correctSettledTicketCompanion', 'importCustomers', 'savePrintSettings', 'saveAccountingCsv','correctRegisterCount',
+    'mergeCustomers', 'linkCustomer', 'correctSettledTicketCustomer', 'correctSettledTicketCompanion', 'importCustomers', 'savePrintSettings', 'saveAccountingCsv','correctRegisterCount',...archivedCashCommands,
     'saveAutoExtensionSettings', 'saveCardFeeSettings', 'savePayrollDraft', 'finalizePayroll', 'savePayrollSettings',
     'savePayrollTemplate', 'assignPayrollTemplate', 'removePayrollTemplate', 'saveEmployeeProfile', 'saveAttendanceItems','savePayrollVariables',
     'requestDailyPay', 'reviewDailyPay', 'payDailyPay', 'saveInitialSetSchedule', 'bindCastAccount', 'saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveRolePolicy','saveCashAccounts',
@@ -104,6 +106,7 @@ export function verifyCommand(role, command, state, profileId) {
   requireCondition(isRecord(command) && typeof command.type === 'string', 400, 'invalid-command', '操作を確認してください。');
   requireCondition(canOperate(role) && roleCommands[role].has(command.type), 403, 'forbidden', 'この操作には権限が必要です。');
   requireCondition(roleAllowsCommand(state,role,command,profileId),403,'forbidden','店舗設定でこの役職には操作が許可されていません。');
+  if(archivedCashCommands.includes(command.type))requireCondition(!profileId&&validArchivedCashCommand(command),400,'invalid-command','締め済み入出金の訂正内容と理由を確認してください。');
   if(command.type==='saveCustomerRankSettings')requireCondition(command.settings&&validCustomerRankSettings(command.settings)&&typeof command.reason==='string'&&command.reason.trim().length>0&&command.reason.length<=120,400,'invalid-command','顧客ランク基準と変更理由を確認してください。');
   if(command.type==='saveAlertThresholds')requireCondition(command.thresholds&&validAlertThresholds(command.thresholds)&&typeof command.reason==='string'&&command.reason.trim().length>0&&command.reason.length<=120,400,'invalid-command','確認基準と変更理由を確認してください。');
   if(isHelpCompensationCommand(command.type))requireCondition(validHelpCompensationCommand(command),400,'invalid-command','ヘルプ手当の設定・承認を確認してください。');
@@ -343,6 +346,7 @@ export function verifyCommand(role, command, state, profileId) {
     400, 'invalid-command', '金種別に数えた合計をレジの実残高と一致させてください。');
   }
   if (command.type === 'correctSettledTicketPayments') {
+    if(archivedTenderCommand(command))requireCondition(validArchivedTenderCommand(command),400,'invalid-command','締め済み営業日と訂正内容を確認してください。');
     const { ticketId, payments, creditDueDate, reason } = command;
     requireCondition(typeof ticketId === 'string' && ticketId.length > 0 && ticketId.length <= 128
       && ticketId === ticketId.trim() && reason.trim().length <= 120

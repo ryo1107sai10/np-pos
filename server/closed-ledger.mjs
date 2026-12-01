@@ -288,6 +288,77 @@ export function projectPayrollClosedDays(rows,dates){
   }catch(error){if(error instanceof ApiError)throw error;throw incomplete();}
 }
 
+// Accounting consumes frozen settlement/tax and actual tender evidence, not
+// mutable catalogue prices or ordered item lines. Check every selected header
+// and payment/deposit ordinal. For cancellation duplicates compare the
+// canonical journal's header and tenders without reading unrelated lines.
+export function projectAccountingClosedDays(rows,dates,{cashOnly=false,cancellations=[]}={}){
+  const fail=()=>incomplete(),dateSet=new Set(dates),groups=new Map();
+  const stable=value=>Array.isArray(value)?value.map(stable):object(value)?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value;
+  const equal=(a,b)=>JSON.stringify(stable(a))===JSON.stringify(stable(b));
+  const withoutLines=({lines,...rest})=>rest;
+  try{
+    if(dateSet.size!==dates.length||!dates.every(isReportDate))throw fail();
+    for(const row of rows){
+      if(!dateSet.has(row.date)||!['days',...(!cashOnly?['tickets','tenders']:[])].includes(row.kind))throw fail();
+      const columns=tables[row.kind].columns,values=JSON.parse(row.payload);
+      if(!Array.isArray(values)||values.length!==columns.length)throw fail();
+      const raw=Object.fromEntries(columns.map((column,i)=>[column,values[i]]));
+      if(raw.business_date!==row.date)throw fail();
+      const group=groups.get(row.date)??{header:null,records:new Map(),children:[]};groups.set(row.date,group);
+      if(row.kind==='days'){if(group.header)throw fail();group.header=dayResponse(raw);}
+      else if(row.kind==='tickets'){
+        const item=recordResponse(raw,'tickets');
+        if(!Number.isSafeInteger(item.ordinal)||item.ordinal<0||group.records.has(item.ordinal))throw fail();
+        group.records.set(item.ordinal,{...item,payments:new Map(),deposits:new Map()});
+      }else group.children.push(raw);
+    }
+    if(groups.size!==dateSet.size)throw fail();
+    const canonical=new Map(cancellations.filter(row=>dateSet.has(row.date)).map(row=>[row.id,row]));
+    if(canonical.size!==cancellations.filter(row=>dateSet.has(row.date)).length)throw fail();
+    const ticketIds=new Set();
+    const result=dates.map(date=>{
+      const group=groups.get(date),header=group?.header;
+      if(!header)throw fail();
+      if(cashOnly)return header.day;
+      if(!header.ticketSnapshotsPresent||group.records.size!==header.visitCount+header.cancellationCount)throw fail();
+      for(const raw of group.children){
+        const record=group.records.get(raw.record_ordinal),key=raw.tender_kind==='payment'?'payments':raw.tender_kind==='deposit'?'deposits':null,child=recordResponse(raw,'tenders');
+        if(!record||!key||!Number.isSafeInteger(child.ordinal)||child.ordinal<0||child.ordinal>=record.counts[key]||record[key].has(child.ordinal))throw fail();
+        record[key].set(child.ordinal,child.tender);
+      }
+      const visits=[];
+      for(let ordinal=0;ordinal<group.records.size;ordinal++){
+        const record=group.records.get(ordinal);
+        if(!record||record.kind!==(ordinal<header.visitCount?'visit':'cancellation'))throw fail();
+        const ticket=record.ticket;
+        for(const key of ['payments','deposits']){
+          const children=record[key];if(children.size!==record.counts[key])throw fail();
+          const ids=[...children.values()].map(row=>row.id).filter(id=>id!=null);if(new Set(ids).size!==ids.length)throw fail();
+          if(record.arrays[key])ticket[key]=Array.from({length:children.size},(_,i)=>{const child=children.get(i);if(!child)throw fail();return child;});
+        }
+        if(record.kind==='visit'){
+          if(ticketIds.has(ticket.id))throw fail();ticketIds.add(ticket.id);
+          if(['paid','departed'].includes(ticket.status)&&(!record.arrays.payments||!record.arrays.deposits||!Number.isSafeInteger(record.totalYen)||record.totalYen<0))throw fail();
+          visits.push(ticket);
+        }else{
+          const original=canonical.get(record.recordId);
+          if(!original||original.date!==date||!equal(record.cancellation,((({receipt,...rest})=>rest)(original)))
+            ||!equal(ticket,withoutLines(original.receipt))||record.arrays.lines!==Array.isArray(original.receipt.lines)
+            ||record.counts.lines!==(original.receipt.lines??[]).length)throw fail();
+          canonical.delete(record.recordId);
+        }
+      }
+      const settled=visits.filter(ticket=>['paid','departed'].includes(ticket.status));
+      const total=settled.reduce((sum,ticket)=>sum+ticket.settlement.total,0);
+      if(!Number.isSafeInteger(total)||header.day.tickets!==settled.length||header.day.sales!==total)throw fail();
+      return {...header.day,ticketSnapshots:visits};
+    });
+    if(!cashOnly&&canonical.size)throw fail();
+    return result;
+  }catch(error){if(error instanceof ApiError)throw error;throw fail();}
+}
+
 // Authoritative V3 history is opt-in: preserve the full closed-day array in
 // V2 whenever a legacy record cannot be represented without loss. Cancellation
 // records remain canonical in their original top-level array for now.

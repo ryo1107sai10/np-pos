@@ -2,6 +2,7 @@ import { ApiError } from './policy.mjs';
 import {isReportDate} from '../docs/report-period.mjs';
 import {closedHistoryCancellationsMatch,closedLedgerTables,normalizableClosedHistory,normalizeClosedLedgerDay,reconstructClosedHistory} from './closed-ledger.mjs';
 import {prepareScopedRegisterReplacement} from './scoped-register.mjs';
+import {prepareScopedTenderReplacement} from './scoped-tender.mjs';
 import {customerMediaManifestPrefix,decodeCustomerMedia,maxCustomerMediaBytes,preserveCustomerMedia as preserveMedia,splitCustomerMedia} from './customer-media.mjs';
 
 // The legacy/full-live request limit remains unchanged. V3 keeps closed history
@@ -91,9 +92,10 @@ function validScopedCancellation(beforePieces,afterPieces,mutation,externalEntry
  }catch{return false;}
 }
 
-export function encodeStoreSections(state,{previousStorage,compact=false,preserveExternalHistory=false,appendExternalDay=false,replaceExternalHeader=null,allowLargeHistory=false,normalizeMedia=false,preserveCustomerMedia=false,editCustomerMediaId=null,scopedCancellation=null}={}) {
+export function encodeStoreSections(state,{previousStorage,compact=false,preserveExternalHistory=false,appendExternalDay=false,replaceExternalHeader=null,replaceExternalTender=null,allowLargeHistory=false,normalizeMedia=false,preserveCustomerMedia=false,editCustomerMediaId=null,scopedCancellation=null}={}) {
   const preserve=preserveExternalHistory===true;
-  const append=appendExternalDay===true,replace=replaceExternalHeader!==null;
+  const append=appendExternalDay===true,replace=replaceExternalHeader!==null||replaceExternalTender!==null;
+  if(replaceExternalHeader!==null&&replaceExternalTender!==null)throw new ApiError(409,'history-scope','訂正する履歴を確認してください。');
   const useMedia=normalizeMedia===true||previousStorage?.mediaNormalized===true;
   const keepMedia=preserveCustomerMedia===true;
   if(editCustomerMediaId!==null&&!keepMedia)throw new ApiError(409,'customer-media-scope','顧客画像の保存方式を確認してください。');
@@ -111,7 +113,7 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
       !normalizeClosedLedgerDay({day,cancellations:(state.cancelledSettlements??[]).filter(row=>row.date===date)}))
       throw new ApiError(422,'history-append-unavailable','締め済み営業日の分割保存内容を確認してください。');
   }
-  const replacement=replace?prepareScopedRegisterReplacement(state.closedDays[0],replaceExternalHeader):null;
+  const replacement=replaceExternalTender?prepareScopedTenderReplacement(state,replaceExternalTender):replace?prepareScopedRegisterReplacement(state.closedDays[0],replaceExternalHeader):null;
   if(replacement&&!previousStorage.externalEntry.dates.includes(replacement.date))throw new ApiError(409,'history-scope','締め済み営業日を確認してください。');
   const fields = new Map();
   const entries = [];
@@ -158,7 +160,7 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
   const manifest = (useMedia?customerMediaManifestPrefix:normalized?normalizedSectionManifestPrefix:sectionManifestPrefix) + JSON.stringify({entries,totalBytes});
   // The table row limit is 2 MB; cap metadata independently even for unusual imported keys.
   if (bytes(manifest) > 600_000) throw new ApiError(413,'store-size','店舗データの項目数が保存容量を超えています。');
-  return normalized?{...normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,preserve,media),...(append&&{appendedExternalDate:state.closedDays[0].date}),...(replacement&&{replacedExternalHeader:replacement})}:{manifest,fields,totalBytes,format:2};
+  return normalized?{...normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,preserve,media),...(append&&{appendedExternalDate:state.closedDays[0].date}),...(replacement&&(replaceExternalTender?{replacedExternalTender:replacement}:{replacedExternalHeader:replacement}))}:{manifest,fields,totalBytes,format:2};
 }
 
 function invalidState() {

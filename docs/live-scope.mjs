@@ -1,3 +1,6 @@
+import {scopedStaffPayrollCommands} from './scoped-staff-payroll.mjs';
+import {archivedTenderCommand,validArchivedTenderCommand,archivedTenderDateAllowed} from './scoped-tender.mjs';
+import {archivedCashCommands,validArchivedCashCommand} from './archived-cash.mjs';
 import {scopedSettlementCommands,scopedSettlementAllowed} from './scoped-settlement.mjs';
 import {validCastRateCommand,castRateBook,pendingCastRateVersions} from './cast-rate-history.mjs';
 import {isReportDate} from './report-period.mjs';
@@ -19,13 +22,13 @@ export const liveScopeCommands=Object.freeze([
   'recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut',
   'discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void',
   'editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',
-  'saveCustomer',
-  ...scopedSettlementCommands,
+  'saveCustomer',...archivedCashCommands,
+  ...scopedSettlementCommands,...scopedStaffPayrollCommands,
 ]);
 const allowed=new Set(liveScopeCommands);
 const reportOperations=new Set(['open','close','recordCashMovement','editCashMovement','voidCashMovement']);
 const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
-const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',...scopedSettlementCommands]);
+const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands]);
 const todayOnly=new Set([...managerOperations,'approveDiscount','rejectDiscount','setTicketCustomer','setTicketCompanion']);
 const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo']);
 const natural=value=>Number.isSafeInteger(value)&&value>=0;
@@ -56,10 +59,11 @@ export function scopedCommandAllowed(scope,state,command){
   if(!scope?.commands.includes(command?.type)||!roleAllowsCommand(state,scope.role,command,undefined))return false;
   if(command.type==='saveCustomer'&&(scope.role==='staff'||!command.customer||typeof command.customer!=='object'||Array.isArray(command.customer)||Object.hasOwn(command.customer,'creditEnabled')||Object.hasOwn(command.customer,'creditLimit')||command.customerId&&!state.customers?.some(row=>row.id===command.customerId&&!row.restricted)))return false;
   if(todayOnly.has(command.type)&&state.day.status!=='open')return false;
-  if(scopedSettlementCommands.includes(command.type)&&!scopedSettlementAllowed(state,command))return false;
+  if(scopedSettlementCommands.includes(command.type)&&!(archivedTenderCommand(command)?scope.role==='admin'&&validArchivedTenderCommand(command)&&archivedTenderDateAllowed(state,command.archiveDate)&&scope.closedDates.includes(command.archiveDate):scopedSettlementAllowed(state,command)))return false;
   // Historical opening dates need the complete close context. A scope supports
   // only the next business date; the server also validates canonical rows.
   if(command.type==='open'&&(!isReportDate(command.date)||scope.closedDates.length&&command.date<=scope.closedDates.at(-1)))return false;
+  if(archivedCashCommands.includes(command.type)&&(scope.role!=='admin'||!validArchivedCashCommand(command)||!scope.closedDates.includes(command.archiveDate)))return false;
   if(command.type==='correctRegisterCount'&&(scope.role!=='admin'||!scope.closedDates.includes(command.date)||!isRegisterCashAmount(command.actualCash)||typeof command.reason!=='string'||!command.reason.trim()||command.reason.length>120||command.cashDenominations!==undefined&&getCashCountTotal(command.cashDenominations)!==command.actualCash))return false;
   if(command.type==='saveCalculationSettings'&&(scope.role!=='admin'||!isValidCalculationSettings(command.settings)||!validCalculationRuleDate(command.effectiveFrom)||command.effectiveFrom<calculationRuleMinimumDate(state,operationBusinessDate(state))||typeof command.reason!=='string'||!command.reason.trim()||command.reason.length>120))return false;
   if(['saveMenuPrice','cancelMenuPrice'].includes(command.type)){

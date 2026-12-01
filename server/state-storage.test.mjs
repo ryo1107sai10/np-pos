@@ -289,11 +289,12 @@ async function capacityProxy(t,syntheticActors=[owner]){
   // route or bundle of the deployable application Worker.
   const {Miniflare}=await import('miniflare'),{build}=await import('esbuild'),{fileURLToPath}=await import('node:url');
   const {outputFiles}=await build({stdin:{contents:`
-    import {readState,applyCommand,compactCustomerMedia,readScopedCustomerProfile,readScopedPayrollRange} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
+    import {readState,applyCommand,compactCustomerMedia,readScopedCustomerProfile,readScopedPayrollRange,readScopedAccountingRange} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
     export default {async fetch(request,env){
       try{const url=new URL(request.url),storeId=url.searchParams.get('storeId'),actor=${JSON.stringify(syntheticActors)}[Number(url.searchParams.get('actor')??0)];
       if(!actor)return new Response('Unknown synthetic actor',{status:403});
       if(url.searchParams.has('customer'))return Response.json(await readScopedCustomerProfile(env.DB,actor,storeId,url.searchParams.get('customer'),Number(url.searchParams.get('revision'))));
+      if(url.searchParams.has('accountingRange'))return Response.json(await readScopedAccountingRange(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end'),format:url.searchParams.get('format')},Number(url.searchParams.get('revision'))));
       if(url.searchParams.has('payrollRange'))return Response.json(await readScopedPayrollRange(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end'),kind:url.searchParams.get('kind')??'all'}));
       return Response.json(request.method==='POST'?url.searchParams.get('compactMedia')==='1'?await compactCustomerMedia(env.DB,actor,storeId,await request.json()):await applyCommand(env.DB,actor,storeId,await request.json()):await readState(env.DB,actor,storeId,undefined,{liveScope:url.searchParams.get('liveScope')==='1'}));}
       catch(error){return Response.json({name:error.name,code:error.code,message:error.message},{status:500});}
@@ -750,4 +751,142 @@ test('V4 scoped payroll date ranges through isolated Workerd/D1 at 830 days and 
   }
   assert.equal((await db.prepare('SELECT revision FROM np_stores WHERE id=?').bind(storeId).first()).revision,1);
   t.diagnostic(JSON.stringify({bytes:usage.bytes,days:830,media:2351,selectedDays:[31,366],timings}));
+});
+
+test('actual V4 scoped historical manual cash edit and void preserve closed receipts and independent backup restore',{skip:process.env.NP_POS_TEST_ARCHIVED_CASH_D1!=='1'},async t=>{
+ const {proxy,db}=await capacityProxy(t),storeId=(await createStore(db,owner,'締め済み入出金訂正の隔離試験')).store.id;
+ const oldAt=Date.now()-3*86400000;
+ let fixture=apply(createDemo('closed',oldAt),{type:'open',date:businessDate(oldAt),openingCash:20000},oldAt);
+ fixture=apply(fixture,{type:'recordCashMovement',kind:'expense',category:'transport',amount:500,reason:'交通費'},oldAt+1);
+ fixture=apply(fixture,{type:'recordCashMovement',kind:'deposit',category:'other',amount:1000,reason:'手動入金'},oldAt+2);
+ fixture=apply(fixture,{type:'seat',tableIds:['a1'],guests:1,setId:'set60'},oldAt+3);
+ const ticketId=fixture.tickets[0].id;fixture=apply(fixture,{type:'settle',ticketId,payments:[{method:'cash',amount:quote(fixture,ticketId).remaining}]},oldAt+4);
+ fixture=apply(fixture,{type:'depart',ticketId},oldAt+5);fixture=apply(fixture,{type:'close',actualCash:summary(fixture).expectedCash},oldAt+6);
+ const nextAt=oldAt+86400000;fixture=apply(fixture,{type:'open',date:businessDate(nextAt),openingCash:20000},nextAt);
+ fixture=apply(fixture,{type:'close',actualCash:summary(fixture).expectedCash},nextAt+1);fixture.customers=syntheticCustomers(fixture,2);
+ let current=await migrateState(db,owner,storeId,{operationId:'archived-cash-v4-migrate',snapshot:fixture});
+ current=await compactClosedHistory(db,owner,storeId,{operationId:'archived-cash-v4-history',expectedRevision:current.revision,reason:'隔離台帳分割'});
+ current=await compactCustomerMedia(db,owner,storeId,{operationId:'archived-cash-v4-media',expectedRevision:current.revision,reason:'隔離画像分割'});
+ const before=(await readState(db,owner,storeId)).state,target=before.closedDays.at(-1),date=target.date,movementId=target.cashMovements[0].id,timings={};
+ const rawRows=async()=>{const all={};for(const [kind,{name,columns}] of Object.entries(closedLedgerTables))if(kind!=='days'){const {results}=await db.prepare(`SELECT ${columns.join(',')} FROM ${name} WHERE store_id=? ORDER BY 1,2,3`).bind(storeId).all();all[kind]=results;}return all;},entities=await rawRows();
+ async function command(action){
+   const started=performance.now(),response=await proxy.dispatchFetch('http://localhost/?storeId='+encodeURIComponent(storeId)+'&liveScope=1',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({operationId:crypto.randomUUID(),expectedRevision:current.revision,historyRevision:current.historyRevision,liveScope:true,command:action})});
+   current=await response.json();assert.equal(response.ok,true,response.ok?'':JSON.stringify(current));timings[action.type]=Math.round(performance.now()-started);assert.ok(current.liveScope);
+ }
+ await command({type:'open',date:businessDate(),openingCash:40000});
+ const drawer=current.liveScope.todayReport.expectedCash;
+ await command({type:'editArchivedCashMovement',archiveDate:date,movementId,kind:'expense',category:'transport',amount:700,reason:'精算書',correctionReason:'過去帳簿誤記'});
+ assert.equal(current.liveScope.todayReport.expectedCash,drawer);
+ await command({type:'voidArchivedCashMovement',archiveDate:date,movementId,correctionReason:'二重記録の取消'});
+ const full=await readState(db,owner,storeId),after=full.state.closedDays.at(-1);
+ assert.equal(after.expectedCash,target.expectedCash+500);assert.equal(after.discrepancy,-500);assert.equal(after.expenses,0);
+ assert.deepEqual(after.closeEvidence.original,target.closeEvidence.original);assert.equal(after.closeEvidence.adjustments.length,target.closeEvidence.adjustments.length+2);
+ assert.deepEqual(after.ticketSnapshots,target.ticketSnapshots);assert.deepEqual(full.state.closedDays[0],before.closedDays[0]);assert.deepEqual(full.state.customers,before.customers);assert.deepEqual(await rawRows(),entities);assert.equal(current.liveScope.todayReport.expectedCash,drawer);
+ const restored=await restoreFixture(t,db,storeId);assert.deepEqual((await readState(restored,owner,storeId)).state,full.state);
+ t.diagnostic(JSON.stringify({timings,exactRestore:true,unrelatedHistoryEqual:true,currentDrawerUnchanged:true}));
+});
+
+test('actual V4 D1 archived tender correction keeps unrelated normalized rows and independently restores exact state',{skip:process.env.NP_POS_TEST_ARCHIVED_TENDER_D1!=='1'},async t=>{
+ const {proxy,db}=await capacityProxy(t),storeId=(await createStore(db,owner,'締め済み支払訂正の合成試験')).store.id,oldAt=Date.now()-3*86400000,date=businessDate(oldAt);
+ let fixture=apply(createDemo('closed',oldAt),{type:'open',date,openingCash:10000},oldAt);
+ for(const tableId of ['a1','a2']){
+   fixture=apply(fixture,{type:'seat',tableIds:[tableId],guests:1,setId:'set60'},oldAt+1);const ticketId=fixture.tickets.at(-1).id;
+   fixture=apply(fixture,{type:'order',ticketId,items:[{menuId:'highball',quantity:2}]},oldAt+2);
+   if(tableId==='a2')fixture=apply(fixture,{type:'deposit',ticketId,method:'cash',amount:1000},oldAt+3);
+   fixture=apply(fixture,{type:'settle',ticketId,payments:[{method:'cash',amount:quote(fixture,ticketId).remaining}]},oldAt+4);
+   fixture=apply(fixture,{type:'depart',ticketId},oldAt+5);
+ }
+ fixture=apply(fixture,{type:'close',actualCash:summary(fixture).expectedCash},oldAt+6);
+ let nextAt=oldAt+86400000;fixture=apply(fixture,{type:'open',date:businessDate(nextAt),openingCash:12345},nextAt);fixture=apply(fixture,{type:'close',actualCash:summary(fixture).expectedCash},nextAt+1);
+ fixture.customers=syntheticCustomers(fixture,2);
+ let current=await migrateState(db,owner,storeId,{operationId:'archived-tender-v4-migrate',snapshot:fixture});
+ current=await compactClosedHistory(db,owner,storeId,{operationId:'archived-tender-v4-history',expectedRevision:current.revision,reason:'隔離台帳分割'});
+ current=await compactCustomerMedia(db,owner,storeId,{operationId:'archived-tender-v4-media',expectedRevision:current.revision,reason:'隔離画像分割'});
+ const before=(await readState(db,owner,storeId)).state,old=before.closedDays.at(-1),target=old.ticketSnapshots[1],amount=target.payments[0].amount;
+ const rawRows=async()=>{const all={};for(const [kind,{name,columns}] of Object.entries(closedLedgerTables))if(kind!=='days'){
+   const {results}=await db.prepare(`SELECT ${columns.join(',')} FROM ${name} WHERE store_id=? ORDER BY 1,2,3`).bind(storeId).all();
+   all[kind]=results.filter(row=>kind==='lines'||row.business_date!==date||(kind==='tickets'?row.ordinal!==1:row.record_ordinal!==1||row.tender_kind!=='payment'));
+ }return all;},entities=await rawRows();
+ const url='http://localhost/?storeId='+encodeURIComponent(storeId)+'&liveScope=1',timings={};
+ async function call(action){
+  const started=performance.now(),response=await proxy.dispatchFetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({operationId:crypto.randomUUID(),expectedRevision:current.revision,historyRevision:current.historyRevision,liveScope:true,command:action})});
+  current=await response.json();assert.equal(response.ok,true,response.ok?'':JSON.stringify(current));timings[action.type]=Math.round(performance.now()-started);assert.ok(current.liveScope);
+ }
+ await call({type:'open',date:businessDate(),openingCash:25000});const today=current.liveScope.todayReport;
+ await call({type:'correctSettledTicketPayments',archiveDate:date,recordOrdinal:1,ticketId:target.id,payments:[{method:'card',amount}],reason:'隔離試験・決済方法の帳簿訂正'});
+ assert.deepEqual(current.liveScope.todayReport,today);assert.deepEqual(await rawRows(),entities);
+ const full=await readState(db,owner,storeId),adjusted=full.state.closedDays.at(-1),receipt=adjusted.ticketSnapshots[1];
+ assert.equal(adjusted.expectedCash,old.expectedCash-amount);assert.equal(adjusted.actualCash,old.actualCash);assert.equal(adjusted.sales,old.sales);
+ assert.deepEqual(receipt.lines,target.lines);assert.deepEqual(receipt.deposits,target.deposits);assert.deepEqual(receipt.settlement,target.settlement);assert.equal(receipt.payments[0].method,'card');
+ assert.deepEqual(full.state.closedDays[0],before.closedDays[0]);assert.deepEqual(full.state.customers,before.customers);
+ const restored=await restoreFixture(t,db,storeId);assert.deepEqual((await readState(restored,owner,storeId)).state,full.state);
+ t.diagnostic(JSON.stringify({timings,exactRestore:true,unrelatedRowsEqual:true,currentReportUnchanged:true}));
+});
+
+test('V4 bounded closed accounting range exports exact CSV at 830 days and 2351 images',{skip:process.env.NP_POS_TEST_SCOPE_ACCOUNTING_D1!=='1'},async t=>{
+ const {buildScopedAccounting}=await import('../docs/scoped-accounting.mjs');
+ const {proxy,db}=await capacityProxy(t),storeName='大容量会計CSV合成D1試験',storeId=(await createStore(db,owner,storeName)).store.id;
+ const fixture=denseCapacityFixture(830);fixture.customers=syntheticCustomers(fixture,2350);
+ fixture.customers[0].bottleKeeps=[{name:'合成ボトル',quantity:1,unit:'本',expiresAt:'2026-12-31',photo}];
+ // One genuine, distinct historic day with an unlinked expense and a paid
+ // receipt is inserted into the dense synthetic history before seeding.
+ const targetDate=fixture.closedDays[10].date,targetAt=Date.parse(targetDate+'T20:00:00+09:00');
+ let day=createDemo('closed',targetAt);day.nextId=500000;day.nextTicket=500000;
+ const localStep=action=>day=apply(day,action,targetAt);
+ localStep({type:'open',date:targetDate,openingCash:20000});
+ localStep({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const targetId=day.tickets[0].id;
+ localStep({type:'settle',ticketId:targetId,payments:[{method:'cash',amount:quote(day,targetId).remaining}]});localStep({type:'depart',ticketId:targetId});
+ localStep({type:'recordCashMovement',kind:'expense',category:'supplies',amount:500,reason:'隔離備品費',destination:''});
+ localStep({type:'close',actualCash:summary(day).expectedCash});
+ fixture.closedDays[10]=day.closedDays[0];fixture.cashMovements=day.cashMovements;fixture.nextId=day.nextId;fixture.nextTicket=day.nextTicket;
+ const original=fixture.closedDays[10],ticket=original.ticketSnapshots[0],movement=original.cashMovements[0];
+
+ const seeded=await seedDenseV3(db,storeId,fixture,{media:true}),usage=storeStorageUsage(seeded);
+ assert.ok(usage.bytes>maxNormalizedStoreBytes);assert.equal(usage.mediaCount,2351);
+ const end=fixture.day.date,timings={};
+ for(const [label,start,format] of [['month',fixture.closedDays[30].date,'daily'],['year',fixture.closedDays[365].date,'tickets'],['cash',fixture.closedDays[365].date,'cash']]){
+   const range={start,end,format},expected=buildScopedAccounting(fixture,range,{source:'indexed',revision:1,historyRevision:1,storeName,storeId});
+   const url='http://localhost/?'+new URLSearchParams({storeId,accountingRange:'1',revision:'1',...range});
+   const began=performance.now(),response=await proxy.dispatchFetch(url),content=await response.text(),result=JSON.parse(content);
+   assert.equal(response.ok,true,response.ok?'':content);assert.deepEqual(result,expected);timings[label]={ms:Math.round(performance.now()-began),bytes:Buffer.byteLength(content),days:result.dayCount,records:result.recordCount};
+ }
+ assert.equal((await db.prepare('SELECT revision FROM np_stores WHERE id=?').bind(storeId).first()).revision,1);
+ // Both independent historical correction paths operate above the full-state
+ // ceiling; the subsequent bounded CSV must reflect the corrected evidence.
+ let current=await readState(db,owner,storeId,undefined,{liveScope:true}),today=structuredClone(current.liveScope.todayReport);
+ const call=async(action)=>{
+   const began=performance.now(),res=await proxy.dispatchFetch('http://localhost/?'+new URLSearchParams({storeId,liveScope:'1'}),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({operationId:crypto.randomUUID(),expectedRevision:current.revision,historyRevision:current.historyRevision,liveScope:true,command:action})});
+   const content=await res.text();assert.equal(res.ok,true,res.ok?'':content);current=JSON.parse(content);timings[action.type]={ms:Math.round(performance.now()-began),bytes:Buffer.byteLength(content)};
+   assert.ok(current.liveScope);assert.deepEqual(current.liveScope.todayReport,today);
+ };
+ await call({type:'correctSettledTicketPayments',archiveDate:targetDate,recordOrdinal:0,ticketId:targetId,payments:[{method:'card',amount:ticket.payments[0].amount}],reason:'隔離歴史会計の決済訂正'});
+ await call({type:'editArchivedCashMovement',archiveDate:targetDate,movementId:movement.id,kind:'expense',category:'supplies',amount:700,reason:'隔離領収書の額',correctionReason:'隔離歴史経費訂正'});
+ // Staff compensation is derived only from retained attendance/rates. The
+ // monthly finalized record must remain independent of all closed sales.
+ await call({type:'saveStaffPerson',name:'隔離給与試験従業員',role:'staff',enabled:true});
+ const personId=current.state.staffLabor.people.find(row=>row.name==='隔離給与試験従業員').id,month=targetDate.slice(0,7);
+ await call({type:'saveStaffRate',personId,effectiveDate:targetDate,hourlyRate:2000});
+ await call({type:'saveStaffAttendance',personId,date:targetDate,clockInAt:targetAt,clockOutAt:targetAt+120*60_000,breakMinutes:0,reason:'隔離勤怠'});
+ await call({type:'saveStaffPayrollDraft',personId,month,allowances:[{label:'手当',amount:500}],deductions:[{label:'控除',amount:100}]});
+ await call({type:'finalizeStaffPayroll',personId,month,expectedNet:4400});
+ const finalized=current.state.staffPayroll.records.find(row=>row.personId===personId&&row.month===month);assert.equal(finalized.status,'final');assert.equal(finalized.snapshot.net,4400);
+
+ const restored=await restoreFixture(t,db,storeId,{withSqlite:true,maxTicks:1000});
+ const chunks=restored.sqlite.prepare('SELECT position,payload FROM np_state_chunks WHERE store_id=? ORDER BY position').all(storeId),sections=restored.sqlite.prepare('SELECT section,position,payload FROM np_state_sections WHERE store_id=? ORDER BY section,position').all(storeId),ledger=restored.sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(storeId);
+ const exact=decodeStoreSections(chunks,sections,current.revision,{historyRows:normalizedHistorySqliteRows(restored.sqlite,storeId),mediaRows:customerMediaSqliteRows(restored.sqlite,storeId),ledgerSourceRevision:ledger.source_revision,ledgerFormat:ledger.format_version,ledgerOmittedDays:ledger.omitted_days,allowLargeRestore:true});
+ assert.equal(exact.storage.totalBytes,current.storage.bytes);assert.deepEqual(exact.state.customers,fixture.customers);
+ assert.deepEqual(exact.state.closedDays.filter(row=>row.date!==targetDate),fixture.closedDays.filter(row=>row.date!==targetDate));
+ const corrected=exact.state.closedDays.find(row=>row.date===targetDate),amount=ticket.payments[0].amount;
+ assert.equal(corrected.sales,original.sales);assert.equal(corrected.actualCash,original.actualCash);assert.equal(corrected.expectedCash,original.expectedCash-amount-200);
+ assert.deepEqual(corrected.closeEvidence.original,original.closeEvidence.original);
+ assert.deepEqual(corrected.ticketSnapshots[0].lines,ticket.lines);assert.equal(corrected.ticketSnapshots[0].payments[0].method,'card');
+ assert.equal(corrected.cashMovements[0].amount,700);assert.equal(corrected.closeEvidence.adjustments.length,2);assert.deepEqual(exact.state.stock,fixture.stock);
+ assert.deepEqual(exact.state.staffPayroll.records.find(row=>row.personId===personId&&row.month===month),finalized);
+ for(const format of ['daily','cash']){
+   const range={start:targetDate,end:targetDate,format},expected=buildScopedAccounting(exact.state,range,{source:'indexed',revision:current.revision,historyRevision:current.historyRevision,storeName,storeId});
+   const response=await proxy.dispatchFetch('http://localhost/?'+new URLSearchParams({storeId,accountingRange:'1',revision:String(current.revision),...range})),result=await response.json();
+   assert.equal(response.ok,true,JSON.stringify(result));assert.deepEqual(result,expected);
+ }
+
+ t.diagnostic(JSON.stringify({bytes:usage.bytes,days:830,media:2351,timings,exact:true,readPhaseNoWrite:true,exactRestoreAfterCorrections:true,staffPayrollNet:finalized.snapshot.net}));
 });

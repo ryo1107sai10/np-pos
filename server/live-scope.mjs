@@ -1,3 +1,6 @@
+import {scopedStaffPayrollCommands} from '../docs/scoped-staff-payroll.mjs';
+import {archivedTenderCommand,validArchivedTenderCommand,archivedTenderDateAllowed} from '../docs/scoped-tender.mjs';
+import {archivedCashCommands,validArchivedCashCommand} from '../docs/archived-cash.mjs';
 import {scopedSettlementCommands,scopedSettlementAllowed} from '../docs/scoped-settlement.mjs';
 import {ApiError,requireCondition} from './policy.mjs';
 import {readRows} from './db-queries.mjs';
@@ -12,13 +15,13 @@ import {maxCustomerMediaBytes} from './customer-media.mjs';
 
 // Explicit online-only subset. Commands here must never inspect or amend a
 // previous date's ticket, customer visit history, payroll or historic cash.
-export const scopedCommands=Object.freeze(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveCustomer',...scopedSettlementCommands]);
+export const scopedCommands=Object.freeze(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveCustomer',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands]);
 export const liveScopeThreshold=22*1024*1024;
 const unavailable=()=>new ApiError(409,'live-scope-unavailable','過去履歴を分割保存した営業モードを利用できません。店舗管理者に確認してください。');
 export const scopedRoles=new Set(['admin','manager','staff']);
 const reportOperations=new Set(['open','close','recordCashMovement','editCashMovement','voidCashMovement']);
 const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
-const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',...scopedSettlementCommands]);
+const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands]);
 export function scopedCommandsFor(current){
  const {state,role,profileId}=current;
  return scopedCommands.filter(type=>(type!=='saveCustomer'||current.storage?.mediaNormalized===true&&role!=='staff'&&roleGroupAllowed(state,role,'customers',profileId))&&(!reportOperations.has(type)||role!=='staff'&&roleGroupAllowed(state,role,'reports',profileId))&&
@@ -40,7 +43,7 @@ export function verifyScopedCommand(current,command,historyRevision){
  if(!canUseLiveScope(current)||current.historyRevision!==historyRevision)throw unavailable();
  requireCondition(scopedCommandsFor(current).includes(command?.type),409,'live-scope-command','この操作は過去履歴の全体確認が必要です。分割営業モードでは利用できません。');
  const today=current.state.day.date,open=current.state.day.status==='open';
- if(scopedSettlementCommands.includes(command.type))requireCondition(scopedSettlementAllowed(current.state,command),409,'live-scope-settlement','営業中の本日伝票のみ訂正・返金できます。外部決済や過去履歴を確認する伝票は対象外です。');
+ if(scopedSettlementCommands.includes(command.type))requireCondition(archivedTenderCommand(command)?current.role==='admin'&&validArchivedTenderCommand(command)&&archivedTenderDateAllowed(current.state,command.archiveDate)&&current.storage.externalEntry.dates.includes(command.archiveDate):scopedSettlementAllowed(current.state,command),409,'live-scope-settlement','営業中の本日伝票のみ訂正・返金できます。外部決済や過去履歴を確認する伝票は対象外です。');
  if(command.type==='saveCustomer')requireCondition(command.customer&&typeof command.customer==='object'&&!Array.isArray(command.customer)&&!Object.hasOwn(command.customer,'creditEnabled')&&!Object.hasOwn(command.customer,'creditLimit'),400,'invalid-command','顧客の登録内容を確認してください。');
  const todayOnly=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion']);
  requireCondition(!todayOnly.has(command.type)||open,409,'live-scope-day','営業中の現在の営業日に限り操作できます。');
@@ -54,6 +57,7 @@ export function verifyScopedCommand(current,command,historyRevision){
  }
  if(command.type==='recordStockOperation')requireCondition(command.kind!=='purchaseCancellation'&&(!command.cashPayment||allowedCashAccount(command.cashPayment.cashAccountId)),409,'live-scope-stock','過去の仕入れ取消・金庫連携は履歴全体の確認が必要です。');
  if(['issuePrintDocument','recordPrintResult'].includes(command.type))requireCondition(command.date===today&&(command.type==='issuePrintDocument'?current.state.tickets.some(row=>row.id===command.ticketId):(current.state.printDocuments??[]).some(row=>row.id===command.documentId&&row.date===today)),409,'live-scope-print','現在の営業日の伝票・発行記録を選択してください。');
+ if(archivedCashCommands.includes(command.type))requireCondition(current.role==='admin'&&validArchivedCashCommand(command)&&current.storage.externalEntry.dates.includes(command.archiveDate),409,'live-scope-day','締め済み入出金と営業日を確認してください。');
  if(command.type==='correctRegisterCount')requireCondition(current.role==='admin'&&isReportDate(command.date)&&current.storage.externalEntry.dates.includes(command.date),409,'live-scope-day','締め済み営業日を選択してください。');
  if(command.type==='partialSettleTicket')requireCondition(!current.state.terminalPaymentControl?.enabled||!command.nonCashPayments?.length,409,'live-scope-command','外部端末の決済照合は分割営業モードでは利用できません。');
  if(command.type==='settle')requireCondition(!command.payments?.some(row=>row.method==='receivable')&&!command.terminalPlanId,409,'live-scope-command','分割営業モードでは端末決済の連携・売掛は利用できません。');
@@ -85,7 +89,7 @@ export async function scopeFacts(db,actor,storeId,current,{month=current.state.d
    SELECT s.id,s.revision,l.ledger_revision FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role=?
    LEFT JOIN np_member_role_profiles p ON p.store_id=m.store_id AND p.uid=m.uid
    JOIN np_closed_ledger_projection l ON l.store_id=s.id AND l.source_revision=s.revision AND l.format_version=1 AND l.omitted_days=0
-   JOIN np_archive_projection a ON a.store_id=s.id AND a.source_revision=s.revision AND a.unindexed_days=0
+   JOIN np_archive_projection a ON a.store_id=s.id AND a.source_revision=s.revision AND a.archive_revision=? AND a.unindexed_days=0
    WHERE s.id=? AND s.revision=? AND l.ledger_revision=? AND p.profile_id IS NULL
  ), facts AS (
    SELECT a.id AS id,'count' AS kind,NULL AS date,COUNT(d.business_date) AS value FROM access a LEFT JOIN np_closed_ledger_days d ON d.store_id=a.id GROUP BY a.id
@@ -93,7 +97,7 @@ export async function scopeFacts(db,actor,storeId,current,{month=current.state.d
    UNION ALL SELECT a.id,'cash',d.business_date,CASE WHEN json_valid(d.day_payload) THEN json_extract(d.day_payload,'$.actualCash') ELSE NULL END FROM access a JOIN np_closed_ledger_days d ON d.store_id=a.id AND d.business_date=(SELECT MAX(k.business_date) FROM np_closed_ledger_days k WHERE k.store_id=a.id AND json_valid(k.day_payload) AND json_type(k.day_payload,'$.actualCash')='integer' AND json_extract(k.day_payload,'$.actualCash')>=0 AND json_extract(k.day_payload,'$.actualCash')<=${cashEntryMaximum})
    UNION ALL SELECT a.id,'today',d.business_date,json_object(${todayFields},'cashMovementCount',CASE WHEN json_valid(d.day_payload) AND json_type(d.day_payload,'$.cashMovements')='array' THEN json_array_length(d.day_payload,'$.cashMovements') ELSE NULL END) FROM access a JOIN np_closed_ledger_days d ON d.store_id=a.id AND d.business_date=?
    ${storage.mediaNormalized?`UNION ALL SELECT a.id,'media',NULL,json_array(COUNT(h.slot),COALESCE(SUM(h.byte_count),0)) FROM access a LEFT JOIN np_customer_media h ON h.store_id=a.id GROUP BY a.id`:''}
- ) SELECT kind,date,value FROM facts`,actor.uid,current.role,storeId,revision,historyRevision,`${month}-01`,`${month}-31`,state.day.date);
+ ) SELECT kind,date,value FROM facts`,actor.uid,current.role,storage.archiveRevision,storeId,revision,historyRevision,`${month}-01`,`${month}-31`,state.day.date);
  requireCondition(rows.find(row=>row.kind==='count')?.value===dates.length,409,'live-scope-stale','営業データまたは履歴が更新されました。再取得してください。');
  if(storage.mediaNormalized){let media;try{media=JSON.parse(rows.find(row=>row.kind==='media')?.value);}catch{}requireCondition(Array.isArray(media)&&media.length===2&&media[0]===storage.mediaCount&&media[1]===storage.mediaBytes,503,'customer-media-incomplete','顧客画像の保存件数または容量が一致しません。管理者に連絡してください。');}
  const monthly=rows.filter(row=>row.kind==='month'),expected=dates.filter(date=>date.startsWith(month));

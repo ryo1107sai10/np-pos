@@ -13,6 +13,7 @@ export function renderWorkspaceMenu({pages, page, ready, isOpen, hasTables, stor
     {group:'顧客・資金', title:'顧客を登録', glyph:'plus', action:'customer-new'},
     ...(isOpen ? [{group:'顧客・資金', title:'入出金を記録', glyph:'cash', action:'record-cash'}] : []),
     {group:'分析・レポート', title:'監査ログ', glyph:'history', action:'audit-log'},
+    {group:'分析・レポート', title:'締め済み会計CSV', glyph:'download', action:'archive-accounting-open'},
     {group:'スタッフ管理', title:'日付指定の給与集計', glyph:'calendar', action:'archive-payroll-range-open'},
     {group:'分析・レポート',title:'NIGHT pallet 実績連携ファイル',glyph:'download',action:'settlement-facts-export'},
     {group:'店舗設定', title:'卓とフロアの配置', glyph:'table', action:'edit-layout'},

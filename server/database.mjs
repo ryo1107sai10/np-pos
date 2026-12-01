@@ -1,4 +1,10 @@
+import {verifyScopedStaffPayrollMutation} from './scoped-staff-payroll.mjs';
+import {requireAccountingRange,calculateScopedAccounting} from './scoped-accounting.mjs';
+import {archivedCashCommands} from '../docs/archived-cash.mjs';
+import {verifyScopedOrderCoverage} from './scoped-order-coverage.mjs';
 import {scopedCancellationMutation} from '../docs/scoped-settlement.mjs';
+import {archivedTenderCommand} from '../docs/scoped-tender.mjs';
+import {readScopedTenderContext,scopedTenderReplacementStatements,scopedTenderCasSql,scopedTenderCasArgs} from './scoped-tender.mjs';
 import { refundApprovalCommands,refundApprovalEntry } from '../docs/refund-approval.mjs';
 import {guestSessionIdPattern,guestTokenPattern,hashGuestToken,getGuestSession,guestPublicView,submitGuestOrder,invalidateGuestSessions} from '../docs/guest-orders.mjs';
 import {consumeRequestLimit} from './request-limits.mjs';
@@ -24,7 +30,7 @@ import { decodeStoreSections, encodeStoreSections, normalizedHistoryReadSql, sto
 import { appendArchiveIndexStatements,archiveIndexStatements,readArchive } from './archive-history.mjs';
 import {appendClosedLedgerStatements,closedLedgerStatements,readClosedLedger} from './closed-ledger.mjs';
 import {movementLedgerStatements} from './inventory-ledger.mjs';
-import {readScopedRegisterHeader,scopedRegisterReplacementStatements} from './scoped-register.mjs';
+import {readScopedRegisterHeader,readScopedCashHeader,scopedRegisterReplacementStatements} from './scoped-register.mjs';
 import {customerMediaReadSql,customerMediaRowKind,readScopedCustomerMedia,writeCustomerMediaStatements} from './customer-media.mjs';
 import {canUseLiveScope,verifyScopedCommand,scopeFacts,scopedOpenContext,scopedCommandsFor,scopedOmissions,projectScopedState,liveScopeThreshold} from './live-scope.mjs';
 // A bounded tenth attempt allows a burst of ten compatible orders; non-order revisions still stop rebase.
@@ -37,20 +43,20 @@ const maxOrderWriteRetries = 9;
 const localOrderLanes = new Map();
 const localLaneLimit = 128;
 const localLaneLeaseMs = 1_000;
-async function withLocalOrderLane(storeId, run) {
+async function withLocalOrderLane(storeId, run, {waitMs=500,leaseMs=localLaneLeaseMs}={}) {
   const token=Symbol(),began=Date.now();
-  for(let attempt=0; attempt<50; attempt++) {
+  for(let attempt=0; attempt<Math.ceil(waitMs/10); attempt++) {
     const now=Date.now(),held=localOrderLanes.get(storeId);
     if(!held||held.expires<=now) {
       if(!held&&localOrderLanes.size>=localLaneLimit) {
         for(const [id,lane] of localOrderLanes)if(lane.expires<=now)localOrderLanes.delete(id);
         if(localOrderLanes.size>=localLaneLimit)return run(attempt>0);
       }
-      localOrderLanes.set(storeId,{token,expires:now+localLaneLeaseMs});
+      localOrderLanes.set(storeId,{token,expires:now+leaseMs});
       try{return await run(attempt>0);}
       finally{if(localOrderLanes.get(storeId)?.token===token)localOrderLanes.delete(storeId);}
     }
-    if(now-began>=500)break;
+    if(now-began>=waitMs)break;
     // This timer belongs to the calling request; it does not await anything
     // created by another request, and falls back after a bounded wait.
     await new Promise(resolve=>setTimeout(resolve,10));
@@ -440,6 +446,12 @@ export async function readScopedPayrollRange(db,actor,storeId,range={}){
   return calculateScopedPayrollRange(db,actor,storeId,current,range);
 }
 
+export async function readScopedAccountingRange(db,actor,storeId,range={},expectedRevision){
+  requireAccountingRange(range);
+  const current=adminRequired(await snapshot(db,actor,storeId,null,null,{omitExternalHistory:true,omitCustomerMedia:true,allowLiveScope:true}));
+  return calculateScopedAccounting(db,actor,storeId,current,range,expectedRevision);
+}
+
 function visibleSnapshot(result, actorUid) {
   if(result.historyReadOnly)return {revision:result.revision,role:result.role,...(result.profileId&&{profileId:result.profileId}),restricted:false,state:null,historyReadOnly:true,...(result.role==='admin'&&{storage:result.storage})};
   if(result.storage?.historyOmitted)throw new ApiError(503,'history-scope','履歴を読み込んでいない状態を全状態として送信できません。');
@@ -667,7 +679,9 @@ function writeSnapshot(db, storeId, state, storage, previousStorage, revision, c
     SELECT ?, ? WHERE ${currentOperation}
     ON CONFLICT (store_id) DO UPDATE SET next_at = excluded.next_at WHERE next_at IS NOT excluded.next_at`,
   storeId,getNextAutoExtensionAt(state),...conditionArgs));
-  if(storage.replacedExternalHeader){
+  if(storage.replacedExternalTender){
+    statements.push(...scopedTenderReplacementStatements(db,storeId,storage,previousStorage,revision,currentOperation,conditionArgs));
+  }else if(storage.replacedExternalHeader){
     statements.push(...scopedRegisterReplacementStatements(db,storeId,storage,previousStorage,revision,currentOperation,conditionArgs));
   }else if(storage.appendedExternalDate){
     statements.push(...appendArchiveIndexStatements(db,storeId,state,storage,previousStorage,revision,currentOperation,conditionArgs));
@@ -776,6 +790,21 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   const wantsScope=operation==='command'&&liveScope===true;
   const compactingMedia=operation==='compact-media';
   const patchOptions={omitExternalHistory:wantsPatch||wantsScope||compactingMedia,omitCustomerMedia:wantsScope,allowLiveScope:wantsScope||compactingMedia};
+  // Scope orders formerly loaded every complete live snapshot concurrently,
+  // and then loaded it again after waiting. Authorize membership with a
+  // small read before the advisory lane instead. The complete, revision-
+  // fenced state and command authorization are always checked INSIDE the lane,
+  // and the original/new role must match (except an idempotent retry).
+  if(wantsScope&&canRebaseOrder&&!observed){
+    const initial=memberRequired(await findMembership(db,actor,storeId));
+    enforceAdminMfa(actor,initial.role);
+    return withLocalOrderLane(storeId,async()=>{
+      const latest=await snapshot(db,actor,storeId,null,pendingOperation,patchOptions);
+      if(latest.recorded?.actor_uid!==actor.uid)
+        requireCondition(latest.role===initial.role&&(latest.profileId??null)===(initial.profile_id??null),403,'forbidden','操作の権限が変更されました。');
+      return saveOperation(db,actor,storeId,command,latest,undefined,orderRetries);
+    },{waitMs:1200,leaseMs:1600});
+  }
   let current=observed??await snapshot(db,actor,storeId,null,pendingOperation,patchOptions);
   if(!wantsScope&&!compactingMedia&&current.storage?.historyOmitted&&(!canHotOrder(current,historyRevision)||autoExtensionDue(current.state,observedAt??Date.now())))current=await snapshot(db,actor,storeId,null,pendingOperation);
   const scoped=(wantsScope||compactingMedia)&&current.storage?.historyOmitted===true;
@@ -797,7 +826,8 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   if(wantsScope){
     requireCondition(scoped,409,'live-scope-unavailable','分割営業モードを利用できません。最新のデータを確認してください。');
     verifyScopedCommand(current,value,historyRevision);
-    if(!scheduled&&value.type!=='open'&&(!canRebaseOrder||current.storage.mediaNormalized&&observed))await scopeFacts(db,actor,storeId,current);
+    if(canRebaseOrder)await verifyScopedOrderCoverage(db,actor,storeId,current);
+    else if(!scheduled&&value.type!=='open')await scopeFacts(db,actor,storeId,current);
     if(scheduled&&current.storage.mediaNormalized){const counts=await resultRow(db,`SELECT COUNT(h.slot) AS count,COALESCE(SUM(h.byte_count),0) AS bytes FROM np_stores s LEFT JOIN np_customer_media h ON h.store_id=s.id WHERE s.id=? AND s.revision=? GROUP BY s.id`,storeId,current.revision);
       requireCondition(counts?.count===current.storage.mediaCount&&counts?.bytes===current.storage.mediaBytes,503,'customer-media-incomplete','顧客画像の保存件数または容量が一致しません。');}
   }
@@ -871,7 +901,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   await requireBindableMember();
   let next;
   let event;
-  let registerContext=null,editCustomerMediaId=null;
+  let registerContext=null,tenderContext=null,editCustomerMediaId=null;
   if (operation === 'migrate') {
     next = validateSnapshot(value);
     if(next.guestOrders) {for(const session of next.guestOrders.sessions)if(!session.revokedAt){session.revokedAt=now;session.revokedReason='visit-changed';}invalidateGuestSessions(next,now);}
@@ -890,14 +920,16 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     delete current.state.auditLog;
     const openContext=scoped&&value.type==='open'?await scopedOpenContext(db,actor,storeId,current,value):null;
     if(scoped&&value.type==='correctRegisterCount')registerContext=await readScopedRegisterHeader(db,actor,storeId,current,value.date);
-    let source=openContext?{...current.state,closedDays:openContext}:registerContext?{...current.state,closedDays:[registerContext.day]}:current.state;
+    if(scoped&&archivedCashCommands.includes(value.type))registerContext=await readScopedCashHeader(db,actor,storeId,current,value);
+    if(scoped&&archivedTenderCommand(value))tenderContext=await readScopedTenderContext(db,actor,storeId,current,value);
+    let source=openContext?{...current.state,closedDays:openContext}:registerContext?{...current.state,closedDays:[registerContext.day]}:tenderContext?{...current.state,closedDays:[tenderContext.day]}:current.state;
     if(scoped&&value.type==='saveCustomer'&&value.customerId){
       // Hydrate the one authorized target so an omitted field preserves the
       // actual stored photo, and the audit sees the exact old image identity.
       const customer=await readScopedCustomerMedia(db,actor,storeId,current,value.customerId);
       source={...source,customers:source.customers.map(row=>row.id===customer.id?customer:row)};
     }
-    try { next = apply(source, value, now, operator); }
+    try { next = apply(source, tenderContext?{...value,recordOrdinal:0}:value, now, operator); }
     catch (error) {
       if (error instanceof TypeError || error instanceof RangeError) {
         throw new ApiError(400, 'invalid-command', '入力した操作内容を確認してください。');
@@ -912,11 +944,17 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
       if(!value.customerId)ids.push(editCustomerMediaId);
       requireCondition(typeof editCustomerMediaId==='string'&&JSON.stringify(ids)===JSON.stringify(next.customers.map(row=>row.id)),409,'customer-media-scope','対象以外の顧客情報の変更には対応していません。');
     }
+    if(scoped)verifyScopedStaffPayrollMutation(current.state,next,value);
     event = next.auditLog?.[0];
+    if(archivedCashCommands.includes(value.type)||archivedTenderCommand(value)){
+      const old=source.closedDays.find(day=>day.date===value.archiveDate)?.closeEvidence?.adjustments??[];
+      const latest=next.closedDays.find(day=>day.date===value.archiveDate)?.closeEvidence?.adjustments;
+      if(latest?.length===old.length+1&&latest.at(-1).auditId===event?.id)latest.at(-1).auditId=operationId;
+    }
   }
   delete next.auditLog;
-  const storage = encodeStoreSections(next,{previousStorage:current.storage,compact:operation==='compact-history',preserveExternalHistory:partial,appendExternalDay:scoped&&value.type==='close',replaceExternalHeader:registerContext,allowLargeHistory:scoped,normalizeMedia:compactingMedia,preserveCustomerMedia:current.storage?.mediaOmitted===true,editCustomerMediaId,scopedCancellation:scoped&&operation==='command'?scopedCancellationMutation(current.state,value):null});
-  const replacement=storage.replacedExternalHeader;
+  const storage = encodeStoreSections(next,{previousStorage:current.storage,compact:operation==='compact-history',preserveExternalHistory:partial,appendExternalDay:scoped&&value.type==='close',replaceExternalHeader:registerContext,replaceExternalTender:tenderContext,allowLargeHistory:scoped,normalizeMedia:compactingMedia,preserveCustomerMedia:current.storage?.mediaOmitted===true,editCustomerMediaId,scopedCancellation:scoped&&operation==='command'?scopedCancellationMutation(current.state,value):null});
+  const replacement=storage.replacedExternalHeader??storage.replacedExternalTender;
   if(compactingMedia)event.after={...event.after,mediaCount:storage.mediaCount,mediaBytes:storage.mediaBytes};
   const revision = current.revision + 1;
   const conditionArgs = [storeId, operationId, actor.uid, revision, current.revision];
@@ -937,6 +975,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
       AND (? = 0 OR (EXISTS (SELECT 1 FROM np_archive_projection a WHERE a.store_id=s.id AND a.source_revision=s.revision AND a.archive_revision=? AND a.unindexed_days=0)
         AND EXISTS (SELECT 1 FROM np_closed_ledger_projection l WHERE l.store_id=s.id AND l.source_revision=s.revision AND l.ledger_revision=? AND l.format_version=1 AND l.omitted_days=0)))
       AND (? IS NULL OR EXISTS (SELECT 1 FROM np_closed_ledger_days d JOIN np_archive_days a ON a.store_id=d.store_id AND a.business_date=d.business_date WHERE d.store_id=s.id AND d.business_date=? AND d.day_payload=? AND a.summary=?))
+      ${storage.replacedExternalTender?scopedTenderCasSql:''}
       AND (? IS NULL OR EXISTS (SELECT 1 FROM np_store_access c WHERE c.store_id = s.id AND c.uid = ? AND c.role = ? AND c.source = 'direct'))
       AND (? IS NULL OR NOT EXISTS (
         SELECT mp.profile_id || '=' || nm.role FROM np_member_role_profiles mp
@@ -947,7 +986,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
       ))
       ON CONFLICT DO NOTHING`,
     operationId, operation === 'migrate' ? 'migrate' : value.type, fingerprint, revision, now, storeId, current.revision, actor.uid, current.role,
-    current.profileId ?? null,operation==='compact-history'||compactingMedia?1:0,partial?1:0,partial?current.storage.archiveRevision:null,partial?fenceHistoryRevision:null,replacement?.date??null,replacement?.date??null,replacement?.beforePayload??null,replacement?.archiveBefore??null,bindingUid,bindingUid,bindingRole,declaredProfiles,declaredProfiles),
+    current.profileId ?? null,operation==='compact-history'||compactingMedia?1:0,partial?1:0,partial?current.storage.archiveRevision:null,partial?fenceHistoryRevision:null,replacement?.date??null,replacement?.date??null,replacement?.beforePayload??null,replacement?.archiveBefore??null,...(storage.replacedExternalTender?scopedTenderCasArgs(storage.replacedExternalTender):[]),bindingUid,bindingUid,bindingRole,declaredProfiles,declaredProfiles),
   ];
   if (operation === 'command' && value.type === 'issueGuestOrderSession') {
     const session=getGuestSession(next,value.sessionId);
@@ -1000,6 +1039,19 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     requireCondition(!rolePolicyChange,409,'role-in-use','メンバーや招待に使われているカスタム役職は削除・基本役職の変更ができません。');
     throw new ApiError(409, 'revision-conflict', '更新が重なりました。最新の内容を確認してください。');
   }
+  if(scoped&&canRebaseOrder){
+    // After the successful CAS, scopeFacts itself is an authorized read at
+    // exactly the committed revision and same role/ledger/archive versions.
+    // It checks archived day and media coverage before returning any state.
+    // Avoid an extra authorization-only snapshot round trip on every order;
+    // role or version changes take the original fresh-read fallback.
+    const scopedStorage={...storage,archiveSourceRevision:revision,archiveRevision:current.storage.archiveRevision,
+      ledgerSourceRevision:revision,ledgerRevision:current.historyRevision,ledgerFormat:1,ledgerOmittedDays:0};
+    const committed={revision,role:current.role,historyRevision:current.historyRevision,storage:scopedStorage,state:{...next,closedDays:[]}};
+    try{return await scopedVisible(db,actor,storeId,committed);}
+    catch(error){if(!['live-scope-stale','live-scope-unavailable'].includes(error.code))throw error;}
+    return readVisibleState(db,actor,storeId,{liveScope:true});
+  }
   if(scoped){
     // The successful atomic batch is the source of this exact state. Confirm
     // its revision and role before using it; a concurrent write or role change
@@ -1007,7 +1059,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     // of potentially multi-megabyte live sections per routine command.
     const confirmed=await snapshot(db,actor,storeId,revision,null,hotOptions);
     if(confirmed.unchanged&&confirmed.role===current.role&&confirmed.profileId===current.profileId&&Number.isSafeInteger(confirmed.historyRevision)){
-      const scopedStorage={...storage,archiveSourceRevision:revision,archiveRevision:storage.appendedExternalDate||storage.replacedExternalHeader?revision:current.storage.archiveRevision,
+      const scopedStorage={...storage,archiveSourceRevision:revision,archiveRevision:storage.appendedExternalDate||storage.replacedExternalHeader||storage.replacedExternalTender?revision:current.storage.archiveRevision,
         ledgerSourceRevision:revision,ledgerRevision:confirmed.historyRevision,ledgerFormat:1,ledgerOmittedDays:0};
       const committed={...confirmed,storage:scopedStorage,state:{...next,closedDays:[]}};
       try{return await scopedVisible(db,actor,storeId,committed);}

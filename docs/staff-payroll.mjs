@@ -238,7 +238,7 @@ function visibleStatement({work,settings,formulaContext,statementItems,...snapsh
       .map(({label,kind,amount}) => ({label,kind,amount}))})};
 }
 
-export function getStaffPayrollDelegation(state,role,profileId) {
+export function getStaffPayrollDelegation(state,role,profileId,{staffOnly=false}={}) {
   const canRead = canDelegatePayroll(state,role,profileId,'viewPayslips');
   const canReadRates = canDelegatePayroll(state,role,profileId,'viewHourlyRates');
   const canEditRates = canDelegatePayroll(state,role,profileId,'editHourlyRates');
@@ -246,10 +246,10 @@ export function getStaffPayrollDelegation(state,role,profileId) {
   const staff = getStaffLabor(state);
   const people = role === 'admin' ? staff.people : staff.people.filter(({role}) => role !== 'admin');
   const ids = new Set(people.map(({id}) => id));
-  const cast = [...state.cast,...(state.archivedCast ?? [])];
+  const cast = staffOnly?[]:[...state.cast,...(state.archivedCast ?? [])];
   const records = canRead ? (state.staffPayroll?.records ?? []).filter(({status,personId}) => status === 'final' && ids.has(personId))
     .map(({month,personId,finalizedAt,snapshot}) => ({month,personId,finalizedAt,status:'final',snapshot:visibleStatement(snapshot,canReadRates)})) : [];
-  const castRecords = canRead ? (state.payroll?.records ?? []).filter(({status}) => status === 'final')
+  const castRecords = canRead&&!staffOnly ? (state.payroll?.records ?? []).filter(({status}) => status === 'final')
     .map(({month,castId,finalizedAt,snapshot}) => {
       const {castName,work,minutes,hourlyPay,commission,commissionDetails,points,pointPay,allowances,deductions,allowanceTotal,deductionTotal,advance,net} = snapshot;
       return {month,castId,finalizedAt,snapshot:visibleStatement({castName,work,minutes,hourlyPay,commission,pointPay,

@@ -1,3 +1,4 @@
+import {scopedStaffPayrollCommands} from '../docs/scoped-staff-payroll.mjs';
 import test from 'node:test';
 import {scopedSettlementCommands} from '../docs/scoped-settlement.mjs';
 import assert from 'node:assert/strict';
@@ -24,7 +25,7 @@ test('invalid role, historical state, date, opening amount and command envelopes
 test('built-in non-admin scopes validate only authorized commands and never expose staff cash hints or hidden sales',()=>{
   const staff=structuredClone(response);staff.role='staff';staff.liveScope.commands=['seat','order','settle'];staff.liveScope.closedDates=[];staff.liveScope.openingCashHints=[];
   assert.ok(verifiedLiveScope(staff));assert.equal(scopedCommandAllowed(verifiedLiveScope(staff),staff.state,{type:'order'}),true);assert.equal(scopedCommandAllowed(verifiedLiveScope(staff),staff.state,{type:'open',date:'2026-12-01'}),false);
-  const manager=structuredClone(response);manager.role='manager';manager.liveScope.commands=manager.liveScope.commands.filter(type=>!['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',...scopedSettlementCommands].includes(type));assert.ok(verifiedLiveScope(manager));manager.state.rolePolicy={manager:{disabled:['reports','checkout']}};assert.equal(verifiedLiveScope(manager),null);
+  const manager=structuredClone(response);manager.role='manager';manager.liveScope.commands=manager.liveScope.commands.filter(type=>!['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','editArchivedCashMovement','voidArchivedCashMovement',...scopedSettlementCommands,...scopedStaffPayrollCommands].includes(type));assert.ok(verifiedLiveScope(manager));manager.state.rolePolicy={manager:{disabled:['reports','checkout']}};assert.equal(verifiedLiveScope(manager),null);
   manager.liveScope={commands:['order','seat'],closedDates:[],openingCashHints:[]};assert.ok(verifiedLiveScope(manager));manager.state.floorMonthSales=100;assert.equal(verifiedLiveScope(manager),null);
 });
 test('closed-period CSV is exact daily-only data with missing values blank, no customer or receivable fields',()=>{

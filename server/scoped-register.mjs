@@ -1,3 +1,4 @@
+import {archivedCashCommandState,archivedManualCash,validArchivedCashHeader} from '../docs/archived-cash.mjs';
 import {ApiError,requireCondition} from './policy.mjs';
 import {readRows,prepared} from './db-queries.mjs';
 import {isReportDate} from '../docs/report-period.mjs';
@@ -25,20 +26,38 @@ export async function readScopedRegisterHeader(db,actor,storeId,current,date){
   if(!verifyHeader(day,date)||archive.date!==date||archive.actualCash!==day.actualCash||archive.discrepancy!==day.discrepancy||archive.expectedCash!==(day.expectedCash>=0?day.expectedCash:null))throw failure();
   return {date,day,beforePayload,archiveBefore};
 }
+export async function readScopedCashHeader(db,actor,storeId,current,command){
+  const context=await readScopedRegisterHeader(db,actor,storeId,current,command.archiveDate);
+  requireCondition(archivedCashCommandState({...current.state,closedDays:[context.day]},command),409,'cash-history-ineligible','締め済み入出金の元記録・関連履歴・残高を確認できません。');
+  return {...context,movementId:command.movementId,cashMutation:command.type};
+}
 const mutableFields=new Set(['actualCash','discrepancy','reason','cashDenominations','closeEvidence']);
-const unchangedHeader=day=>JSON.stringify(Object.fromEntries(Object.entries(day).filter(([key])=>!mutableFields.has(key))));
+const mutableCashFields=new Set(['cashMovements','cashIn','cashOut','expenses','expectedCash','discrepancy','closeEvidence']);
+const unchangedHeader=(day,fields=mutableFields)=>JSON.stringify(Object.fromEntries(Object.entries(day).filter(([key])=>!fields.has(key))));
+function verifyCashReplacement(before,after,context){
+  if(!validArchivedCashHeader(before)||!validArchivedCashHeader(after)||unchangedHeader(before,mutableCashFields)!==unchangedHeader(after,mutableCashFields)
+    ||before.cashMovements.length!==after.cashMovements.length)return false;
+  const index=before.cashMovements.findIndex(row=>row.id===context.movementId),old=before.cashMovements[index],row=after.cashMovements[index];
+  if(index<0||!archivedManualCash(old)||!row||old.id!==row.id||old.date!==row.date||old.at!==row.at||JSON.stringify(old.actor)!==JSON.stringify(row.actor)
+    ||JSON.stringify(old)===JSON.stringify(row)||before.cashMovements.some((entry,i)=>i!==index&&JSON.stringify(entry)!==JSON.stringify(after.cashMovements[i])))return false;
+  if(context.cashMutation==='voidArchivedCashMovement'){
+    const {voidedAt,voidReason,...other}=row;
+    return Number.isSafeInteger(voidedAt)&&!!voidReason&&JSON.stringify(other)===JSON.stringify(old);
+  }
+  return context.cashMutation==='editArchivedCashMovement'&&archivedManualCash(row);
+}
 // The on-disk header omits ticketSnapshots. Header-byte difference equals the
 // canonical day-byte difference because the detached array stays byte-for-byte
 // unchanged. Bound the result by the existing normalized entity size limit.
 export function prepareScopedRegisterReplacement(after,context){
   const before=parseExact(context.beforePayload),archive=parseExact(context.archiveBefore),date=context.date;
-  if(!verifyHeader(before,date)||!verifyHeader(after,date)||unchangedHeader(before)!==unchangedHeader(after)||archive.date!==date||archive.actualCash!==before.actualCash||archive.discrepancy!==before.discrepancy)throw failure();
+  if(!verifyHeader(before,date)||!verifyHeader(after,date)||(context.movementId? !verifyCashReplacement(before,after,context):unchangedHeader(before)!==unchangedHeader(after))||archive.date!==date||archive.actualCash!==before.actualCash||archive.discrepancy!==before.discrepancy)throw failure();
   if(before.closeEvidence!==undefined){const {adjustments:prior,...base}=before.closeEvidence,{adjustments:later,...newBase}=after.closeEvidence??{};
     if(!Array.isArray(later)||JSON.stringify(base)!==JSON.stringify(newBase)||later.length<prior.length||later.length>prior.length+1||JSON.stringify(later.slice(0,prior.length))!==JSON.stringify(prior))throw failure();
   }else if(after.closeEvidence!==undefined)throw failure();
   const afterPayload=JSON.stringify(after);
   requireCondition(bytes(afterPayload)<=160000,413,'register-history-size','締め済み日報の訂正証跡が保存上限に達しました。元データは保持されています。');
-  const archiveAfter=JSON.stringify({...archive,actualCash:after.actualCash,discrepancy:after.discrepancy});
+  const archiveAfter=JSON.stringify({...archive,actualCash:after.actualCash,discrepancy:after.discrepancy,...(context.movementId&&{expectedCash:after.expectedCash>=0?after.expectedCash:null})});
   return {date,beforePayload:context.beforePayload,afterPayload,archiveBefore:context.archiveBefore,archiveAfter,byteDelta:bytes(afterPayload)-bytes(context.beforePayload)};
 }
 export function scopedRegisterReplacementStatements(db,storeId,storage,previousStorage,revision,condition,args){
