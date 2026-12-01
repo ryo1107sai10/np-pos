@@ -6,18 +6,19 @@ const natural=value=>Number.isSafeInteger(value)&&value>=0;
 const omittedForRole={admin:'closedDays',manager:'closedDays',staff:'floorMonthSales'};
 
 export function storageUsageModel(value){
-  if(!natural(value?.bytes)||!natural(value.maxBytes)||value.maxBytes===0)return null;
+  if(!natural(value?.bytes)||!natural(value.maxBytes)||value.maxBytes===0||value.entityNormalized===true&&value.normalizedHistory!==true)return null;
   const result={bytes:value.bytes,maxBytes:value.maxBytes,warning:value.warning===true};
   if(value.normalizedHistory===true&&natural(value.normalizedHistoryBytes)&&value.normalizedHistoryBytes<=value.bytes){
     result.normalizedHistory=true;result.normalizedHistoryBytes=value.normalizedHistoryBytes;
     const {liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable}=value;
-    const media=value.mediaNormalized===true;
+    const media=value.mediaNormalized===true,entities=value.entityNormalized===true;
+    if(entities&&(!media||!natural(value.entityRowsCount)))return null;
     if(media&&(!natural(value.mediaBytes)||!natural(value.mediaCount)||!natural(value.mediaMaxBytes)||value.mediaMaxBytes===0||(value.mediaCount===0)!==(value.mediaBytes===0)))return null;
     const mediaBytes=media?value.mediaBytes:0;
     if(natural(liveBytes)&&natural(liveMaxBytes)&&liveMaxBytes>0&&natural(historyMaxBytes)&&historyMaxBytes>0
       &&natural(fullStateMaxBytes)&&fullStateMaxBytes>0&&typeof fullStateAvailable==='boolean'
       &&liveBytes+value.normalizedHistoryBytes+mediaBytes===value.bytes){
-      Object.assign(result,{liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable,...(media&&{mediaNormalized:true,mediaBytes,mediaCount:value.mediaCount,mediaMaxBytes:value.mediaMaxBytes})});
+      Object.assign(result,{liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable,...(media&&{mediaNormalized:true,mediaBytes,mediaCount:value.mediaCount,mediaMaxBytes:value.mediaMaxBytes}),...(entities&&{entityNormalized:true,entityRowsCount:value.entityRowsCount})});
     }else if(media)return null;
   }
   return result;

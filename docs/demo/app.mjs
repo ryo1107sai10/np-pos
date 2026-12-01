@@ -1,3 +1,4 @@
+import {scopedCastPayrollAvailable,scopedCastPayrollActions,scopedCastPayrollReads} from './scoped-cast-payroll.mjs';
 import {scopedStaffPayrollAvailable,scopedStaffPayrollActions,scopedStaffPayrollReadActions} from './scoped-staff-payroll.mjs';
 import {archivedTenderView} from './scoped-tender.mjs';
 import {archivedCashCommands,archivedCashView} from './archived-cash.mjs';
@@ -222,6 +223,7 @@ let profitMonth = '';
 let couponSearch='',couponFilter='all';
 let payrollMonth = '';
 let payrollCastId = '';
+let scopedCastPayrollRequest=null,scopedCastPayrollResult=null,scopedCastPayrollError='';
 let staffPayrollMonth = '';
 let staffPayrollPersonKey = '';
 let scopedStaffPages={roster:0,attendance:0};
@@ -570,6 +572,7 @@ function canOpenPage(key) {
     if(key==='floor')return true;
     if(key==='kitchen')return roleGroupAllowed(state,role,'orders')&&roleAllowsPage(state,role,key);
     if(key==='stock')return roleGroupAllowed(state,role,'inventory')&&roleAllowsPage(state,role,key);
+    if(key==='payroll')return role==='admin'&&scopedCastPayrollAvailable(cloudState.liveScope)&&roleAllowsPage(state,role,key);
     if(['staff-payroll','attendance'].includes(key))return role==='admin'&&scopedStaffPayrollAvailable(cloudState.liveScope)&&roleAllowsPage(state,role,key);
     if(key==='refund-approvals')return role==='admin'&&cloudState.liveScope.commands.includes('reviewRefundApproval');
     if(key==='customers')return cloudState.liveScope.commands.includes('saveCustomer')&&['admin','manager'].includes(role)&&roleGroupAllowed(state,role,'customers')&&roleAllowsPage(state,role,key);
@@ -673,6 +676,14 @@ function permittedAction(action) {
       if(scopedViewActions.has(action)||scopedCloudActions.has(action))return true;
       return navigator.onLine===false&&cloudState.scopedOfflineReady&&cloudState.liveScope.commands.includes('order')
         && scopedOfflineOrderActions.has(action)&&roleAllowsAction(state,currentRole(),action,currentProfileId());
+    }
+    if(action==='edit-layout'||action.startsWith('layout-editor-'))return currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.pending&&cloudState.liveScope.commands.includes('saveLayout')&&roleAllowsAction(state,currentRole(),action,currentProfileId());
+    if(['billing-settings','billing-settings-tab','payment-brand-add','payment-brand-remove'].includes(action))return currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.pending&&['saveAutoExtensionSettings','saveCardFeeSettings'].every(type=>cloudState.liveScope.commands.includes(type))&&roleAllowsAction(state,currentRole(),action,currentProfileId());
+    if(['print-settings','print-test','receipt-printer-test'].includes(action))return currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.pending&&cloudState.liveScope.commands.includes('savePrintSettings')&&currentRoleAllows('printing');
+    if(Object.hasOwn(scopedCastPayrollActions,action)||scopedCastPayrollReads.includes(action)){
+      return page==='payroll'&&currentRole()==='admin'&&scopedCastPayrollAvailable(cloudState.liveScope)&&cloudState.status==='synced'&&!cloudState.pending
+        &&roleAllowsAction(state,currentRole(),action,currentProfileId())
+        &&(!Object.hasOwn(scopedCastPayrollActions,action)||cloudState.liveScope.commands.includes(scopedCastPayrollActions[action]));
     }
     if(Object.hasOwn(scopedStaffPayrollActions,action)||scopedStaffPayrollReadActions.includes(action)){
       return currentRole()==='admin'&&scopedStaffPayrollAvailable(cloudState.liveScope)&&cloudState.status==='synced'&&!cloudState.pending
@@ -1331,8 +1342,8 @@ function render({ preserveFocus = false } = {}) {
     content = `<header class="page-head"><h1>クラウド店舗</h1><div class="actions">${renderWorkspaceMenuTrigger()}${renderCloudEntry(model,{escape,icon})}</div></header>${banner}
       ${cloudState.restricted ? renderCloudRestricted(model,{escape,icon}) : '<p class="notice">店舗・アカウントから営業データを準備してください。</p>'}`;
   } else {
-    const tools = page === 'reports' && currentRole() === 'admin' && !cloudState.liveScope ? `<div class="ops-tools">
-      ${button('監査ログ','audit-log',{glyph:'history'})}${button('運用設定','ops-settings',{glyph:'settings'})}${button('印刷設定','print-settings',{glyph:'printer'})}${button('会計CSV設定','accounting-settings',{glyph:'download'})}</div>` : '';
+    const tools = page === 'reports' && currentRole() === 'admin' ? `<div class="ops-tools">
+      ${button('監査ログ','audit-log',{glyph:'history'})}${!cloudState.liveScope?button('運用設定','ops-settings',{glyph:'settings'}):''}${button('印刷設定','print-settings',{glyph:'printer'})}${!cloudState.liveScope?button('会計CSV設定','accounting-settings',{glyph:'download'}):''}</div>` : '';
     let view;
     const laborReport = page === 'analytics' && currentRole() === 'admin' ? getLaborReport(state,analyticsRange) : null;
     if (page === 'floor') {
@@ -1354,7 +1365,10 @@ function render({ preserveFocus = false } = {}) {
     else if (page === 'tickets') view = renderTicketHistory(state,{escape,icon,yen,role:currentRole(),workspaceId:cloudState.store?.id});
     else if (page === 'analytics' || page === 'product-sales') view = renderAnalytics(page,state,{escape,icon,yen,range:analyticsRange,laborReport,
       canViewCost:currentRoleAllows('inventory'),includeCustomers:currentRole()==='admin'});
-    else if (page === 'payroll') view = payrollUI.renderPayroll(state,{escape,icon,yen,month:payrollMonth,castId:payrollCastId});
+    else if (page === 'payroll') {
+      const api={escape,icon,yen,month:payrollMonth,castId:payrollCastId};
+      view=cloudState.liveScope?payrollUI.renderScopedCastPayroll(state,{...api,result:currentScopedCastPayrollResult(),loading:Boolean(scopedCastPayrollRequest),error:scopedCastPayrollError}):payrollUI.renderPayroll(state,api);
+    }
     else if (page === 'staff-payroll') {
       const payroll = managedStaffPayroll();
       view = renderManagedStaffPayroll(state,payroll.model,payroll,{escape,yen,button});
@@ -1497,6 +1511,11 @@ function cloudUpdated(next) {
     || before.store?.profileId !== next.store?.profileId;
   const scopeChanged=Boolean(before.liveScope)!==Boolean(next.liveScope);
   const accountChanged = before.user?.uid !== next.user?.uid || before.userVerified !== next.userVerified;
+  if(accountChanged||contextChanged||scopeChanged||before.revision!==next.revision||next.status!=='synced'||next.pending){
+    clearScopedCastPayroll();
+    if(dialog.open&&modal?.type==='payroll-finalize'&&before.liveScope&&!committing)dialog.close();
+  }
+
   if(dialog.open&&modal?.scopedCustomer&&(!next.liveScope||contextChanged||accountChanged||next.coldOffline||next.restricted||!next.liveScope.commands.includes('saveCustomer')||!committing&&(next.status!=='synced'||next.revision!==modal.revision)))dialog.close();
   if(accountChanged&&before.user?.uid&&before.user.uid!==next.user?.uid){void clearProtectedDraftUser(before.user.uid).catch(()=>{});if(orderDraftStore.cloudProtected)orderDraftStore.deactivateProtectedCloud(next.user?.uid??'',[]);}
   if(accountChanged&&next.userVerified&&next.user?.uid)orderDraftStore.retainCloudUser(next.user.uid);
@@ -2369,6 +2388,25 @@ async function loadScopedAccounting(range){
 function scopedAccountingInput(){
  return {start:dialog.querySelector('[name=archiveAccountingStart]')?.value??'',end:dialog.querySelector('[name=archiveAccountingEnd]')?.value??'',format:dialog.querySelector('[name=archiveAccountingFormat]')?.value??''};
 }
+function clearScopedCastPayroll(){
+  scopedCastPayrollRequest=null;scopedCastPayrollResult=null;scopedCastPayrollError='';
+}
+function currentScopedCastPayrollResult(){
+  const selection=payrollUI.getPayrollPageSelection(state,payrollMonth,payrollCastId),result=scopedCastPayrollResult;
+  return result&&result.month===selection.month&&result.castId===selection.castId&&result.revision===cloudState.revision&&result.historyRevision===cloudState.historyRevision?result:null;
+}
+async function loadScopedCastPayroll(){
+  if(scopedCastPayrollRequest||!permittedAction('scope-cast-payroll-preview'))return;
+  const {month,castId}=payrollUI.getPayrollPageSelection(state,payrollMonth,payrollCastId);
+  if(!castId)return;
+  clearScopedCastPayroll();
+  const active={month,castId};scopedCastPayrollRequest=active;render({preserveFocus:true});
+  try{
+    const result=await cloud.readScopedCastPayrollMonth(active);
+    if(scopedCastPayrollRequest===active&&permittedAction('scope-cast-payroll-preview'))scopedCastPayrollResult=result;
+  }catch(error){if(scopedCastPayrollRequest===active)scopedCastPayrollError=error.message;}
+  finally{if(scopedCastPayrollRequest===active){scopedCastPayrollRequest=null;if(page==='payroll')render({preserveFocus:true});}}
+}
 async function loadScopedPayrollRange(range){
   const active=modal;
   if(active?.type!=='archive-payroll-range'||active.loading||!permittedAction('archive-payroll-range-search'))return;
@@ -2404,17 +2442,18 @@ async function inspectArchiveCapacity(){
   finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
 }
 
-async function compactStorageFromArchive(media){
-  const active=modal;if(active?.type!=='archive-history'||active.loading||!cloudState.store||cloudState.status!=='synced'||cloudState.pending||!(media?active.capacity?.mediaEligible:active.capacity?.eligible)||!permittedAction('archive-search'))return;
-  const reason=dialog.querySelector(media?'[name=mediaCompactionReason]':'[name=historyCompactionReason]')?.value.trim()??'';
+async function compactStorageFromArchive(kind){
+  const media=kind==='media',entities=kind==='entities';
+  const active=modal;if(active?.type!=='archive-history'||active.loading||!cloudState.store||cloudState.status!=='synced'||cloudState.pending||!(entities?active.capacity?.entityEligible:media?active.capacity?.mediaEligible:active.capacity?.eligible)||!permittedAction('archive-search'))return;
+  const reason=dialog.querySelector(entities?'[name=entityCompactionReason]':media?'[name=mediaCompactionReason]':'[name=historyCompactionReason]')?.value.trim()??'';
   if(!reason||reason.length>300){active.capacityError='切替理由を300文字以内で入力してください。';paintDialog();return;}
   const revision=active.capacity.revision;
   if(revision!==cloudState.revision){active.capacityError='保存番号が更新されました。保存方式の事前確認を再実行してください。';paintDialog();return;}
-  const kind=media?'media':'history',title=media?'顧客写真':'締め済み履歴';
+  const title=entities?'個別レコード':media?'顧客写真':'締め済み履歴';
   if(!window.confirm(`全端末を最新版に更新し、独立バックアップを確認しましたか？ ${title}の保存方式を切り替えます。`))return;
   const attempt=active.mediaAttempt?.kind===kind&&active.mediaAttempt.revision===revision&&active.mediaAttempt.reason===reason?active.mediaAttempt:{kind,revision,reason,operationId:crypto.randomUUID()};
   active.mediaAttempt=attempt;active.loading=true;active.capacityError='';paintDialog();
-  try{await (media?cloud.compactCustomerMedia:cloud.compactClosedHistory)({expectedRevision:revision,reason,operationId:attempt.operationId});
+  try{await (entities?cloud.compactStateEntities:media?cloud.compactCustomerMedia:cloud.compactClosedHistory)({expectedRevision:revision,reason,operationId:attempt.operationId});
     if(modal===active&&dialog.open){active.capacity=await cloud.inspectClosedHistory();active.mediaAttempt=null;toast(`${title}の保存方式を切り替えました。`);}}
   catch(error){if(modal===active&&dialog.open)active.capacityError=`${error.message}　保存方式の事前確認から現在の状態を確認してください。`;}
   finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
@@ -3170,6 +3209,9 @@ function paintDialog(layoutFileInput) {
       if(!view){present('ヘルプ接客の確認','<p class="form-copy">終了済みで未確定の接客を選択してください。</p>',null,{style:'ops-modal'});return;}
       modal.expectedRevision??=view.revision;present('ヘルプ接客の確認・審査',view.body,'審査結果を保存',{style:'ops-modal'});return;
     }
+    case 'scope-cast-payroll-template':
+      present('既存テンプレートを割り当て',payrollUI.renderScopedCastPayrollTemplate(state,modal.selection,{escape}),'割り当てを保存',{style:'ops-modal'});
+      return;
     case 'payroll-rate':
       present('時給を登録',payrollUI.renderPayrollRate(state,modal.selection,{escape}),'時給を保存',{style:'ops-modal'});
       return;
@@ -3184,7 +3226,13 @@ function paintDialog(layoutFileInput) {
       const draft = getPayrollDraft(state,month,castId);
       let pay;
       try {
-        pay = previewPayroll(state,draft);
+        if(cloudState.liveScope){
+          const checked=currentScopedCastPayrollResult();
+          if(checked?.status!=='draft'||!checked.pay||checked.pay.helpCompensation?.pendingCount||checked.pay.net<0){
+            present('給与を確定','<p class="form-copy">最新の給与試算をもう一度取得してください。</p>',null,{style:'ops-modal'});return;
+          }
+          pay=checked.pay;modal.expectedPayrollRevision=checked.revision;
+        }else pay = previewPayroll(state,draft);
       } catch (error) {
         if (!(error instanceof MissingPayrollRateError)) throw error;
         present('給与を確定',`<p class="form-copy">${escape(error.message)}</p>
@@ -4998,7 +5046,7 @@ function clickAction(target) {
   if(action.startsWith('archive-')&&modal?.type==='archive-history'&&!modal.loading){
     const result=modal.result;
     if(action==='archive-storage-check'){void inspectArchiveCapacity();return;}
-    if(action==='archive-media-compact'||action==='archive-history-compact'){void compactStorageFromArchive(action==='archive-media-compact');return;}
+    if(['archive-media-compact','archive-history-compact','archive-entities-compact'].includes(action)){void compactStorageFromArchive(action==='archive-entities-compact'?'entities':action==='archive-media-compact'?'media':'history');return;}
     if(action==='archive-period'){
       const start=dialog.querySelector('[name="archiveStart"]')?.value||'',end=dialog.querySelector('[name="archiveEnd"]')?.value||'';
       void loadArchivePeriod(start,end);return;
@@ -5761,6 +5809,12 @@ function clickAction(target) {
     }
     return;
   }
+  if(action==='scope-cast-payroll-preview'){void loadScopedCastPayroll();return;}
+  if(action==='scope-cast-payroll-template'&&page==='payroll'){
+    const {month,castId}=payrollUI.getPayrollPageSelection(state,payrollMonth,payrollCastId);
+    if(castId)openDialog(action,{selection:{month,castId}});
+    return;
+  }
   if (action.startsWith('payroll-') && page === 'payroll') {
     const {month,castId} = payrollUI.getPayrollPageSelection(state,payrollMonth,payrollCastId);
     const selection = {month,castId};
@@ -6385,6 +6439,9 @@ function submitDialog(form) {
       commit({type:'saveHelpRate',effectiveDate:value('helpRateDate'),hourlyRate:numeric('helpHourlyRate'),reason:value('reason')},'ヘルプ時給の版を登録しました。');break;
     case 'payroll-help-review':
       commit({type:'reviewHelpInterval',assignmentId:modal.assignmentId,expectedRevision:modal.expectedRevision,decision:value('helpDecision'),rateId:value('helpDecision')==='approve'?value('helpRateId'):null,reason:value('reason')},'ヘルプ手当の審査を保存しました。');break;
+    case 'scope-cast-payroll-template':
+      commit({type:'assignPayrollTemplate',castId:modal.selection.castId,templateId:value('payrollTemplateId')||null},'給与の計算テンプレートを割り当てました。');
+      break;
     case 'payroll-rate':
       commit({type:'savePayrollRate',castId:modal.selection.castId,effectiveDate:value('payrollRateDate'),hourlyRate:numeric('payrollHourlyRate')},'時給を保存しました。');
       break;
@@ -6392,7 +6449,8 @@ function submitDialog(form) {
       commit({type:'savePayrollDraft',...payrollUI.readPayrollDraft(form,modal.selection)},'給与の下書きを保存しました。');
       break;
     case 'payroll-finalize':
-      commit({type:'finalizePayroll',...modal.selection,expectedNet:modal.expectedNet},'給与を確定しました。');
+      if(cloudState.liveScope&&modal.expectedPayrollRevision!==cloudState.revision)throw new Error('営業データが更新されました。最新の給与試算を確認してください。');
+      commit({type:'finalizePayroll',...modal.selection,expectedNet:modal.expectedNet,...(cloudState.liveScope&&{expectedPayrollRevision:modal.expectedPayrollRevision})},'給与を確定しました。');
       break;
     case 'payroll-request-pay':
       commit({type:'requestDailyPay',...modal.selection,amount:numeric('dailyPayAmount'),reason:value('reason')},'日払い申請を保存しました。');
@@ -6937,6 +6995,13 @@ function updateCustomerPageSearch(event) {
 app.addEventListener('input',updateCustomerPageSearch);
 app.addEventListener('compositionend',updateCustomerPageSearch);
 app.addEventListener('change',(event)=> {
+  if(page==='payroll'&&event.target.matches('[data-payroll-month],[data-payroll-cast]')){
+    const field=event.target.matches('[data-payroll-month]')?'month':'cast';
+    if(field==='month'&&isPayrollMonth(event.target.value))payrollMonth=event.target.value;
+    else if(field==='cast')payrollCastId=event.target.value;
+    clearScopedCastPayroll();render();app.querySelector(`[data-payroll-${field}]`)?.focus({preventScroll:true});return;
+  }
+
   if (page === 'staff-payroll' && event.target.matches('[data-staff-payroll-month],[data-staff-payroll-person]')) {
     const field = event.target.matches('[data-staff-payroll-month]') ? 'month' : 'person';
     if (field === 'month') staffPayrollMonth = event.target.value;

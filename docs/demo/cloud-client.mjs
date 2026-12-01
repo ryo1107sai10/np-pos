@@ -1,3 +1,4 @@
+import {validCastPayrollSelection,verifyScopedCastPayrollPreview} from './scoped-cast-payroll.mjs';
 import {validAccountingRange,verifyScopedAccounting} from './scoped-accounting.mjs';
 import { getNextAutoExtensionAt } from './auto-extension.mjs';
 import { offlineCommands, offlineLimit, openOperationQueue, orderCanWait } from './offline-operations.mjs';
@@ -1042,16 +1043,16 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     patch({ status: current.userVerified ? 'ready' : 'signed-out', error: '' });
   }
 
-  async function compactStorage({expectedRevision,reason,operationId=globalThis.crypto.randomUUID()}={},media=false){
+  async function compactStorage({expectedRevision,reason,operationId=globalThis.crypto.randomUUID()}={},kind='history'){
       const scope=activeScope;assertScope(scope);assertWorkspaceUnlocked();requireActor();assertNoPending();
       if(current.store?.role!=='admin'||current.restricted||scope.cold||!isOnline()||current.status!=='synced'||current.conflict)throw new CloudError('sync-required','同期済みの店舗管理者として操作してください。',409);
       if(expectedRevision!==current.revision||!Number.isSafeInteger(expectedRevision)||typeof reason!=='string'||!reason.trim()||reason.length>300||typeof operationId!=='string'||!/^[a-f0-9-]{36}$/i.test(operationId))throw new CloudError('revision-conflict','保存方式の最新確認と切替理由が必要です。',409);
-      const completed=()=>media?current.storage?.mediaNormalized===true:current.storage?.normalizedHistory===true;
+      const completed=()=>kind==='entities'?current.storage?.entityNormalized===true:kind==='media'?current.storage?.mediaNormalized===true:current.storage?.normalizedHistory===true;
       const roleSerial=scope.roleSerial;stopRevisionWait();takingOrder=true;
       const verify=()=>{assertScope(scope);assertWorkspaceUnlocked();if(scope.roleSerial!==roleSerial||current.store?.role!=='admin')throw new CloudError('forbidden','店舗管理者の権限が必要です。',403);};
       try{
         // Never cache a partial migration response as the complete state.
-        try {await request(`${storePath(scope)}/ledger${media?'/media':''}`,{method:'POST',body:{expectedRevision,reason:reason.trim(),operationId}});}
+        try {await request(`${storePath(scope)}/ledger${kind==='history'?'':'/'+kind}`,{method:'POST',body:{expectedRevision,reason:reason.trim(),operationId}});}
         catch(error){verify();try{await refreshStore(scope,{force:true,allowPatch:false});}catch{}verify();
           if(!completed()||current.revision<=expectedRevision)throw error;
           return currentStoreResult();}
@@ -1329,8 +1330,9 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       const usage=result.revision===current.revision?current.storage:null;
       return {...result,...(usage?.normalizedHistory&&Number.isSafeInteger(usage.liveBytes)&&!Number.isSafeInteger(result.liveBytes)&&{liveBytes:usage.liveBytes,liveMaxBytes:usage.liveMaxBytes,historyMaxBytes:usage.historyMaxBytes,fullStateMaxBytes:usage.fullStateMaxBytes,fullStateAvailable:usage.fullStateAvailable})};
     },
-    compactClosedHistory(input){return compactStorage(input,false);},
-    compactCustomerMedia(input){return compactStorage(input,true);},
+    compactClosedHistory(input){return compactStorage(input,'history');},
+    compactCustomerMedia(input){return compactStorage(input,'media');},
+    compactStateEntities(input){return compactStorage(input,'entities');},
     async listInventoryLedger({stockId,start,end,before,revision,limit=30}={}){
       const scope=activeScope;assertScope(scope);const roleSerial=scope.roleSerial;
       const assertAdmin=()=>{assertWorkspaceUnlocked();if(current.store?.role!=='admin'||current.restricted||scope.cold||roleSerial!==scope.roleSerial)throw new CloudError('forbidden','在庫履歴の分割表示には店舗管理者の権限が必要です。',403);};
@@ -1354,6 +1356,19 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
         if(!['stored','indexed'].includes(result?.source)||result.revision!==revision||current.liveScope&&result.historyRevision!==current.historyRevision)throw new Error();
         return verifyScopedAccounting(result,range);
       }catch{throw new CloudError('invalid-response','締め済み会計CSVの取得結果を確認できませんでした。');}
+    },
+    async readScopedCastPayrollMonth(selection){
+      const scope=activeScope;assertScope(scope);const roleSerial=scope.roleSerial;
+      const assertAdmin=()=>{assertWorkspaceUnlocked();if(current.store?.role!=='admin'||!current.liveScope||current.restricted||roleSerial!==scope.roleSerial||scope.cold||current.status!=='synced'||current.pending)
+        throw new CloudError('forbidden','給与月の集計には店舗管理者権限と同期が必要です。',403);};
+      assertAdmin();
+      if(!validCastPayrollSelection(selection))throw new CloudError('cast-payroll-invalid','給与月とキャストを指定してください。');
+      const revision=current.revision,historyRevision=current.historyRevision;
+      const query=new URLSearchParams({month:selection.month,cast:selection.castId});
+      const result=await request(`${storePath(scope)}/ledger/cast-payroll-month?${query}`);assertScope(scope);assertAdmin();
+      if(revision!==current.revision||historyRevision!==current.historyRevision)throw new CloudError('ledger-payroll-stale','営業データが更新されました。給与を再集計してください。');
+      try{return verifyScopedCastPayrollPreview(result,selection,revision,historyRevision);}
+      catch{throw new CloudError('invalid-response','給与月の集計結果を確認できませんでした。');}
     },
     async listScopedPayrollRange(range){
       const scope=activeScope;assertScope(scope);const roleSerial=scope.roleSerial;

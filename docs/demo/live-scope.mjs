@@ -1,3 +1,4 @@
+import {scopedCastPayrollCommands,validScopedCastPayrollCommand} from './scoped-cast-payroll.mjs';
 import {scopedStaffPayrollCommands} from './scoped-staff-payroll.mjs';
 import {archivedTenderCommand,validArchivedTenderCommand,archivedTenderDateAllowed} from './scoped-tender.mjs';
 import {archivedCashCommands,validArchivedCashCommand} from './archived-cash.mjs';
@@ -22,13 +23,13 @@ export const liveScopeCommands=Object.freeze([
   'recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut',
   'discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void',
   'editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',
-  'saveCustomer',...archivedCashCommands,
-  ...scopedSettlementCommands,...scopedStaffPayrollCommands,
+  'saveCustomer','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings',...archivedCashCommands,
+  ...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands,
 ]);
 const allowed=new Set(liveScopeCommands);
 const reportOperations=new Set(['open','close','recordCashMovement','editCashMovement','voidCashMovement']);
 const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
-const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands]);
+const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands]);
 const todayOnly=new Set([...managerOperations,'approveDiscount','rejectDiscount','setTicketCustomer','setTicketCompanion']);
 const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo']);
 const natural=value=>Number.isSafeInteger(value)&&value>=0;
@@ -57,6 +58,7 @@ export function scopedOpeningCash(state,scope,date){
 
 export function scopedCommandAllowed(scope,state,command){
   if(!scope?.commands.includes(command?.type)||!roleAllowsCommand(state,scope.role,command,undefined))return false;
+  if(scopedCastPayrollCommands.includes(command.type)&&(scope.role!=='admin'||!validScopedCastPayrollCommand(command,state)))return false;
   if(command.type==='saveCustomer'&&(scope.role==='staff'||!command.customer||typeof command.customer!=='object'||Array.isArray(command.customer)||Object.hasOwn(command.customer,'creditEnabled')||Object.hasOwn(command.customer,'creditLimit')||command.customerId&&!state.customers?.some(row=>row.id===command.customerId&&!row.restricted)))return false;
   if(todayOnly.has(command.type)&&state.day.status!=='open')return false;
   if(scopedSettlementCommands.includes(command.type)&&!(archivedTenderCommand(command)?scope.role==='admin'&&validArchivedTenderCommand(command)&&archivedTenderDateAllowed(state,command.archiveDate)&&scope.closedDates.includes(command.archiveDate):scopedSettlementAllowed(state,command)))return false;
