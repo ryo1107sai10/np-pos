@@ -138,10 +138,29 @@ export function renderCustomers(state, api) {
       ? '一致する顧客が見つかりません' : '登録された顧客はまだいません')}`, `${customers.length}件`)}</div>`;
 }
 
+// A large store's live workspace carries identifying metadata only. Do not
+// compute visits, historic sales, ranks or inactivity from a partial ledger.
+export function renderScopedCustomers(state, api) {
+  if(!canView(api))return denied(api);
+  const {escape,icon,query='',listPage=0}=api;
+  const customers=searchCustomers(state,query).filter(row=>!row.restricted);
+  const pageSize=30,last=Math.max(0,Math.ceil(customers.length/pageSize)-1),page=Math.min(last,Math.max(0,listPage));
+  const rows=customers.slice(page*pageSize,(page+1)*pageSize).map(customer=>`<li><button class="np-directory-row np-customer-row" type="button" data-action="customer-detail" data-id="${escape(customer.id)}">
+    ${avatar('',api)}<span class="np-directory-row-name"><strong>${escape(customer.name)}</strong>${customer.kana?`<small>${escape(customer.kana)}</small>`:''}</span>
+    <span class="np-directory-contact">${escape(customer.phone||'—')}</span><span class="np-directory-account">${customer.flagged?'<span class="np-directory-badge">要注意</span>':''}</span>${icon('chevron-right',17)}</button></li>`).join('');
+  const controls=`<div class="ops-actions">${page>0?action(api,'前の30件','scope-customers-prev',String(page-1)):''}${page<last?action(api,'次の30件','scope-customers-next',String(page+1)):''}</div>`;
+  return `<div class="np-directory"><p class="field-help">営業限定モード：顧客・ボトル情報の登録と編集ができます。写真は詳細を開くと取得します。過去の来店・指名・売上履歴は読み込んでいません。</p><div class="np-directory-actions">${api.canEdit!==false?action(api,'顧客を登録','customer-new','','plus',true):''}</div>
+    ${panel('顧客一覧',`<div class="np-directory-toolbar">${field('顧客を検索',`<input type="search" name="customerSearch" value="${escape(query)}" placeholder="表示名・ふりがな・電話番号・タグ" autocomplete="off" maxlength="100">`)}</div>
+    ${rows?`<ul class="np-directory-list">${rows}</ul>`:empty(api,'users','一致する顧客が見つかりません')}${controls}`,`${customers.length}件 ／ ${page+1}/${last+1}ページ`)}</div>`;
+}
+
 export function renderCustomerDetail(state, id, api) {
   if (!canViewCustomer(findCustomer(state, id), api)) return denied(api);
   const {escape, yen} = api;
-  const {customer, visits, nominations, totalSales, preferredCast} = getCustomerDetail(state, id);
+  const profile=findCustomer(state,id);
+  const {customer,visits,nominations,totalSales,preferredCast}=api.liveOnly
+    ?{customer:profile,visits:[],nominations:[],totalSales:null,preferredCast:[...(state.cast??[]),...(state.archivedCast??[])].find(row=>row.id===profile.castId)}
+    :getCustomerDetail(state,id);
   const visitRows = visits.map((visit) => `<li><div><strong>${dateAndTime(visit.date, visit.at, api)}</strong><small>${escape(visit.tableLabels?.join('・') || '—')}${visit.status === 'open' ? ' ／ 利用中' : ''}${visit.companion ? ' ／ 同席' : ''}</small></div>${visit.companion && api.role !== 'admin' ? '' : visitAction(visit, api)}</li>`).join('');
   const nominationRows = nominations.map((entry) => `<li><div><strong>${escape(entry.castName || '—')}</strong><small>${dateAndTime(entry.date, entry.at, api)}${entry.name ? ` ／ ${escape(entry.name)}` : ''}</small></div></li>`).join('');
   const bottles = (customer.bottleKeeps ?? []).map((bottle) => `<li><div><strong>${escape(bottle.name)}</strong><small>残り ${escape(bottle.quantity)} ${escape(bottle.unit || '')}${bottle.expiresAt ? ` ／ 期限 ${escape(bottle.expiresAt)}` : ''}</small></div>
@@ -150,8 +169,8 @@ export function renderCustomerDetail(state, id, api) {
   return `<div class="np-directory np-directory-detail"><div class="np-directory-profile">${avatar(customer.photo, api, 22)}
     <div><strong>${escape(customer.name)}</strong>${customer.kana ? `<small>${escape(customer.kana)}</small>` : ''}</div>
     ${customer.flagged ? '<span class="np-directory-badge np-ar-status-overdue">要注意</span>' : ''}</div>
-    <div class="np-directory-actions">${api.canEdit !== false ? action(api, '編集', 'customer-edit', id, 'edit') : ''}${api.role === 'admin' ? action(api, '伝票を紐づける', 'customer-link', id, 'ticket') + action(api, '重複顧客を統合', 'customer-merge', id, 'users') : ''}</div>
-    <div class="np-directory-stats">${stat('来店回数', `${visits.length}回`)}${stat('累計売上', yen(totalSales))}</div>
+    <div class="np-directory-actions">${api.canEdit !== false ? action(api, '編集', 'customer-edit', id, 'edit') : ''}${api.role === 'admin'&&!api.liveOnly ? action(api, '伝票を紐づける', 'customer-link', id, 'ticket') + action(api, '重複顧客を統合', 'customer-merge', id, 'users') : ''}</div>
+    ${api.liveOnly?'<p class="field-help">過去の来店・指名・売上履歴はこの画面に含まれません。</p>':`<div class="np-directory-stats">${stat('来店回数', `${visits.length}回`)}${stat('累計売上', yen(totalSales))}</div>`}
     <dl class="np-directory-facts"><div><dt>担当キャスト</dt><dd>${escape(preferredCast?.name || '—')}</dd></div><div><dt>初回来店日</dt><dd>${escape(customer.firstVisitDate || visits.at(-1)?.date || '—')}</dd></div>
     <div><dt>電話番号</dt><dd>${escape(customer.phone || '—')}</dd></div><div><dt>誕生日</dt><dd>${escape(customer.birthday || '—')}</dd></div>
     ${customer.email ? `<div><dt>メールアドレス</dt><dd>${escape(customer.email)}</dd></div>` : ''}
@@ -160,8 +179,8 @@ export function renderCustomerDetail(state, id, api) {
     ${customer.tags?.length ? `<div><dt>タグ</dt><dd>${customer.tags.map((tag) => escape(`#${tag}`)).join(' ')}</dd></div>` : ''}
     ${customer.memo ? `<div class="np-directory-note"><dt>メモ</dt><dd>${escape(customer.memo)}</dd></div>` : ''}</dl>
     ${anniversaries ? panel('記念日', compactHistory(anniversaries)) : ''}
-    ${panel('来店履歴', compactHistory(visitRows) || empty(api, 'calendar', '来店履歴はありません'), `${visits.length}件`)}
-    ${panel('指名履歴', compactHistory(nominationRows) || empty(api, 'user', '指名履歴はありません'), `${nominations.length}件`)}
+    ${api.liveOnly?'':panel('来店履歴', compactHistory(visitRows) || empty(api, 'calendar', '来店履歴はありません'), `${visits.length}件`)}
+    ${api.liveOnly?'':panel('指名履歴', compactHistory(nominationRows) || empty(api, 'user', '指名履歴はありません'), `${nominations.length}件`)}
     ${panel('キープボトル', compactHistory(bottles) || empty(api, 'box', 'キープ中のボトルはありません'))}</div>`;
 }
 

@@ -22,16 +22,17 @@ export function renderApprovalQuote(entry,{yen,escape}){
     ${carry.length?`<p>確定給与差額 ${carry.length}件（次期へ繰越：合計 ${yen(carry.reduce((sum,row)=>sum+row.amount,0))}）</p><ul>${carry.map(row=>`<li>${escape(row.castId)}：${escape(row.targetMonth)} ${yen(row.amount)}</li>`).join('')}</ul>`:''}</details></section>`;
 }
 function renderEntry(entry,actorId,now,api){
-  const {escape,button}=api,status=approvalStatus(entry,now),requester=entry.history[0].actor.id===actorId;
-  const review=(decision,title)=>button(title,'refund-approval-review',{id:entry.id,data:`data-decision="${decision}"`,tone:decision==='approve'?'primary':'secondary'});
+  const {escape,button,canFinalize=()=>true}=api,status=approvalStatus(entry,now),requester=entry.history[0].actor.id===actorId;
+  const finalizable=canFinalize(entry);
+  const review=(decision,title)=>button(title,'refund-approval-review',{id:entry.id,data:`data-decision="${decision}"`,tone:decision==='approve'?'primary':'secondary',disabled:decision==='approve'&&!finalizable});
   const actions=status==='pending'?[requester?review('withdraw','依頼を取り下げる'):review('approve','内容を審査して承認'),requester?'':review('reject','却下')].join(''):
-    status==='approved'?[button('承認済みの操作を記録','refund-approval-execute',{id:entry.id,tone:'primary'}),requester?review('withdraw','依頼を取り下げる'):review('reject','却下')].join(''):
+    status==='approved'?[button('承認済みの操作を記録','refund-approval-execute',{id:entry.id,tone:'primary',disabled:!finalizable}),requester?review('withdraw','依頼を取り下げる'):review('reject','却下')].join(''):
     status==='expired'&&['pending','approved'].includes(rawApprovalStatus(entry))?review('expire','期限切れを記録'):'';
   const eventText={requested:'申請',approved:'承認',rejected:'却下',withdrawn:'取下げ',expired:'期限切れ',executed:'記録完了',invalidated:'移行による失効'};
-  return `<article class="np-cloud-card"><div class="section-head"><div><h3>${escape(refundApprovalLabel(entry.command))} ・ ${escape(approvalStatusLabel(status))}</h3><p>${escape(entry.history[0].actor.label)} ・ ${escape(stamp(entry.history[0].at))}申請 ・ ${escape(stamp(entry.expiresAt))}まで</p></div></div>${renderApprovalQuote(entry,api)}<p>申請理由：${escape(entry.command.reason)}</p><div class="ops-actions">${actions}</div>
+  return `<article class="np-cloud-card"><div class="section-head"><div><h3>${escape(refundApprovalLabel(entry.command))} ・ ${escape(approvalStatusLabel(status))}</h3><p>${escape(entry.history[0].actor.label)} ・ ${escape(stamp(entry.history[0].at))}申請 ・ ${escape(stamp(entry.expiresAt))}まで</p></div></div>${renderApprovalQuote(entry,api)}<p>申請理由：${escape(entry.command.reason)}</p><div class="ops-actions">${actions}</div>${!finalizable&&['pending','approved'].includes(status)?'<p class="field-help">分割営業モードでは対象の過去伝票または設定変更を承認・記録できません。却下・取下げ等により依頼を整理できます。</p>':''}
     <details><summary>承認履歴 (${entry.history.length}件)</summary>${entry.history.map(event=>`<p><strong>${escape(eventText[event.type])}</strong> · ${escape(stamp(event.at))} · ${escape(event.actor.label)}<br>${escape(event.reason)}</p>`).join('')}</details></article>`;
 }
-export function renderRefundApprovalPage(state,actorId,{escape,yen,button,demo=false,identityLabel},now=Date.now()){
+export function renderRefundApprovalPage(state,actorId,{escape,yen,button,demo=false,identityLabel,canFinalize},now=Date.now()){
   const enabled=refundApprovalEnabled(state),rows=state.refundApproval?.entries??[],active=activeRefundApprovals(state,now);
   const sorted=[...rows].sort((a,b)=>Number(['pending','approved'].includes(approvalStatus(b,now)))-Number(['pending','approved'].includes(approvalStatus(a,now))));
   return `<section class="lr-panel"><div class="section-head"><div><h2>会計取消・返金の二者承認</h2><p>申請・別の管理者による承認・記録を分離します。</p></div></div><p class="notice">${enabled?'二者承認：有効（直接取消・返金を拒否）':'二者承認：無効（従来の単独管理者処理）'}</p>
@@ -39,7 +40,7 @@ export function renderRefundApprovalPage(state,actorId,{escape,yen,button,demo=f
     ${demo?`<div class="ops-highlight"><p>デモの操作担当：<strong>${escape(identityLabel)}</strong>。別の管理者を切り替えて承認を試せます。本番では別の認証済み店舗管理者アカウントが必要です。</p>${button('デモ管理者A/Bを切り替え','refund-approval-demo-user',{tone:'secondary'})}</div>`:''}
     <div class="ops-actions">${enabled?button('無効化を二者承認で申請','refund-approval-disable',{tone:'quiet',disabled:!!active.length}):button('二者承認を有効にする','refund-approval-enable',{tone:'primary'})}${button('全履歴CSV','refund-approval-export',{glyph:'download',disabled:!rows.length})}</div>
     <p class="field-help">設定の無効化にも、異なる二人の管理者による手続きが必要です。</p></section>
-    <section class="lr-panel"><div class="section-head"><h2>承認依頼</h2><p>処理待ち ${active.length}件 / 全${rows.length}件</p></div>${rows.length?sorted.slice(0,100).map(entry=>renderEntry(entry,actorId,now,{escape,yen,button})).join(''):'<p class="notice">依頼はありません。伝票履歴から会計取消または部分返金を開いて申請できます。</p>'}${rows.length>100?'<p class="field-help">処理待ちを優先して100件表示しています。全件はCSVで確認できます。</p>':''}</section>`;
+    <section class="lr-panel"><div class="section-head"><h2>承認依頼</h2><p>処理待ち ${active.length}件 / 全${rows.length}件</p></div>${rows.length?sorted.slice(0,100).map(entry=>renderEntry(entry,actorId,now,{escape,yen,button,canFinalize})).join(''):'<p class="notice">依頼はありません。伝票履歴から会計取消または部分返金を開いて申請できます。</p>'}${rows.length>100?'<p class="field-help">処理待ちを優先して100件表示しています。全件はCSVで確認できます。</p>':''}</section>`;
 }
 export function renderRefundApprovalForm(entry,action,decision,api,reasonField,stale=''){
   const {escape}=api;

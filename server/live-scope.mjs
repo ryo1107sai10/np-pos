@@ -1,3 +1,4 @@
+import {scopedSettlementCommands,scopedSettlementAllowed} from '../docs/scoped-settlement.mjs';
 import {ApiError,requireCondition} from './policy.mjs';
 import {readRows} from './db-queries.mjs';
 import {summary} from '../docs/engine.mjs';
@@ -11,16 +12,16 @@ import {maxCustomerMediaBytes} from './customer-media.mjs';
 
 // Explicit online-only subset. Commands here must never inspect or amend a
 // previous date's ticket, customer visit history, payroll or historic cash.
-export const scopedCommands=Object.freeze(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice']);
+export const scopedCommands=Object.freeze(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveCustomer',...scopedSettlementCommands]);
 export const liveScopeThreshold=22*1024*1024;
 const unavailable=()=>new ApiError(409,'live-scope-unavailable','過去履歴を分割保存した営業モードを利用できません。店舗管理者に確認してください。');
 export const scopedRoles=new Set(['admin','manager','staff']);
 const reportOperations=new Set(['open','close','recordCashMovement','editCashMovement','voidCashMovement']);
 const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
-const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice']);
+const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',...scopedSettlementCommands]);
 export function scopedCommandsFor(current){
  const {state,role,profileId}=current;
- return scopedCommands.filter(type=>(!reportOperations.has(type)||role!=='staff'&&roleGroupAllowed(state,role,'reports',profileId))&&
+ return scopedCommands.filter(type=>(type!=='saveCustomer'||current.storage?.mediaNormalized===true&&role!=='staff'&&roleGroupAllowed(state,role,'customers',profileId))&&(!reportOperations.has(type)||role!=='staff'&&roleGroupAllowed(state,role,'reports',profileId))&&
    (!managerOperations.has(type)||role!=='staff')&&(!adminOperations.has(type)||role==='admin')&&roleAllowsCommand(state,role,{type},profileId));
 }
 export function canUseLiveScope(current){
@@ -39,6 +40,8 @@ export function verifyScopedCommand(current,command,historyRevision){
  if(!canUseLiveScope(current)||current.historyRevision!==historyRevision)throw unavailable();
  requireCondition(scopedCommandsFor(current).includes(command?.type),409,'live-scope-command','この操作は過去履歴の全体確認が必要です。分割営業モードでは利用できません。');
  const today=current.state.day.date,open=current.state.day.status==='open';
+ if(scopedSettlementCommands.includes(command.type))requireCondition(scopedSettlementAllowed(current.state,command),409,'live-scope-settlement','営業中の本日伝票のみ訂正・返金できます。外部決済や過去履歴を確認する伝票は対象外です。');
+ if(command.type==='saveCustomer')requireCondition(command.customer&&typeof command.customer==='object'&&!Array.isArray(command.customer)&&!Object.hasOwn(command.customer,'creditEnabled')&&!Object.hasOwn(command.customer,'creditLimit'),400,'invalid-command','顧客の登録内容を確認してください。');
  const todayOnly=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion']);
  requireCondition(!todayOnly.has(command.type)||open,409,'live-scope-day','営業中の現在の営業日に限り操作できます。');
  // Vault balances may rely on cash movements only retained in old archives.
@@ -60,8 +63,8 @@ export function verifyScopedCommand(current,command,historyRevision){
  }
  if(command.type==='close')requireCondition(!current.storage.externalEntry.dates.includes(current.state.day.date),409,'live-scope-close-date','この営業日は既に締め済みです。');
 }
-// Scoped floor operation never edits customer master media. Omit it only
-// from this explicitly limited response; canonical chunks and backups keep it.
+// Omit photos from this limited response; authorized customer editors fetch a
+// single target independently. Canonical rows and backups keep every image.
 export const scopedOmissions=Object.freeze(['closedDays','customers.photo','customers.bottleKeeps.photo']);
 export function projectScopedState(source,floorMonthSales){
  const state={...source,floorMonthSales};delete state.auditLog;

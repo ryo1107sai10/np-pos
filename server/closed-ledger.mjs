@@ -223,6 +223,71 @@ function recordResponse(record,kind){
     text(tender.method)!==record.method||integer(tender.cardFee)!==record.card_fee_yen)throw incomplete();
   return {ordinal:record.ordinal,tenderId:record.tender_id,method:record.method,amountYen:record.amount_yen,cardFeeYen:record.card_fee_yen,tender};
 }
+// Exact selected payroll source: preserve original day and visit order, including
+// settlement allocations and rotation intervals. Dated payroll never consumes
+// lines or tenders. The existing engine handles legacy summary-only days.
+export function projectPayrollClosedDays(rows,dates){
+  const groups=new Map(),seenVisitIds=new Set();
+  // A syntactically valid ticket header can still lose an allocation. When
+  // both historical sources are complete, compare the saved day aggregate
+  // against the exact settlement allocations; do not accept a false zero.
+  function compareAllocations(day,visits){
+    const paid=visits.filter(row=>['paid','departed'].includes(row.status));
+    if(!Array.isArray(day.commission)||day.tickets!==paid.length||paid.some(row=>!Array.isArray(row.settlement?.commission)))return;
+    function totals(entries){
+      const result=new Map();
+      for(const items of entries){
+        const seen=new Set();
+        for(const row of items){
+          const pointUnits=Math.round(row?.points*1000);
+          if(typeof row?.castId!=='string'||!row.castId||row.castId.length>128||seen.has(row.castId)||!Number.isSafeInteger(row.amount)||row.amount<0||
+            !Number.isFinite(row.points)||!Number.isSafeInteger(pointUnits)||pointUnits<0)throw incomplete();
+          seen.add(row.castId);const total=result.get(row.castId)??[0,0];
+          total[0]+=row.amount;total[1]+=pointUnits;
+          if(!total.every(Number.isSafeInteger))throw incomplete();result.set(row.castId,total);
+        }
+      }
+      return result;
+    }
+    const declared=totals([day.commission]),recorded=totals(paid.map(row=>row.settlement.commission));
+    if(declared.size!==recorded.size||[...declared].some(([id,[amount,points]])=>amount!==recorded.get(id)?.[0]||points!==recorded.get(id)?.[1]))throw incomplete();
+  }
+  try{
+    if(new Set(dates).size!==dates.length||!dates.every(isReportDate))throw incomplete();
+    for(const row of rows){
+      if(!['days','tickets'].includes(row.kind)||!dates.includes(row.date))throw incomplete();
+      const columns=tables[row.kind].columns,values=JSON.parse(row.payload);
+      if(!Array.isArray(values)||values.length!==columns.length)throw incomplete();
+      const raw=Object.fromEntries(columns.map((column,i)=>[column,values[i]]));
+      if(raw.business_date!==row.date)throw incomplete();
+      const group=groups.get(row.date)??{header:null,records:new Map()};groups.set(row.date,group);
+      if(row.kind==='days'){
+        if(group.header)throw incomplete();group.header=dayResponse(raw);
+      }else{
+        const record=recordResponse(raw,'tickets');
+        if(!Number.isSafeInteger(record.ordinal)||record.ordinal<0||group.records.has(record.ordinal))throw incomplete();
+        group.records.set(record.ordinal,record);
+      }
+    }
+    if(groups.size!==dates.length)throw incomplete();
+    return dates.map(date=>{
+      const group=groups.get(date),header=group?.header;
+      if(!header||group.records.size!==header.visitCount+header.cancellationCount)throw incomplete();
+      const visits=[];
+      for(let i=0;i<group.records.size;i++){
+        const record=group.records.get(i),kind=i<header.visitCount?'visit':'cancellation';
+        if(!record||record.kind!==kind)throw incomplete();
+        if(kind==='visit'){
+          if(seenVisitIds.has(record.ticketId))throw incomplete();
+          seenVisitIds.add(record.ticketId);visits.push(record.ticket);
+        }
+      }
+      if(header.ticketSnapshotsPresent){compareAllocations(header.day,visits);header.day.ticketSnapshots=visits;}
+      return header.day;
+    });
+  }catch(error){if(error instanceof ApiError)throw error;throw incomplete();}
+}
+
 // Authoritative V3 history is opt-in: preserve the full closed-day array in
 // V2 whenever a legacy record cannot be represented without loss. Cancellation
 // records remain canonical in their original top-level array for now.

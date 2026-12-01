@@ -8,7 +8,7 @@ import {projectState} from '../policy.mjs';
 const uid='v3-order-test',storeId='v3-store',actor={id:uid,label:'合成管理者',role:'admin'};
 const mib=1024*1024;
 const normalStorage={bytes:20*mib,maxBytes:24*mib,warning:true,normalizedHistory:true,normalizedHistoryBytes:8*mib,liveBytes:12*mib,liveMaxBytes:16*mib,historyMaxBytes:16*mib,fullStateMaxBytes:24*mib,fullStateAvailable:true};
-async function mockCloud(page,baseURL,{state:stateHandler,commands,archive,ledger,inventory,role='admin'}){
+async function mockCloud(page,baseURL,{state:stateHandler,commands,archive,ledger,inventory,audit,role='admin'}){
  await page.addInitScript(({uid,storeId})=>localStorage.setItem('np-pos.cloud-workspace.v1',JSON.stringify({uid,id:storeId})),{uid,storeId});
  await page.route('**/*',async route=>{
   const u=new URL(route.request().url()),json=(body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
@@ -20,6 +20,7 @@ async function mockCloud(page,baseURL,{state:stateHandler,commands,archive,ledge
   if(u.pathname.endsWith('/state'))return json(stateHandler(u));
   if(u.pathname.endsWith('/commands'))return commands?json(commands(route.request().postDataJSON())):json({error:{code:'forbidden',message:'閲覧専用'}},403);
   if(u.pathname.endsWith('/inventory-ledger'))return json(inventory(u));
+  if(u.pathname.endsWith('/audit')&&audit)return json(audit(u));
   if(u.pathname.startsWith('/_v3-test/api/')&&u.pathname.includes('/archive'))return json(archive(u));
   if(u.pathname.startsWith('/_v3-test/api/')&&u.pathname.includes('/ledger'))return json(ledger(u,{method:route.request().method(),body:route.request().method()==='POST'?route.request().postDataJSON():null}));
   return route.continue();
@@ -134,4 +135,30 @@ test('mobile owner confirms both storage migrations and verifies fresh capacity 
  }});
  await page.setViewportSize({width:390,height:844});await page.goto('/#tickets');const modal=page.locator('#dialog');await page.getByRole('button',{name:'締め済み履歴を分割表示'}).click();await modal.getByRole('button',{name:'保存方式の事前確認'}).click();await modal.locator('[name=historyCompactionReason]').fill('隔離締め履歴の切替');page.once('dialog',dialog=>dialog.accept());await modal.getByRole('button',{name:'締め履歴の保存方式を切り替える'}).click();await expect(modal).toContainText('顧客写真の独立保存');
  await modal.locator('[name=mediaCompactionReason]').fill('隔離写真保存の切替');page.once('dialog',dialog=>dialog.accept());await modal.getByRole('button',{name:'写真の保存方式を切り替える'}).click();await expect(modal).toContainText('顧客写真は独立して保存されています。');await expect(modal).toContainText('100件');expect(writes).toHaveLength(2);expect(writes.map(row=>row.reason)).toEqual(['隔離締め履歴の切替','隔離写真保存の切替']);expect(writes.every(row=>/^[a-f0-9-]{36}$/.test(row.operationId))).toBeTruthy();expect(writes[0].operationId).not.toBe(writes[1].operationId);expect(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
+});
+
+test('scoped mobile report corrects the tender and reopens a cancelled current-day receipt without changing old history',async({page,baseURL})=>{
+ let current=createDemo('closed'),revision=81;const at=Date.now(),commands=[];
+ const step=command=>{current=apply(current,command,at,actor);};
+ step({type:'open',date:businessDate(at),openingCash:20000});step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+ const id=current.tickets.at(-1).id;
+ step({type:'order',ticketId:id,items:[{menuId:'highball',quantity:1,castIds:[]}]});
+ const amount=quote(current,id).remaining;step({type:'settle',ticketId:id,payments:[{method:'cash',amount}]});step({type:'depart',ticketId:id});
+ const number=current.tickets.find(row=>row.id===id).number;
+ const response=()=>({role:'admin',revision,historyRevision:60,state:{...current,closedDays:[],floorMonthSales:summary(current).sales},liveScope:{commands:[...liveScopeCommands],closedDates:[],openingCashHints:[],todayReport:currentDayFacts(current)}});
+ await mockCloud(page,baseURL,{state:response,audit:()=>({events:current.auditLog??[],nextBefore:null}),commands:body=>{commands.push(body);step(body.command);revision++;return response();}});
+ await page.setViewportSize({width:390,height:844});await page.goto('/#floor');await page.getByRole('button',{name:'本営業日の日報',exact:true}).click();
+ await page.getByRole('button',{name:`No. ${number}`,exact:true}).click();const modal=page.locator('#dialog');
+ await modal.getByRole('button',{name:'支払方法を訂正',exact:true}).click();
+ await modal.locator('[name=correction-cash]').fill('0');await modal.locator('[name=correction-card]').fill(String(amount));await modal.locator('[name=reason]').fill('隔離支払方法の訂正');await modal.getByRole('button',{name:'支払方法の訂正を保存'}).click();
+ await expect(modal.getByRole('button',{name:'会計を取り消す',exact:true})).toBeVisible();
+ expect(summary(current).expectedCash).toBe(20000);expect(summary(current).sales).toBe(amount);
+ await modal.getByRole('button',{name:'会計を取り消す',exact:true}).click();await modal.locator('[name=cancellationMode]').selectOption('accountingCorrection');await modal.locator('[name=reason]').fill('隔離会計取消');await modal.getByRole('button',{name:'会計取消を確定'}).click();
+ await expect(modal).not.toBeVisible();await expect(page.getByRole('heading',{name:'本営業日の取消・返金済み伝票'})).toBeVisible();expect(summary(current).sales).toBe(0);
+ await page.getByRole('button',{name:'取消の内容を確認'}).click();await expect(modal).toContainText('隔離会計取消');await modal.getByRole('button',{name:'伝票を再オープン'}).click();await modal.locator('[name=tableIds][value=a1]').check();await modal.locator('[name=reason]').fill('隔離再オープン');await modal.getByRole('button',{name:'再オープンを確定'}).click();await expect(modal).not.toBeVisible();
+ expect(current.tickets.find(row=>row.id===id).status).toBe('open');expect(current.cancelledSettlements[0].reopenedTicketId).toBe(id);
+ expect(commands.map(x=>x.command.type)).toEqual(['correctSettledTicketPayments','cancelSettlement','reopenTicket']);expect(commands.every(x=>x.liveScope===true&&x.historyRevision===60)).toBeTruthy();
+ await page.getByRole('button',{name:'操作履歴',exact:true}).click();
+ await expect(modal).toContainText('隔離会計取消');await expect(modal).toContainText('隔離再オープン');
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
 });

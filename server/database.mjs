@@ -1,6 +1,8 @@
+import {scopedCancellationMutation} from '../docs/scoped-settlement.mjs';
 import { refundApprovalCommands,refundApprovalEntry } from '../docs/refund-approval.mjs';
 import {guestSessionIdPattern,guestTokenPattern,hashGuestToken,getGuestSession,guestPublicView,submitGuestOrder,invalidateGuestSessions} from '../docs/guest-orders.mjs';
 import {consumeRequestLimit} from './request-limits.mjs';
+import {calculateScopedPayrollRange,requirePayrollRange} from './scoped-payroll.mjs';
 import { getProfitAnalysis, isProfitMonth } from '../docs/profit-analysis.mjs';
 import { buildSettlementFacts } from '../docs/settlement-facts.mjs';
 import { apply, createDemo } from '../docs/engine.mjs';
@@ -23,7 +25,7 @@ import { appendArchiveIndexStatements,archiveIndexStatements,readArchive } from 
 import {appendClosedLedgerStatements,closedLedgerStatements,readClosedLedger} from './closed-ledger.mjs';
 import {movementLedgerStatements} from './inventory-ledger.mjs';
 import {readScopedRegisterHeader,scopedRegisterReplacementStatements} from './scoped-register.mjs';
-import {customerMediaReadSql,customerMediaRowKind,writeCustomerMediaStatements} from './customer-media.mjs';
+import {customerMediaReadSql,customerMediaRowKind,readScopedCustomerMedia,writeCustomerMediaStatements} from './customer-media.mjs';
 import {canUseLiveScope,verifyScopedCommand,scopeFacts,scopedOpenContext,scopedCommandsFor,scopedOmissions,projectScopedState,liveScopeThreshold} from './live-scope.mjs';
 // A bounded tenth attempt allows a burst of ten compatible orders; non-order revisions still stop rebase.
 const maxOrderWriteRetries = 9;
@@ -402,6 +404,17 @@ async function snapshot(db, actor, storeId, since = null, pendingOperation = nul
   return parseSnapshot(results??[],since,pendingOperation,options);
 }
 
+export async function readScopedCustomerProfile(db,actor,storeId,customerId,expectedRevision){
+  requireCondition(Number.isSafeInteger(expectedRevision)&&expectedRevision>0,400,'invalid-revision','保存版を指定してください。');
+  const current=await snapshot(db,actor,storeId,null,null,{omitExternalHistory:true,omitCustomerMedia:true,allowLiveScope:true,allowHistoryReadOnly:true});
+  requireCondition(['admin','manager'].includes(current.role)&&!current.profileId&&roleGroupAllowed(current.state,current.role,'customers'),403,'forbidden','顧客管理の権限が必要です。');
+  requireCondition(canUseLiveScope(current)&&scopedCommandsFor(current).includes('saveCustomer'),409,'customer-media-scope','分割営業の顧客情報を取得できません。');
+  requireCondition(current.revision===expectedRevision,409,'revision-conflict','顧客情報が更新されました。最新の内容をご確認ください。');
+  await scopeFacts(db,actor,storeId,current);
+  const {createdByUid,creditEnabled,creditLimit,...customer}=await readScopedCustomerMedia(db,actor,storeId,current,customerId);
+  return {revision:current.revision,role:current.role,customer};
+}
+
 export async function readSettlementFacts(db,actor,storeId,{start,end}={}) {
   // A single authorized database snapshot, without synchronizing extensions or changing the ledger.
   const current=adminRequired(await snapshot(db,actor,storeId));
@@ -416,6 +429,15 @@ export function listArchiveHistory(db,actor,storeId,filters={}) {
 
 export function listClosedLedger(db,actor,storeId,filters={}) {
   return readClosedLedger(db,actor,storeId,filters,async()=>adminRequired(await snapshot(db,actor,storeId)));
+}
+
+// The period snapshot omits independently stored media and all external
+// history. The selected ledger headers are fenced by this exact live revision
+// and membership in calculateScopedPayrollRange.
+export async function readScopedPayrollRange(db,actor,storeId,range={}){
+  requirePayrollRange(range);
+  const current=adminRequired(await snapshot(db,actor,storeId,null,null,{omitExternalHistory:true,omitCustomerMedia:true,allowLiveScope:true}));
+  return calculateScopedPayrollRange(db,actor,storeId,current,range);
 }
 
 function visibleSnapshot(result, actorUid) {
@@ -849,7 +871,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   await requireBindableMember();
   let next;
   let event;
-  let registerContext=null;
+  let registerContext=null,editCustomerMediaId=null;
   if (operation === 'migrate') {
     next = validateSnapshot(value);
     if(next.guestOrders) {for(const session of next.guestOrders.sessions)if(!session.revokedAt){session.revokedAt=now;session.revokedReason='visit-changed';}invalidateGuestSessions(next,now);}
@@ -868,7 +890,13 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     delete current.state.auditLog;
     const openContext=scoped&&value.type==='open'?await scopedOpenContext(db,actor,storeId,current,value):null;
     if(scoped&&value.type==='correctRegisterCount')registerContext=await readScopedRegisterHeader(db,actor,storeId,current,value.date);
-    const source=openContext?{...current.state,closedDays:openContext}:registerContext?{...current.state,closedDays:[registerContext.day]}:current.state;
+    let source=openContext?{...current.state,closedDays:openContext}:registerContext?{...current.state,closedDays:[registerContext.day]}:current.state;
+    if(scoped&&value.type==='saveCustomer'&&value.customerId){
+      // Hydrate the one authorized target so an omitted field preserves the
+      // actual stored photo, and the audit sees the exact old image identity.
+      const customer=await readScopedCustomerMedia(db,actor,storeId,current,value.customerId);
+      source={...source,customers:source.customers.map(row=>row.id===customer.id?customer:row)};
+    }
     try { next = apply(source, value, now, operator); }
     catch (error) {
       if (error instanceof TypeError || error instanceof RangeError) {
@@ -878,10 +906,16 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     }
     if(openContext){requireCondition(JSON.stringify(next.closedDays)===JSON.stringify(openContext),409,'live-scope-open-incomplete','締め済み履歴の更新が必要です。全履歴を確認してください。');next.closedDays=[];}
     if (value.type === 'seat') next.tickets.at(-1).seatedByUid = actor.uid;
+    if(scoped&&value.type==='saveCustomer'){
+      editCustomerMediaId=value.customerId||next.customers.at(-1)?.id;
+      const ids=current.state.customers.map(row=>row.id);
+      if(!value.customerId)ids.push(editCustomerMediaId);
+      requireCondition(typeof editCustomerMediaId==='string'&&JSON.stringify(ids)===JSON.stringify(next.customers.map(row=>row.id)),409,'customer-media-scope','対象以外の顧客情報の変更には対応していません。');
+    }
     event = next.auditLog?.[0];
   }
   delete next.auditLog;
-  const storage = encodeStoreSections(next,{previousStorage:current.storage,compact:operation==='compact-history',preserveExternalHistory:partial,appendExternalDay:scoped&&value.type==='close',replaceExternalHeader:registerContext,allowLargeHistory:scoped,normalizeMedia:compactingMedia,preserveCustomerMedia:current.storage?.mediaOmitted===true});
+  const storage = encodeStoreSections(next,{previousStorage:current.storage,compact:operation==='compact-history',preserveExternalHistory:partial,appendExternalDay:scoped&&value.type==='close',replaceExternalHeader:registerContext,allowLargeHistory:scoped,normalizeMedia:compactingMedia,preserveCustomerMedia:current.storage?.mediaOmitted===true,editCustomerMediaId,scopedCancellation:scoped&&operation==='command'?scopedCancellationMutation(current.state,value):null});
   const replacement=storage.replacedExternalHeader;
   if(compactingMedia)event.after={...event.after,mediaCount:storage.mediaCount,mediaBytes:storage.mediaBytes};
   const revision = current.revision + 1;

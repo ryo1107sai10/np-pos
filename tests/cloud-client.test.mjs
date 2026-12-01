@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createCloudClient } from '../docs/cloud-client.mjs';
 import { createDemo } from '../docs/engine.mjs';
 import { offlineWorkspaceLifetime } from '../docs/offline-snapshot.mjs';
+import {scopedSettlementCommands} from '../docs/scoped-settlement.mjs';
 import {liveScopeCommands} from '../docs/live-scope.mjs';
 
 const account = {
@@ -36,7 +37,7 @@ function testOfflineCache() {
   };
 }
 
-function service(t, { verified = true, role = 'admin', command, readState, events, archive,ledger,revisionWaitMs=0, pollMs=60_000, project = (value) => value,
+function service(t, { verified = true, role = 'admin', command, readState, events, archive,ledger,customerProfile,revisionWaitMs=0, pollMs=60_000, project = (value) => value,
   queue = testQueue(), identity = account, offlineCache, offlineAccessAllowed, offlineKeyFor, now } = {}) {
   let online = true;
   let revision = 0;
@@ -81,6 +82,7 @@ function service(t, { verified = true, role = 'admin', command, readState, event
         return Response.json({ stores: [{ id: 'shop', name: '店', role, hasState: revision > 0 }] });
       }
       if(path.includes('/archive'))return archive?.({query,revision,role,path})??failure('not-found',404);
+      if(path.endsWith('/customer-profile'))return customerProfile?.({query,revision,role,path})??failure('not-found',404);
       if(path.includes('/ledger'))return ledger?.({query,revision,role,path,payload,state,setRevision})??failure('not-found',404);
       if(path.endsWith('/events'))return events?.({query,signal:options.signal,revision,role,accept:options.headers.Accept})??failure('not-found',404);
       if (path.endsWith('/state')) {
@@ -971,7 +973,7 @@ test('an unreadable scoped command response leaves exact operation pending while
 
 test('scoped demotion replaces privileged state, clears old drawer hints and forbids archive access; manager and staff opt in independently',async t=>{
  let role='admin';const current={...createDemo('live'),closedDays:[],floorMonthSales:321};const bodies=[];
- const scoped=(revision,state)=>{const result=scopedV3(revision,state);result.role=role;if(role==='manager')result.liveScope.commands=result.liveScope.commands.filter(type=>!['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice'].includes(type));if(role==='staff'){result.liveScope.commands=['order','settle','seat'];result.liveScope.closedDates=[];result.liveScope.openingCashHints=[];}return result;};
+ const scoped=(revision,state)=>{const result=scopedV3(revision,state);result.role=role;if(role==='manager')result.liveScope.commands=result.liveScope.commands.filter(type=>!['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',...scopedSettlementCommands].includes(type));if(role==='staff'){result.liveScope.commands=['order','settle','seat'];result.liveScope.closedDates=[];result.liveScope.openingCashHints=[];}return result;};
  const {client,setRevision,setRole,calls}=service(t,{readState({revision,state,query}){assert.equal(query.get('liveScope'),'1');return Response.json(scoped(revision,state));},command(body,{setRevision}){bodies.push(body);setRevision(body.expectedRevision+1,current);return Response.json(scoped(body.expectedRevision+1,current));}});
  setRevision(30,{...current,privateAdminMetadata:'admin-only'});await client.start();await client.enterStore('shop');assert.equal(client.snapshot.liveScope.role,'admin');assert.ok(client.snapshot.liveScope.openingCashHints.length);
  role='manager';setRole(role);setRevision(31,current);await client.retrySync();assert.equal(client.snapshot.liveScope.role,'manager');assert.equal(client.snapshot.state.privateAdminMetadata,undefined);await assert.rejects(client.listClosedPeriod({start:'2026-11-01',end:'2026-11-30'}),{code:'forbidden'});
@@ -990,4 +992,113 @@ test('closed owner media migration is online-only, revision-fenced, and recovers
  await assert.rejects(client.compactCustomerMedia({expectedRevision:4,reason:'古い版'}),{code:'revision-conflict'});assert.equal(attempts,0);
  await client.compactCustomerMedia({expectedRevision:5,reason:'隔離切替試験',operationId:'11111111-2222-4333-8444-555555555555'});assert.equal(client.snapshot.revision,6);assert.equal(client.snapshot.storage.mediaNormalized,true);assert.equal(client.snapshot.pending,0);assert.equal(attempts,1);assert.equal(calls.find(row=>row.path.endsWith('/ledger/media')).payload.operationId,'11111111-2222-4333-8444-555555555555');
  setOnline(false);await assert.rejects(client.compactCustomerMedia({expectedRevision:6,reason:'接続なし'}),{code:'sync-required'});assert.equal(attempts,1);
+});
+
+test('large split store encrypts a minimal PIN-bound order workspace, reopens it after restart and replays the exact operation after authorization',async t=>{
+ const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+ const wrong=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+ const cache=testOfflineCache(),queue=testQueue();
+ const date=Date.parse('2026-11-30T20:00:00+09:00');
+ let time=date,revision=30;
+ const live={...createDemo('live',date),closedDays:[],floorMonthSales:999999};
+ const ticket=live.tickets.find(row=>row.status==='open');
+ ticket.customer='PRIVATE_SCOPED_CUSTOMER';
+ const menu=live.menu.find(row=>row.id==='highball');
+ const order={type:'order',ticketId:ticket.id,items:[{menuId:menu.id,quantity:1,castIds:[],expectedUnitPrice:menu.price}]};
+ const bodies=[];
+ const options={offlineCache:cache,queue,offlineAccessAllowed:(uid,store)=>uid===account.uid&&store==='shop',offlineKeyFor:()=>key,now:()=>time,
+   readState({state,revision}){return Response.json(scopedV3(revision,state));},
+   command(body,{setRevision}){bodies.push(body);assert.equal(body.expectedRevision,revision);revision++;setRevision(revision,live);return Response.json(scopedV3(revision,live));}};
+ const original=service(t,options);
+ original.setRevision(revision,live);await original.client.start();await original.client.enterStore('shop');assert.equal(original.client.snapshot.scopedOfflineReady,true);
+ const cacheKey=JSON.stringify(['https://api.example.test/api','test-project']);
+ const stored=await cache.read(cacheKey);
+ assert.equal(stored.scopeVersion,1);assert.equal(stored.state,undefined);assert.ok(stored.sealedScope.ciphertext instanceof ArrayBuffer);
+ assert.ok(!JSON.stringify(stored).includes('PRIVATE_SCOPED_CUSTOMER'));
+ original.client.dispose();
+ const invalid=service(t,{...options,offlineKeyFor:()=>wrong});invalid.setOnline(false);
+ await assert.rejects(invalid.client.restoreOfflineStore({uid:account.uid,storeId:'shop'}),{code:'offline-snapshot-unavailable'});
+ const restarted=service(t,options);
+ restarted.setRevision(revision,live);restarted.setOnline(false);
+ await restarted.client.restoreOfflineStore({uid:account.uid,storeId:'shop'});
+ const snapshot=restarted.client.snapshot;
+ assert.equal(snapshot.scopedOfflineReady,true);assert.equal(snapshot.coldOffline,true);assert.equal(snapshot.historyRevision,20);
+ assert.deepEqual(snapshot.liveScope.commands,['order']);assert.deepEqual(snapshot.liveScope.closedDates,[]);assert.equal(snapshot.liveScope.todayReport,null);
+ assert.equal(snapshot.state.floorMonthSales,undefined);assert.equal(snapshot.state.tickets.find(row=>row.id===ticket.id).customer,'');
+ for(const command of [{type:'settle',ticketId:ticket.id},{type:'close'},{...order,ticketId:'wrong'}, {...order,items:[{menuId:menu.id,quantity:1}]},{...order,items:[{...order.items[0],taxRateOverride:10}]}])
+   assert.throws(()=>restarted.client.submit(command),{code:'offline-command'});
+ const saved=await restarted.client.submit(order);assert.equal(saved.queued,true);assert.equal(restarted.calls.length,0);
+ const second=await restarted.client.submit(order);assert.equal(second.queued,true);assert.equal(restarted.client.snapshot.pending,2);
+ restarted.setOnline(true);time+=60000;await restarted.client.retrySync();
+ assert.equal(restarted.client.snapshot.coldOffline,false);assert.equal(restarted.client.snapshot.pending,1);
+ await restarted.client.retrySync();
+ assert.equal(restarted.client.snapshot.pending,0);assert.equal(restarted.client.snapshot.revision,32);
+ assert.equal(bodies.length,2);
+ assert.deepEqual(bodies.map(x=>[x.operationId,x.expectedRevision,x.historyRevision,x.liveScope,x.allowConcurrentOrder]),[[saved.operationId,30,20,true,undefined],[second.operationId,31,20,true,undefined]]);
+ const firstRead=restarted.calls.findIndex(row=>row.path.endsWith('/state')),firstWrite=restarted.calls.findIndex(row=>row.path.endsWith('/commands'));
+ assert.ok(firstRead>=0&&firstRead<firstWrite);
+});
+
+test('warm large-store offline order keeps its original cursor and is not rebased after another terminal changes the revision',async t=>{
+ const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+ const state={...createDemo('live'),closedDays:[],floorMonthSales:42};
+ const ticket=state.tickets.find(row=>row.status==='open'),menu=state.menu.find(row=>row.id==='highball');
+ const order={type:'order',ticketId:ticket.id,items:[{menuId:menu.id,quantity:1,castIds:[],expectedUnitPrice:menu.price}]};
+ const bodies=[];
+ const svc=service(t,{offlineCache:testOfflineCache(),offlineAccessAllowed:()=>true,offlineKeyFor:()=>key,
+  readState({state,revision}){return Response.json(scopedV3(revision,state));},
+  command(body){bodies.push(body);return failure('revision-conflict',409);}});
+ svc.setRevision(30,state);await svc.client.start();await svc.client.enterStore('shop');
+ svc.setOnline(false);const pending=await svc.client.submit(order);
+ svc.setRevision(31,state);svc.setOnline(true);
+ await assert.rejects(svc.client.retrySync(),{code:'revision-conflict'});
+ assert.equal(svc.client.snapshot.pending,1);assert.equal(svc.client.snapshot.status,'conflict');
+ assert.equal(bodies.length,1);assert.equal(bodies[0].operationId,pending.operationId);assert.equal(bodies[0].expectedRevision,30);assert.equal(bodies[0].allowConcurrentOrder,undefined);
+ assert.ok(svc.calls.filter(x=>x.path.endsWith('/state')).length>=2);
+});
+
+test('customer profile reads are scoped to the exact revision, with malformed and late demoted responses discarded',async t=>{
+  const customer={id:'scope-photo-customer',name:'合成プロフィール',bottleKeeps:[]};
+  const portrait='data:image/png;base64,'+'AAAA'.repeat(25);
+  let mode='normal',started,release;const delayed=new Promise(resolve=>{started=resolve;});
+  const {client,setRevision,setRole,calls}=service(t,{
+    readState({revision,role,state}){const value=scopedV3(revision,state);value.role=role;if(role==='staff'){value.liveScope.commands=['order'];value.liveScope.closedDates=[];value.liveScope.openingCashHints=[];}return Response.json(value);},
+    customerProfile({query,revision,role}){
+      assert.equal(query.get('customer'),customer.id);assert.equal(query.get('revision'),String(revision));
+      const result={revision,role,customer:{...customer,photo:portrait}};
+      if(mode==='wrong')return Response.json({...result,customer:{...result.customer,id:'another-store-customer'}});
+      if(mode==='late')return new Promise(resolve=>{release=()=>resolve(Response.json(result));started();});
+      return Response.json(result);
+    },
+  });
+  const initial={...createDemo('closed'),closedDays:[],floorMonthSales:null,customers:[customer]};
+  setRevision(50,initial);await client.start();await client.enterStore('shop');
+  const profile=await client.readScopedCustomerProfile(customer.id,50);assert.equal(profile.photo,portrait);assert.equal(client.snapshot.state.customers[0].photo,undefined);
+  const count=()=>calls.filter(row=>row.path.endsWith('/customer-profile')).length;
+  await assert.rejects(client.readScopedCustomerProfile(customer.id,49),{code:'revision-conflict'});assert.equal(count(),1);
+  mode='wrong';await assert.rejects(client.readScopedCustomerProfile(customer.id,50),{code:'invalid-response'});assert.equal(count(),2);
+  mode='late';const pending=client.readScopedCustomerProfile(customer.id,50);await delayed;setRole('staff');setRevision(51,{...initial,customers:[{id:customer.id,name:customer.name,restricted:true}]});await client.retrySync();release();
+  await assert.rejects(pending,{code:'forbidden'});assert.equal(client.snapshot.store.role,'staff');
+  await assert.rejects(client.readScopedCustomerProfile(customer.id,51),{code:'forbidden'});assert.equal(count(),3);
+});
+
+test('connectivity returning during durable scoped enqueue never enables online concurrent rebasing',async t=>{
+ const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+ const state={...createDemo('live'),closedDays:[],floorMonthSales:42};
+ const ticket=state.tickets.find(row=>row.status==='open'),menu=state.menu.find(row=>row.id==='highball');
+ const order={type:'order',ticketId:ticket.id,items:[{menuId:menu.id,quantity:1,castIds:[],expectedUnitPrice:menu.price}]};
+ const stored=testQueue(),bodies=[];let reconnect;
+ const queue={async update(key,change){
+   const result=await stored.update(key,change);
+   if(change&&reconnect){const complete=reconnect;reconnect=undefined;complete();}
+   return result;
+ }};
+ const svc=service(t,{queue,offlineCache:testOfflineCache(),offlineAccessAllowed:()=>true,offlineKeyFor:()=>key,
+   readState({state,revision}){return Response.json(scopedV3(revision,state));},
+   command(body){bodies.push(body);return failure('revision-conflict',409);}});
+ svc.setRevision(30,state);await svc.client.start();await svc.client.enterStore('shop');svc.setOnline(false);
+ reconnect=()=>{svc.setRevision(31,state);svc.setOnline(true);};
+ await assert.rejects(svc.client.submit(order),{code:'revision-conflict'});
+ assert.equal(svc.client.snapshot.pending,1);assert.equal(bodies.length,1);assert.equal(bodies[0].expectedRevision,30);
+ assert.equal(bodies[0].liveScope,true);assert.equal(bodies[0].allowConcurrentOrder,undefined);
 });

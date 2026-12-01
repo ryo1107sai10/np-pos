@@ -1,4 +1,5 @@
 import {validMenuPriceHistory,validMenuPriceCommand} from '../docs/menu-price-history.mjs';
+import {validCastRateHistory,validCastRateCommand} from '../docs/cast-rate-history.mjs';
 import {validCloseEvidenceSnapshot,sanitizeImportedCloseEvidence} from '../docs/close-evidence.mjs';
 import {stocktakeApprovalCommands,validStocktakeApprovalCommand,validateStocktakeApprovalSnapshot,sanitizeImportedStocktakes,projectStocktakeApproval} from '../docs/stocktake-approval.mjs';
 import {validIndividualCheckoutRequest,validIndividualCheckoutSnapshot} from '../docs/individual-checkout.mjs';
@@ -69,7 +70,7 @@ const roleCommands = {
     'mergeCustomers', 'linkCustomer', 'correctSettledTicketCustomer', 'correctSettledTicketCompanion', 'importCustomers', 'savePrintSettings', 'saveAccountingCsv','correctRegisterCount',
     'saveAutoExtensionSettings', 'saveCardFeeSettings', 'savePayrollDraft', 'finalizePayroll', 'savePayrollSettings',
     'savePayrollTemplate', 'assignPayrollTemplate', 'removePayrollTemplate', 'saveEmployeeProfile', 'saveAttendanceItems','savePayrollVariables',
-    'requestDailyPay', 'reviewDailyPay', 'payDailyPay', 'saveInitialSetSchedule', 'bindCastAccount', 'saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveRolePolicy','saveCashAccounts',
+    'requestDailyPay', 'reviewDailyPay', 'payDailyPay', 'saveInitialSetSchedule', 'bindCastAccount', 'saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveRolePolicy','saveCashAccounts',
     'saveStaffPerson','saveStaffPayrollDraft','finalizeStaffPayroll','bindStaffPayrollAccount','assignStaffPayrollTemplate']),
 };
 const reasonCommands = new Set(['discount', 'cancelSettlement', 'reopenTicket', 'cancelLine', 'recordCashMovement', 'recordStockOperation',
@@ -162,6 +163,7 @@ export function verifyCommand(role, command, state, profileId) {
     400,'invalid-command','キャストと連携するアカウントを選択してください。');
   }
   if(['saveMenuPrice','cancelMenuPrice'].includes(command.type))requireCondition(validMenuPriceCommand(command),400,'invalid-command','メニュー料金と適用日・変更理由を確認してください。');
+  if(['saveCastRateSchedule','cancelCastRateSchedule'].includes(command.type))requireCondition(validCastRateCommand(command),400,'invalid-command','個人歩合設定と適用日・変更理由を確認してください。');
   if (command.type === 'saveCalculationSettings') requireCondition(isValidCalculationSettings(command.settings)&&
     (command.effectiveFrom===undefined||validCalculationRuleDate(command.effectiveFrom))&&(command.reason===undefined||typeof command.reason==='string'&&command.reason.trim().length>0&&command.reason.length<=120),
     400,'invalid-command','会計ルールの入力内容を確認してください。');
@@ -421,6 +423,7 @@ function clearCommissionDetails(state) {
     delete ticket.personalSalesAdjustments;
     for (const line of ticket.lines) {
       delete line.castCommissions;
+      delete line.castRateVersionIds;
       delete line.commissionCampaign;
       line.commission = emptyCommission;
     }
@@ -531,6 +534,7 @@ export function projectState(state, role, actorUid, profileId) {
   delete next.auditLog;
   delete next.calculationRuleHistory;
   delete next.menuPriceHistory;
+  delete next.castRateHistory;
   delete next.operationalAlertReviews;
   delete next.profitInputs;
   delete next.coupons;
@@ -635,6 +639,7 @@ export function projectState(state, role, actorUid, profileId) {
     if (ticket.discountRequest) ticket.discountRequest = { id: ticket.discountRequest.id };
     for (const line of ticket.lines) {
       delete line.castCommissions;
+      delete line.castRateVersionIds;
       delete line.commissionCampaign;
       line.commission = emptyCommission;
       line.stockUses = [];
@@ -1030,7 +1035,7 @@ export function validateSnapshot(state) {
     }
     validateCastAttendanceSnapshot(state);
     if (state.attendanceItems !== undefined) normalizeAttendanceItems(state.attendanceItems);
-    requireCondition((state.calculationSettings === undefined || isValidCalculationSettings(state.calculationSettings))&&validCalculationRuleHistory(state)&&validMenuPriceHistory(state),400,'invalid-snapshot',message);
+    requireCondition((state.calculationSettings === undefined || isValidCalculationSettings(state.calculationSettings))&&validCalculationRuleHistory(state)&&validMenuPriceHistory(state)&&validCastRateHistory(state),400,'invalid-snapshot',message);
     requireCondition(isValidInitialSetSchedule(state.initialSetSchedule),400,'invalid-snapshot',message);
     validatePayrollCarrySnapshot(state);
     normalizedPayroll = normalizePayrollSnapshot(state);
@@ -1060,6 +1065,7 @@ export function validateSnapshot(state) {
   if (migrated.cashAccounts !== undefined) migrated.cashAccounts = normalizeCashAccounts(migrated.cashAccounts);
   if (migrated.calculationSettings !== undefined) migrated.calculationSettings = normalizeCalculationSettings(migrated.calculationSettings);
   if(migrated.calculationRuleHistory)for(const row of migrated.calculationRuleHistory.versions)row.actor={id:'imported-browser',label:'ブラウザー移行記録',role:'admin'};
+  if(migrated.castRateHistory)for(const book of migrated.castRateHistory)for(const row of book.versions)row.actor={id:'imported-browser',label:'ブラウザー移行記録',role:'admin'};
   if(migrated.menuPriceHistory)for(const book of migrated.menuPriceHistory)for(const row of book.versions)row.actor={id:'imported-browser',label:'ブラウザー移行記録',role:'admin'};
   if (normalizedPayroll !== undefined) migrated.payroll = normalizedPayroll;
   if (normalizedAttendances !== undefined) migrated.attendances = normalizedAttendances;

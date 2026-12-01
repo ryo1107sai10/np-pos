@@ -66,14 +66,37 @@ function validExternalEntry(entry){
 function normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,historyOmitted=false,media){
   return {manifest,fields,totalBytes,format:3,compareFields,normalizedHistoryBytes:externalEntry.bytes,
     externalEntry:{...externalEntry,dates:[...externalEntry.dates]},...(historyOmitted&&{historyOmitted:true}),
-    ...(media&&{mediaNormalized:true,mediaCount:media.mediaCount,mediaBytes:media.mediaBytes,mediaRefs:media.mediaRefs,mediaRows:media.mediaRows,...(media.mediaOmitted&&{mediaOmitted:true})})};
+    ...(media&&{mediaNormalized:true,mediaCount:media.mediaCount,mediaBytes:media.mediaBytes,mediaRefs:media.mediaRefs,mediaRows:media.mediaRows,...(media.mediaOmitted&&{mediaOmitted:true}),...(media.mediaEditCustomerId!==undefined&&{mediaEditCustomerId:media.mediaEditCustomerId})})};
 }
 
-export function encodeStoreSections(state,{previousStorage,compact=false,preserveExternalHistory=false,appendExternalDay=false,replaceExternalHeader=null,allowLargeHistory=false,normalizeMedia=false,preserveCustomerMedia=false}={}) {
+function validScopedCancellation(beforePieces,afterPieces,mutation,externalEntry,state){
+ try{
+  if(!mutation||state.day.status!=='open'||mutation.date!==state.day.date||externalEntry.dates.includes(mutation.date))return false;
+  const before=JSON.parse(beforePieces?.join('')??'[]'),after=JSON.parse(afterPieces?.join('')??'[]');
+  if(!Array.isArray(before)||!Array.isArray(after))return false;
+  if(mutation.type==='cancelSettlement'){
+   const row=after[0];
+   return after.length===before.length+1&&row.date===mutation.date&&row.ticketId===mutation.ticketId
+      &&!before.some(old=>old.id===row.id)&&JSON.stringify(after.slice(1))===JSON.stringify(before);
+  }
+  if(mutation.type==='reopenTicket'){
+   const i=before.findIndex(row=>row.id===mutation.cancellationId&&row.date===mutation.date&&row.ticketId===mutation.ticketId);
+   if(i<0||before[i].reopenedTicketId!==undefined||before[i].reopenedAt!==undefined||before.length!==after.length)return false;
+   const {reopenedTicketId,reopenedAt,...rest}=after[i];
+   return typeof reopenedTicketId==='string'&&Number.isSafeInteger(reopenedAt)&&reopenedAt>=before[i].at
+     &&state.tickets.some(row=>row.id===reopenedTicketId&&row.status==='open')&&JSON.stringify(rest)===JSON.stringify(before[i])
+     &&before.every((row,j)=>j===i||JSON.stringify(row)===JSON.stringify(after[j]));
+  }
+  return false;
+ }catch{return false;}
+}
+
+export function encodeStoreSections(state,{previousStorage,compact=false,preserveExternalHistory=false,appendExternalDay=false,replaceExternalHeader=null,allowLargeHistory=false,normalizeMedia=false,preserveCustomerMedia=false,editCustomerMediaId=null,scopedCancellation=null}={}) {
   const preserve=preserveExternalHistory===true;
   const append=appendExternalDay===true,replace=replaceExternalHeader!==null;
   const useMedia=normalizeMedia===true||previousStorage?.mediaNormalized===true;
   const keepMedia=preserveCustomerMedia===true;
+  if(editCustomerMediaId!==null&&!keepMedia)throw new ApiError(409,'customer-media-scope','顧客画像の保存方式を確認してください。');
   if((previousStorage?.mediaOmitted===true)!==keepMedia||keepMedia&&!preserve||normalizeMedia&&(previousStorage?.format!==3||previousStorage.mediaNormalized||keepMedia))
     throw new ApiError(409,'customer-media-scope','顧客画像の保存方式を確認してください。');
   // Never treat an intentionally omitted history array as an actual empty
@@ -104,7 +127,7 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
       totalBytes+=sectionCost(entry,entries.length);entries.push(entry);continue;
     }
     const reversed = newestFirst.has(name) && Array.isArray(value);
-    if(useMedia&&name==='customers')media=keepMedia?preserveMedia(value,previousStorage):splitCustomerMedia(value);
+    if(useMedia&&name==='customers')media=keepMedia?preserveMedia(value,previousStorage,{editCustomerId:editCustomerMediaId}):splitCustomerMedia(value);
     const mediaEntry=useMedia&&name==='customers'?media:null;
     const json = mediaEntry?mediaEntry.json:JSON.stringify(reversed ? [...value].reverse() : value);
     if (json === undefined) continue;
@@ -118,7 +141,8 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
   }
   const wantsNormalized=compact||previousStorage?.format===3;
   const compareFields=new Map(fields);
-  if(preserve&&!samePieces(compareFields.get('cancelledSettlements'),previousStorage.compareFields?.get('cancelledSettlements')))
+  if(preserve&&!samePieces(compareFields.get('cancelledSettlements'),previousStorage.compareFields?.get('cancelledSettlements'))
+    &&!validScopedCancellation(previousStorage.compareFields?.get('cancelledSettlements'),compareFields.get('cancelledSettlements'),scopedCancellation,previousStorage.externalEntry,state))
     throw new ApiError(409,'history-scope','締め履歴に関係する取消が変更されました。最新のデータを開き直してください。');
   const unchanged=previousStorage?.format===3&&['closedDays','cancelledSettlements'].every(name=>samePieces(compareFields.get(name),previousStorage.compareFields?.get(name)));
   const normalized=preserve||wantsNormalized&&(unchanged||normalizableClosedHistory(state));

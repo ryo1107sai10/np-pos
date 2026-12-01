@@ -53,7 +53,7 @@ const auditLabels = {
   addCommissionCampaign:'歩合キャンペーンの登録',cancelCommissionCampaign:'歩合キャンペーンの取消',
   bindCastAccount:'キャストアカウントの設定', castClockIn:'出勤打刻', castClockOut:'退勤打刻', reviewCastAttendance:'勤怠の確認',
   castRequestShift:'勤務希望の申請', castRequestDailyPay:'本人の日払い申請',
-  saveCalculationSettings:'税とサービス料の計算設定',saveMenuPrice:'料金の適用版・予約',cancelMenuPrice:'料金予約の取消',open:'開店・会計計算設定・料金の適用',
+  saveCalculationSettings:'税とサービス料の計算設定',saveMenuPrice:'料金の適用版・予約',cancelMenuPrice:'料金予約の取消',saveCastRateSchedule:'個人歩合の適用版・予約',cancelCastRateSchedule:'個人歩合予約の取消',open:'開店・会計計算設定・料金の適用',
   saveShift: 'シフトの登録・更新', removeShift: 'シフトの削除',
   saveInitialSetSchedule: 'セット料金・フリータイムの変更',
 };
@@ -62,7 +62,7 @@ const valueLabels = {
   soldOut:'本日売切', productImage:'商品写真',
   personalSales:'個人売上', adjustmentAmount:'調整額', adjustmentId:'調整記録ID',
   personalSalesMode:'値引きの個人売上への反映', ...personalSalesDiscountModes,
-  calculationSettings:'会計の計算設定',rule:'適用版',effectiveFrom:'適用開始営業日',calculationVersions:'計算設定履歴',menuPriceVersion:'料金の適用版',menuPriceVersions:'料金履歴',menuPriceBasis:'注文時の基準料金版',menuPrices:'メニュー料金',serviceRateBps:'サービス料率', serviceRounding:'サービス料の端数',
+  calculationSettings:'会計の計算設定',rule:'適用版',effectiveFrom:'適用開始営業日',calculationVersions:'計算設定履歴',menuPriceVersion:'料金の適用版',menuPriceVersions:'料金履歴',menuPriceBasis:'注文時の基準料金版',menuPrices:'メニュー料金',castRateVersion:'個人歩合の適用版',castRateVersions:'個人歩合履歴',castRateVersionIds:'注文時の個人歩合版',castRates:'キャスト個人歩合',commissionOverride:'個人歩合設定',serviceRateBps:'サービス料率', serviceRounding:'サービス料の端数',
   taxRounding:'消費税の端数', serviceBase:'サービス料の計算基準', priceMode:'メニュー価格',
   allowOrderServiceExclusion:'注文明細ごとのサービス料除外', serviceExcluded:'サービス料対象外',
   serviceExclusionReason:'サービス料の除外理由',

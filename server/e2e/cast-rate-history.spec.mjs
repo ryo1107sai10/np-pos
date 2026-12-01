@@ -1,0 +1,21 @@
+import {test,expect} from '@playwright/test';
+import {apply,createDemo,businessDate} from '../../docs/engine.mjs';
+import {castRateBook} from '../../docs/cast-rate-history.mjs';
+for(const width of [1440,390])test(`personal cast commission scheduling, inherit/zero, and cancellation at ${width}px`,async({page})=>{
+  await page.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:8120/')?route.continue():route.abort());
+  await page.setViewportSize({width,height:920});
+  const at=Date.now(),s=apply(createDemo('closed',at),{type:'open',openingCash:20000},at),future=businessDate(at+86400000);
+  await page.addInitScript(value=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',value);},JSON.stringify(s));
+  const errors=[];page.on('pageerror',error=>errors.push(error.message));await page.goto('/#floor');
+  const modal=page.locator('#dialog'),edit=async()=>{await page.locator('#workspace-menu-toggle').click();await page.locator('[data-action=cast-rate-settings]').click();await modal.locator('[name=rateScheduleCast]').selectOption('cast1');};
+  await edit();await modal.locator('[name=rateScheduleDate]').fill(future);await modal.locator('[name=rateSchedule-fixed]').fill('0');
+  await modal.locator('[name=rateSchedule-rate]').fill('12.34');await modal.locator('[name=rateSchedule-points]').fill('');
+  await modal.locator('[name=reason]').fill('翌日からの個人歩合変更');await modal.getByRole('button',{name:'個人歩合の適用日を保存',exact:true}).click();await expect(modal).not.toBeVisible();
+  const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')));
+  let saved=await stored();expect(castRateBook(saved,'cast1').versions[0].override).toEqual({fixed:0,rate:12.34});expect(saved.cast.find(row=>row.id==='cast1').commissionOverride).toBeUndefined();
+  await edit();await modal.getByText(/将来適用予定/).click();await expect(modal.getByText(/翌日からの個人歩合変更/)).toBeVisible();
+  await modal.getByRole('button',{name:'予約を取り消す',exact:true}).click();await modal.locator('[name=reason]').fill('予定の延期');
+  await modal.getByRole('button',{name:'予約を取り消す',exact:true}).click();await expect(modal).not.toBeVisible();
+  saved=await stored();expect(castRateBook(saved,'cast1').versions.map(row=>row.kind)).toEqual(['rate','cancel']);await edit();
+  await expect(modal.getByText(/予約取消済/)).toBeVisible();expect(await modal.evaluate(e=>e.scrollWidth<=e.clientWidth)).toBeTruthy();expect(errors).toEqual([]);
+});

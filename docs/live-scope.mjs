@@ -1,3 +1,5 @@
+import {scopedSettlementCommands,scopedSettlementAllowed} from './scoped-settlement.mjs';
+import {validCastRateCommand,castRateBook,pendingCastRateVersions} from './cast-rate-history.mjs';
 import {isReportDate} from './report-period.mjs';
 import {verifiedHistoryRevision} from './live-order-response.mjs';
 import {openingCashSuggestion,operationBusinessDate} from './register-config.mjs';
@@ -16,12 +18,14 @@ export const liveScopeCommands=Object.freeze([
   'pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage',
   'recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut',
   'discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void',
-  'editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice',
+  'editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',
+  'saveCustomer',
+  ...scopedSettlementCommands,
 ]);
 const allowed=new Set(liveScopeCommands);
 const reportOperations=new Set(['open','close','recordCashMovement','editCashMovement','voidCashMovement']);
 const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
-const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice']);
+const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',...scopedSettlementCommands]);
 const todayOnly=new Set([...managerOperations,'approveDiscount','rejectDiscount','setTicketCustomer','setTicketCompanion']);
 const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo']);
 const natural=value=>Number.isSafeInteger(value)&&value>=0;
@@ -36,7 +40,7 @@ export function verifiedLiveScope(result){
     ||!Array.isArray(scope.openingCashHints)||scope.openingCashHints.some(hint=>!isReportDate(hint?.date)||!natural(hint.actualCash)||!scope.closedDates.includes(hint.date))
     ||new Set(scope.openingCashHints.map(hint=>hint.date)).size!==scope.openingCashHints.length)return null;
   const reports=roleGroupAllowed(state,role,'reports');
-  if(role!=='admin'&&result.storage!=null||!reports&&state.floorMonthSales!=null||scope.commands.some(type=>reportOperations.has(type)&&(role==='staff'||!reports)||managerOperations.has(type)&&role==='staff'||adminOperations.has(type)&&role!=='admin')
+  if(role!=='admin'&&result.storage!=null||!reports&&state.floorMonthSales!=null||scope.commands.some(type=>reportOperations.has(type)&&(role==='staff'||!reports)||managerOperations.has(type)&&role==='staff'||adminOperations.has(type)&&role!=='admin'||type==='saveCustomer'&&(role==='staff'||!roleGroupAllowed(state,role,'customers')))
     ||(!scope.commands.includes('open')||role==='staff')&&(scope.closedDates.length||scope.openingCashHints.length)
     ||scope.commands.some(type=>!roleAllowsCommand(state,role,{type},undefined)))return null;
   const todayReport=scope.todayReport==null?null:verifyScopedTodayReport(scope.todayReport,state,role,reports);
@@ -50,7 +54,9 @@ export function scopedOpeningCash(state,scope,date){
 
 export function scopedCommandAllowed(scope,state,command){
   if(!scope?.commands.includes(command?.type)||!roleAllowsCommand(state,scope.role,command,undefined))return false;
+  if(command.type==='saveCustomer'&&(scope.role==='staff'||!command.customer||typeof command.customer!=='object'||Array.isArray(command.customer)||Object.hasOwn(command.customer,'creditEnabled')||Object.hasOwn(command.customer,'creditLimit')||command.customerId&&!state.customers?.some(row=>row.id===command.customerId&&!row.restricted)))return false;
   if(todayOnly.has(command.type)&&state.day.status!=='open')return false;
+  if(scopedSettlementCommands.includes(command.type)&&!scopedSettlementAllowed(state,command))return false;
   // Historical opening dates need the complete close context. A scope supports
   // only the next business date; the server also validates canonical rows.
   if(command.type==='open'&&(!isReportDate(command.date)||scope.closedDates.length&&command.date<=scope.closedDates.at(-1)))return false;
@@ -60,6 +66,11 @@ export function scopedCommandAllowed(scope,state,command){
     if(scope.role!=='admin'||!validMenuPriceCommand(command)||!state.menu.some(row=>row.id===command.menuId))return false;
     if(command.type==='saveMenuPrice'&&command.effectiveFrom<calculationRuleMinimumDate(state,operationBusinessDate(state)))return false;
     if(command.type==='cancelMenuPrice'&&!pendingMenuPriceVersions(menuPriceBook(state,command.menuId)).some(row=>row.id===command.versionId))return false;
+  }
+  if(['saveCastRateSchedule','cancelCastRateSchedule'].includes(command.type)){
+    if(scope.role!=='admin'||!validCastRateCommand(command)||!state.cast.some(row=>row.id===command.castId))return false;
+    if(command.type==='saveCastRateSchedule'&&command.effectiveFrom<calculationRuleMinimumDate(state,operationBusinessDate(state)))return false;
+    if(command.type==='cancelCastRateSchedule'&&!pendingCastRateVersions(castRateBook(state,command.castId)).some(row=>row.id===command.versionId))return false;
   }
   // Hardware-confirmed multi-step settlement and names/notes for new customer
   // master records are outside this scoped mutation path.

@@ -4,6 +4,7 @@ import { getCastDutyProjection } from './cast-duty.mjs';
 import { getCloseAttendanceReview } from './close-review.mjs';
 import { summary } from './engine.mjs';
 import { roleAllowsCommand, roleGroupAllowed } from './role-policy.mjs';
+import {verifiedLiveScope} from './live-scope.mjs';
 
 const databaseName = 'np-pos.offline-workspace.v1';
 const bucket = 'workspaces';
@@ -148,11 +149,42 @@ export function createOfflineWorkspace({ uid, store, revision, state, savedAt })
   };
 }
 
+// A split-history workspace may never be reopened as a complete ordinary
+// state. Encrypt the whole minimal projection and its scope cursor. Do not
+// persist reports, drawer hints, customer names, or a full master snapshot.
+function scopedIdentity(record) {
+  return encoder.encode(JSON.stringify(['np-pos:offline:scope:v1',record.uid,record.store.id,record.store.role,
+    record.store.profileId ?? null,record.revision,record.savedAt]));
+}
+export async function sealScopedOfflineWorkspace(record,liveScope,historyRevision,key) {
+  if (!key || !record || record.store.profileId != null || !liveScope?.commands.includes('order')
+    || !Number.isSafeInteger(historyRevision) || historyRevision < 0 || historyRevision > record.revision) return null;
+  const {state,...identity}=record;
+  const scope={commands:['order'],closedDates:[],openingCashHints:[],omittedFields:['closedDays','customers.photo','customers.bottleKeeps.photo']};
+  if(!verifiedLiveScope({state,role:record.store.role,revision:record.revision,historyRevision,liveScope:scope}))return null;
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:scopedIdentity(identity)},key,
+    encoder.encode(JSON.stringify({state,scope,historyRevision})));
+  return {...identity,scopeVersion:1,sealedScope:{iv,ciphertext}};
+}
+export async function restoreScopedOfflineWorkspace(record,key) {
+  if(record?.scopeVersion!==1||!key||!record.sealedScope||record.state!==undefined)return null;
+  try{
+    const {iv,ciphertext}=record.sealedScope;
+    const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:scopedIdentity(record)},key,ciphertext);
+    const {state,scope,historyRevision}=JSON.parse(decoder.decode(clear));
+    const liveScope=verifiedLiveScope({state,role:record.store.role,revision:record.revision,historyRevision,liveScope:scope});
+    if(!liveScope||liveScope.commands.length!==1||liveScope.commands[0]!=='order'||liveScope.todayReport||liveScope.closedDates.length||liveScope.openingCashHints.length)return null;
+    return {state,liveScope,historyRevision};
+  }catch{return null;}
+}
+
 export function usableOfflineWorkspace(record, { uid, storeId, now }) {
   return record?.uid === uid && record.store?.id === storeId && operationalRoles.has(record.store.role)
     && Number.isSafeInteger(record.revision) && record.revision > 0 && Number.isSafeInteger(record.savedAt)
     && record.savedAt <= now && now < record.savedAt + offlineWorkspaceLifetime
-    && record.state?.day && ['tickets','tables','menu','cast','stock','movements','closedDays'].every((key) => Array.isArray(record.state[key]));
+    && (record.scopeVersion!==undefined ? record.scopeVersion===1&&record.state===undefined&&!!record.sealedScope
+      : record.state?.day && ['tickets','tables','menu','cast','stock','movements','closedDays'].every((key) => Array.isArray(record.state[key])));
 }
 
 export function openOfflineWorkspaceCache(indexedDB) {

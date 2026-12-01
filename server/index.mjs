@@ -1,7 +1,7 @@
 import {readClosedPeriod} from './closed-period.mjs';
 import {readInventoryLedger} from './inventory-ledger.mjs';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, compactClosedHistory, compactCustomerMedia, inspectClosedHistory, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,listAudit, listMembers, listStores, migrateState, readState, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
+import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, compactClosedHistory, compactCustomerMedia, inspectClosedHistory, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,readScopedPayrollRange,listAudit, listMembers, listStores, migrateState, readState, readScopedCustomerProfile, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
 import { changeGroupMember, createStoreGroup, inviteGroupMember, listStoreGroups, renameStoreGroup, revokeGroupInvite, setGroupStore } from './store-groups.mjs';
 import { maxStoreSnapshotBytes } from './state-storage.mjs';
 import { listSecurityEvents } from './security-events.mjs';
@@ -212,7 +212,7 @@ async function route(request, env, url) {
   }
   const overview = method === 'GET' && url.pathname === '/api/stores/overview';
   const groupMatch = /^\/api\/groups(?:\/([^/]+)(?:\/(stores|members|invites|security-audit)(?:\/([^/]+))?)?)?$/.exec(url.pathname);
-  const match = /^\/api\/stores(?:\/([^/]+)\/(state|events|commands|migrate|members|invites|audit|archive|ledger|inventory-ledger|security-audit|guide|line-notifications|settlement-facts)(?:\/([^/]+))?)?$/.exec(url.pathname);
+  const match = /^\/api\/stores(?:\/([^/]+)\/(state|events|commands|migrate|members|invites|audit|archive|ledger|inventory-ledger|security-audit|guide|line-notifications|settlement-facts|customer-profile)(?:\/([^/]+))?)?$/.exec(url.pathname);
   if (!overview && !match && !groupMatch) throw new ApiError(404, 'not-found', 'ページが見つかりません。');
   const actor = await firebaseActor(request, env);
   const db = env.DB.withSession?.('first-primary') ?? env.DB;
@@ -261,10 +261,14 @@ async function route(request, env, url) {
     if (method === 'POST' && id === 'test') return queueLineTest(db,env,actor,storeId);
   }
   if (section === 'settlement-facts' && method === 'GET' && !id) return readSettlementFacts(db,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')});
+  if(section==='customer-profile'&&method==='GET'&&!id)return readScopedCustomerProfile(db,actor,storeId,url.searchParams.get('customer'),sinceRevision(new URLSearchParams({since:url.searchParams.get('revision')??''})));
   if (section === 'archive' && method === 'GET') return listArchiveHistory(db,actor,storeId,archiveQuery(url.searchParams,id));
   if(section==='inventory-ledger'&&method==='GET'&&!id){
     const q=url.searchParams,number=key=>q.has(key)&&/^\d+$/.test(q.get(key))?Number(q.get(key)):q.has(key)?NaN:undefined;
     return readInventoryLedger(db,actor,storeId,{stockId:q.get('stock'),start:q.get('start'),end:q.get('end'),before:number('before')??null,revision:number('revision')??null,limit:number('limit')??30});
+  }
+  if(section==='ledger'&&method==='GET'&&id==='payroll-range'){
+    const q=url.searchParams;return readScopedPayrollRange(db,actor,storeId,{start:q.get('start'),end:q.get('end'),kind:q.get('kind')??'all'});
   }
   if(section==='ledger'&&method==='GET'&&id==='period'){
     const q=url.searchParams;return readClosedPeriod(db,actor,storeId,{start:q.get('start'),end:q.get('end'),revision:ledgerQuery(q,id).revision??null});

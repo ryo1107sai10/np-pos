@@ -1,6 +1,6 @@
-import {ApiError} from './policy.mjs';
-import {prepared} from './db-queries.mjs';
-import {isCustomerPhoto,customerPhotoMax} from '../docs/customers.mjs';
+import {ApiError,requireCondition} from './policy.mjs';
+import {prepared,readRows} from './db-queries.mjs';
+import {isAssignedCustomer,isCustomerPhoto,customerPhotoMax} from '../docs/customers.mjs';
 
 // A photo is a single bounded data URL. Bottle keeps do not have stable IDs,
 // so their slot is the current array ordinal (the profile has slot -1).
@@ -87,20 +87,62 @@ export function decodeCustomerMedia(customers,rawRows,{omit=false}={}){
   return {...metadata(customers,refs,rows,omit),projected};
 }
 
-export function preserveCustomerMedia(customers,previous){
+export function preserveCustomerMedia(customers,previous,{editCustomerId=null}={}){
   const refs=previous?.mediaRefs;if(previous?.mediaOmitted!==true||!(refs instanceof Map))throw scopeError();
-  const seen=new Set();
+  if(editCustomerId!==null&&!validId(editCustomerId))throw scopeError();
+  const editing=editCustomerId!==null;
+  // The hot order path retains the immutable reference map; only an actual
+  // profile edit rebuilds it. Every omitted reference is still checked.
+  const seen=new Set(),nextRefs=editing?new Map():refs,editedRows=new Map();let edited=false;
   const stripped=mapCustomers(customers,(value,id,slot)=>{
     const identity=key(id,slot),ref=refs.get(identity);
+    // Only a single hydrated customer may change photo-bearing bottle ordinals.
+    // The caller fences the exact parent snapshot and authorizes this ID.
+    if(id===editCustomerId){
+      edited=true;
+      if(!own(value,'photo')||value.photo===undefined||value.photo==='')return value;
+      if(!validPhoto(value.photo))throw scopeError();
+      const length=value.photo.length;
+      nextRefs.set(identity,{id,slot,length});
+      editedRows.set(identity,[id,slot,value.photo]);
+      return {...value,photo:photoRef(length)};
+    }
     if(ref){
       if(!own(value,'photo')||value.photo!==''||slot>=0&&JSON.stringify(value)!==ref.bottleWithoutPhoto)throw scopeError();
-      seen.add(identity);return {...value,photo:photoRef(ref.length)};
+      seen.add(identity);if(editing)nextRefs.set(identity,ref);return {...value,photo:photoRef(ref.length)};
     }
     if(own(value,'photo')&&value.photo!==undefined&&value.photo!=='')throw scopeError();
     return value;
   },scopeError);
-  if(seen.size!==refs.size)throw scopeError();
-  return metadata(stripped,refs,new Map(),true);
+  if(editing?(!edited||[...refs].some(([identity,ref])=>ref.id!==editCustomerId&&!seen.has(identity))):seen.size!==refs.size)throw scopeError();
+  return {...metadata(stripped,nextRefs,editedRows,true),...(editCustomerId!==null&&{mediaEditCustomerId:editCustomerId})};
+}
+
+// Do not fetch any other customer's photographs or a historical ledger. The
+// single-row target plus role and store revision must still match the parent
+// snapshot. Every referenced ordinal is checked, including absent/extra rows.
+export async function readScopedCustomerMedia(db,actor,storeId,current,customerId){
+  const {state,storage,revision,role,profileId}=current;
+  requireCondition(validId(customerId)&&storage?.mediaNormalized&&storage.mediaOmitted&&['admin','manager'].includes(role)&&!profileId,409,'customer-media-scope','顧客画像の保存方式を確認してください。');
+  const customer=state.customers?.find(row=>row.id===customerId);
+  requireCondition(customer,404,'customer-not-found','顧客が見つかりません。');
+  requireCondition(role==='admin'||isAssignedCustomer(state,customer,actor.uid),403,'forbidden','担当の顧客を選んでください。');
+  const rows=await readRows(db,`SELECT s.id,h.slot,h.payload FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role=?
+     LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid
+     LEFT JOIN np_customer_media h ON h.store_id=s.id AND h.customer_id=?
+     WHERE s.id=? AND s.revision=? AND p.profile_id IS NULL ORDER BY h.slot`,actor.uid,role,customerId,storeId,revision);
+  requireCondition(rows.length>0,409,'revision-conflict','顧客情報が更新されました。最新の内容をご確認ください。');
+  const result=structuredClone(customer),refs=[...storage.mediaRefs.values()].filter(ref=>ref.id===customerId),seen=new Set();
+  for(const row of rows){
+    if(row.slot===null&&row.payload===null)continue;
+    const ref=storage.mediaRefs.get(key(customerId,row.slot));
+    if(!ref||seen.has(row.slot)||!validPhoto(row.payload)||row.payload.length!==ref.length)throw invalid();
+    const value=row.slot===-1?result:result.bottleKeeps?.[row.slot];
+    if(!value||value.photo!=='')throw invalid();
+    value.photo=row.payload;seen.add(row.slot);
+  }
+  if(seen.size!==refs.length)throw invalid();
+  return result;
 }
 
 export const customerMediaBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${customerMediaManifestPrefix.length})='NP-POS-SECTIONS-V4'||char(10))`;
@@ -120,12 +162,31 @@ function batches(rows){
 // and the store revision. Omitted media is not rewritten or deleted.
 export function writeCustomerMediaStatements(db,storeId,storage,previousStorage,revision,condition,conditionArgs){
   if(!storage?.mediaNormalized){if(previousStorage?.mediaNormalized)throw scopeError();return [];}
-  if(storage.mediaOmitted){if(!previousStorage?.mediaOmitted||storage.mediaCount!==previousStorage.mediaCount||storage.mediaBytes!==previousStorage.mediaBytes)throw scopeError();return [];}
-  if(previousStorage?.mediaOmitted)throw scopeError();
-  const before=previousStorage?.mediaRows??new Map(),after=storage.mediaRows;
-  if(!(after instanceof Map)||after.size!==storage.mediaCount)throw invalid();
-  const deleted=[...before].filter(([id])=>!after.has(id)).map(([,row])=>row.slice(0,2));
-  const updated=[...after].filter(([id,row])=>row[2]!==before.get(id)?.[2]).map(([,row])=>row);
+  let deleted,updated;
+  if(storage.mediaOmitted){
+    if(!previousStorage?.mediaOmitted)throw scopeError();
+    const id=storage.mediaEditCustomerId;
+    if(id===undefined){
+      if(storage.mediaCount!==previousStorage.mediaCount||storage.mediaBytes!==previousStorage.mediaBytes)throw scopeError();
+      return [];
+    }
+    if(!validId(id)||!(storage.mediaRows instanceof Map))throw scopeError();
+    const before=previousStorage.mediaRefs,after=storage.mediaRefs;
+    for(const [identity,ref] of before)if(ref.id!==id&&after.get(identity)!==ref)throw scopeError();
+    for(const [identity,ref] of after)if(ref.id!==id&&before.get(identity)!==ref)throw scopeError();
+    const targetRefs=[...after].filter(([,ref])=>ref.id===id);
+    if(targetRefs.length!==storage.mediaRows.size||targetRefs.some(([identity,ref])=>{
+      const row=storage.mediaRows.get(identity);return !row||row[0]!==id||row[1]!==ref.slot||!validPhoto(row[2])||row[2].length!==ref.length;
+    }))throw invalid();
+    deleted=[...before].filter(([identity,ref])=>ref.id===id&&!after.has(identity)).map(([,ref])=>[id,ref.slot]);
+    updated=[...storage.mediaRows.values()];
+  }else{
+    if(previousStorage?.mediaOmitted)throw scopeError();
+    const before=previousStorage?.mediaRows??new Map(),after=storage.mediaRows;
+    if(!(after instanceof Map)||after.size!==storage.mediaCount)throw invalid();
+    deleted=[...before].filter(([id])=>!after.has(id)).map(([,row])=>row.slice(0,2));
+    updated=[...after].filter(([id,row])=>row[2]!==before.get(id)?.[2]).map(([,row])=>row);
+  }
   const statements=[];
   for(const batch of batches(deleted))statements.push(prepared(db,`DELETE FROM np_customer_media WHERE store_id=? AND EXISTS (SELECT 1 FROM json_each(?) j WHERE json_extract(j.value,'$[0]')=customer_id AND json_extract(j.value,'$[1]')=slot) AND ${condition}`,storeId,batch,...conditionArgs));
   for(const batch of batches(updated))statements.push(prepared(db,`INSERT INTO np_customer_media(store_id,customer_id,slot,payload) SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?) WHERE ${condition}${previousStorage?.mediaNormalized?' ON CONFLICT(store_id,customer_id,slot) DO UPDATE SET payload=excluded.payload':''}`,storeId,batch,...conditionArgs));
