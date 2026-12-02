@@ -54,3 +54,32 @@ NEXT-IMPLEMENTATION.md の P0-1（保存の長期拡張）に対する次の段�
   先行して読める状態にしてから行う。
 - `movementLedgerStatements` の compareFields 前方追加判定は全量保存専用。
   追記保存では movementCount をフェンスにした専用ステートメントを使う。
+
+## 段階2の実施記録（2026-12-02）
+
+- スナップショット読取りに台帳行の UNION ブランチを追加（projection フェンス
+  一致時のみ、マニフェストの外部エントリがある店舗だけが対象）。通常読取り・
+  定期自動延長・ゲスト注文の3経路すべてに配線した。
+- 移行操作 `compact-inventory`（POST /ledger/inventory）を追加。所有者のみ・
+  閉店中・V5（項目別保存）店舗のみ。事前確認（inspect）にも適合可否と
+  件数・容量を出す。管理画面（保存方式パネル）からも実行できる。
+- 保存時の台帳整合: 外部化済み店舗ではセクション断片で movements の変化を
+  検出できないため、`movementLedgerStatements` は再構成済み state の厳密比較で
+  「変更なし／前方追加」を判定し、それ以外は全量再構築へ倒す。
+- live-scope（分割営業）は従来どおり movements を全量読む（省略しない）。
+  省略読取りと追記専用保存は保存層の機能として残し、将来の在庫省略スコープで使う。
+- 検証: 統合テスト `server/inventory-compact.test.mjs` 3件（移行の所有者限定・
+  無損失・冪等、移行後の注文追記と台帳整合、V5未満の拒否）。全件 737 件 pass。
+## 段階3の実施記録（2026-12-02）
+
+- 日次バックアップ: 外部エントリを持つ店舗に限り、`np_inventory_items` /
+  `np_inventory_movements` / `np_inventory_projection` を正本行として含める
+  （`inventoryLedgerBackupCondition` でゲート）。非外部化店舗の行は従来どおり
+  射影として扱い、バックアップには含めない。
+- 復元: 外部化店舗はバックアップの台帳行を decode で照合（バイト数・件数）し、
+  projection フェンス（source_revision・supported・movement_count）まで確認して
+  そのまま保持する。非外部化店舗は従来どおり state から再構築する。
+- 検証: `daily-backup.test.mjs` に V6 往復テストを追加（暗号化バックアップ →
+  復元で台帳行・state・projection が完全一致）。全件 738 件 pass。
+- これで段階1〜3が揃い、移行操作を実店舗で使う前提条件は満たされた。
+  実店舗での実行は所有者の判断と本番切替手順の中で行うこと。

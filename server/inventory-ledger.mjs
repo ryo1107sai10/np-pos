@@ -13,6 +13,20 @@ const itemTable={name:'np_inventory_items',columns:['stock_id','archived','ordin
 const movementTable={name:'np_inventory_movements',columns:['movement_id','stock_id','ordinal','business_date','recorded_at','kind','quantity_micros','unit_cost_micros','value_change_micros','cost_micros','ticket_id','source_line_id','reverses_id','payload']};
 export const inventoryLedgerTables={items:itemTable,movements:movementTable};
 const projectionTable='np_inventory_projection';
+export const inventoryLedgerRowKind='inventory-ledger';
+// Snapshot branch for stores whose manifest externalized the movements array
+// (V6): the ledger rows are canonical only while the projection fence matches
+// the store revision, and the manifest marker keeps non-externalized stores
+// from paying for the join. position carries the ordinal (oldest-first).
+export function inventoryLedgerReadSql(columns,condition='1'){
+ return `UNION ALL SELECT ${columns},NULL AS section,h.ordinal AS position,h.payload AS payload,'${inventoryLedgerRowKind}' AS row_kind FROM access a JOIN ${movementTable.name} h ON h.store_id=a.id AND (${condition}) AND a.inventory_source_revision=a.revision AND a.inventory_supported=1 AND a.inventory_format=1 WHERE EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND marker.payload LIKE '%"external":"inventory-ledger"%')`;
+}
+export function inventoryLedgerSqliteRows(sqlite,storeId){
+ return sqlite.prepare(`SELECT payload FROM ${movementTable.name} WHERE store_id=? ORDER BY ordinal`).all(storeId).map(row=>({row_kind:inventoryLedgerRowKind,payload:row.payload}));
+}
+// Daily backups carry the ledger rows only for stores whose manifest has the
+// external entry; every other store's rows remain a rebuildable projection.
+export const inventoryLedgerBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND marker.payload LIKE '%"external":"inventory-ledger"%')`;
 // Preserve the engine's six decimal places without JS integer overflow. Large
 // costs/values are exact signed decimal-unit strings; unsupported legacy
 // precision remains in the original payload rather than being rounded silently.
@@ -59,6 +73,22 @@ function prefixAppend(before,after){
 }
 function marker(db,storeId,revision,ledgerRevision,supported,itemCount,movementCount,condition,args){return prepared(db,`INSERT INTO ${projectionTable} (store_id,source_revision,ledger_revision,format_version,supported,item_count,movement_count)
  SELECT ?,?,?,?,?,?,? WHERE ${condition} ON CONFLICT(store_id) DO UPDATE SET source_revision=excluded.source_revision,ledger_revision=excluded.ledger_revision,format_version=excluded.format_version,supported=excluded.supported,item_count=excluded.item_count,movement_count=excluded.movement_count`,storeId,revision,ledgerRevision,format,supported?1:0,itemCount,movementCount,...args);}
+function incrementalStatements(db,storeId,condition,args,revision,oldItems,newItems,oldMoves,newMoves){
+ const changed=newItems.filter((value,i)=>!same(value,oldItems[i]));const movements=[];
+ const stockIds=new Set(newItems.map(row=>row[0])),newIds=new Map();
+ for(const [index,movement] of [...newMoves.slice(0,newMoves.length-oldMoves.length)].reverse().entries()){
+  const row=movementRow(movement,oldMoves.length+index);check(stockIds.has(row[1])&&!newIds.has(row[0]));
+  if(movement.reversesId)check((newIds.get(movement.reversesId)??oldMoves.find(m=>m.id===movement.reversesId)?.stockId)===row[1]);
+  newIds.set(row[0],row[1]);movements.push(row);
+ }
+ return [...statementsForRows(db,storeId,itemTable,changed,condition,args,true),...statementsForRows(db,storeId,movementTable,movements,condition,args),marker(db,storeId,revision,revision,true,newItems.length,newMoves.length,condition,args)];
+}
+function rebuildStatements(db,storeId,next,revision,condition,args){
+ const normalized=normalizeInventoryLedger(next);
+ const statements=[prepared(db,`DELETE FROM ${movementTable.name} WHERE store_id=? AND ${condition}`,storeId,...args),prepared(db,`DELETE FROM ${itemTable.name} WHERE store_id=? AND ${condition}`,storeId,...args)];
+ if(normalized){statements.push(...statementsForRows(db,storeId,itemTable,normalized.items,condition,args),...statementsForRows(db,storeId,movementTable,normalized.movements,condition,args));}
+ statements.push(marker(db,storeId,revision,revision,Boolean(normalized),normalized?.items.length??0,normalized?.movements.length??0,condition,args));return statements;
+}
 // Incremental for normal prepend-only orders: stable oldest-first canonical
 // chunks prove previous movement content is unchanged, independent of a
 // caller's command type. Structural stock changes rebuild the projection.
@@ -66,6 +96,24 @@ export function movementLedgerStatements(db,storeId,next,previous,storage,previo
  const old=previousStorage?.inventoryLedger;
  const fresh=old?.sourceRevision===revision-1&&old.format===format&&Number.isSafeInteger(old.ledgerRevision)&&[0,1].includes(old.supported);
  const fields=storage.compareFields??storage.fields??new Map(),before=previousStorage?.compareFields??previousStorage?.fields??new Map();
+ if(previousStorage?.inventoryNormalized===true){
+  // Section pieces no longer carry movements, so the piece comparisons below
+  // cannot see movement changes. Decide from the reconstructed state instead:
+  // the previous movements were rebuilt from these very ledger rows under the
+  // projection fence, so an exact state comparison is the append proof.
+  if(fresh){
+   const stockSame=['stock','archivedStock'].every(key=>samePieces(fields.get(key),before.get(key)));
+   if(stockSame&&same(previous.movements,next.movements))return [prepared(db,`UPDATE ${projectionTable} SET source_revision=? WHERE store_id=? AND ${condition}`,revision,storeId,...args)];
+   if(old.supported===1)try{
+    const oldItems=items(previous),newItems=items(next),oldMoves=previous.movements,newMoves=next.movements;
+    const sameLayout=oldItems.length===newItems.length&&oldItems.every((value,i)=>value.slice(0,3).every((cell,j)=>cell===newItems[i][j]));
+    const append=newMoves.length>=oldMoves.length&&same(oldMoves,newMoves.slice(newMoves.length-oldMoves.length));
+    if(sameLayout&&append&&old.itemCount===oldItems.length&&old.movementCount===oldMoves.length)
+     return incrementalStatements(db,storeId,condition,args,revision,oldItems,newItems,oldMoves,newMoves);
+   }catch(error){if(error.message!=='unsupported-inventory-ledger')throw error;}
+  }
+  return rebuildStatements(db,storeId,next,revision,condition,args);
+ }
  const unchanged=fresh&&['stock','archivedStock','movements'].every(key=>samePieces(fields.get(key),before.get(key)));
  if(unchanged)return [prepared(db,`UPDATE ${projectionTable} SET source_revision=? WHERE store_id=? AND ${condition}`,revision,storeId,...args)];
  if(fresh&&old.supported===1)try{
@@ -74,20 +122,10 @@ export function movementLedgerStatements(db,storeId,next,previous,storage,previo
   const added=newMoves.length-oldMoves.length;
   const append=added===0&&samePieces(before.get('movements'),fields.get('movements'))||added>0&&prefixAppend(before.get('movements'),fields.get('movements'));
   if(sameLayout&&append&&old.itemCount===oldItems.length&&old.movementCount===oldMoves.length){
-   const changed=newItems.filter((value,i)=>!same(value,oldItems[i]));const movements=[];
-   const stockIds=new Set(newItems.map(row=>row[0])),newIds=new Map();
-   for(const [index,movement] of [...newMoves.slice(0,added)].reverse().entries()){
-    const row=movementRow(movement,oldMoves.length+index);check(stockIds.has(row[1])&&!newIds.has(row[0]));
-    if(movement.reversesId)check((newIds.get(movement.reversesId)??oldMoves.find(m=>m.id===movement.reversesId)?.stockId)===row[1]);
-    newIds.set(row[0],row[1]);movements.push(row);
-   }
-   return [...statementsForRows(db,storeId,itemTable,changed,condition,args,true),...statementsForRows(db,storeId,movementTable,movements,condition,args),marker(db,storeId,revision,revision,true,newItems.length,newMoves.length,condition,args)];
+   return incrementalStatements(db,storeId,condition,args,revision,oldItems,newItems,oldMoves,newMoves);
   }
  }catch(error){if(error.message!=='unsupported-inventory-ledger')throw error;}
- const normalized=normalizeInventoryLedger(next);
- const statements=[prepared(db,`DELETE FROM ${movementTable.name} WHERE store_id=? AND ${condition}`,storeId,...args),prepared(db,`DELETE FROM ${itemTable.name} WHERE store_id=? AND ${condition}`,storeId,...args)];
- if(normalized){statements.push(...statementsForRows(db,storeId,itemTable,normalized.items,condition,args),...statementsForRows(db,storeId,movementTable,normalized.movements,condition,args));}
- statements.push(marker(db,storeId,revision,revision,Boolean(normalized),normalized?.items.length??0,normalized?.movements.length??0,condition,args));return statements;
+ return rebuildStatements(db,storeId,next,revision,condition,args);
 }
 export function rebuildInventoryLedger(sqlite,storeId,state,revision){
  if(revision===0)return;

@@ -10,11 +10,11 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { backupColumns, backupPath, decryptBackupPart, importBackupKey, maxEncryptedBackupPartBytes } from './backup-format.mjs';
 import { d1RestoreStatements } from './restore-drill.mjs';
-import { decodeStoreSections,isNormalizedManifest,isMediaNormalizedManifest,normalizedHistorySqliteRows } from './state-storage.mjs';
+import { decodeStoreSections,isNormalizedManifest,isMediaNormalizedManifest,isInventoryExternalizedManifest,normalizedHistorySqliteRows } from './state-storage.mjs';
 import {customerMediaSqliteRows,customerMediaTable} from './customer-media.mjs';
 import { rebuildArchiveIndex } from './archive-history.mjs';
 import { rebuildClosedLedger } from './closed-ledger.mjs';
-import {rebuildInventoryLedger} from './inventory-ledger.mjs';
+import {rebuildInventoryLedger,inventoryLedgerSqliteRows} from './inventory-ledger.mjs';
 
 const schemaPath = new URL('./schema.sql',import.meta.url);
 const groupTables = new Set(['np_groups','np_group_members','np_group_invites']);
@@ -62,7 +62,7 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     }
     statements.get(table).run(...row);
   };
-  let snapshotRows = 0, normalizedRows = 0, mediaCount=0;
+  let snapshotRows = 0, normalizedRows = 0, mediaCount=0, inventoryBackupRows=0;
   let expectedRevision = 1;
   let ledgerStarted = false;
   let groupId = null;
@@ -84,7 +84,7 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
           groupRows.push([first,second]);
           if (!groups.has(groupId)) insert(first,second);
         } else insert(first,second);
-        snapshotRows++;if(first.startsWith('np_closed_ledger_'))normalizedRows++;if(first===customerMediaTable)mediaCount++;
+        snapshotRows++;if(first.startsWith('np_closed_ledger_'))normalizedRows++;if(first===customerMediaTable)mediaCount++;if(first.startsWith('np_inventory_'))inventoryBackupRows++;
       } else {
         ledgerStarted = true;
         if (!Array.isArray(first) || first[0] !== storeId || first[5] !== expectedRevision
@@ -114,9 +114,11 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     if(Boolean(normalizedRows)!==normalized)throw new Error('Backup closed-history format mismatch');
     const mediaNormalized=isMediaNormalizedManifest(chunks[0]?.payload);
     if(mediaCount&&!mediaNormalized)throw new Error('Backup customer-media format mismatch');
+    const inventoryExternalized=isInventoryExternalizedManifest(chunks[0]?.payload);
+    if((inventoryBackupRows>0)!==inventoryExternalized)throw new Error('Backup inventory-ledger format mismatch');
     const ledger=normalized?sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(storeId):null;
-    const {state} = decodeStoreSections(chunks,sections,manifest.revision,normalized?{historyRows:normalizedHistorySqliteRows(sqlite,storeId),
-      ...(mediaNormalized&&{mediaRows:customerMediaSqliteRows(sqlite,storeId)}),ledgerSourceRevision:ledger?.source_revision,ledgerFormat:ledger?.format_version,ledgerOmittedDays:ledger?.omitted_days,allowLargeRestore:true}:undefined);
+    const {state,storage:restoredStorage} = decodeStoreSections(chunks,sections,manifest.revision,normalized?{historyRows:normalizedHistorySqliteRows(sqlite,storeId),
+      ...(mediaNormalized&&{mediaRows:customerMediaSqliteRows(sqlite,storeId)}),...(inventoryExternalized&&{inventoryRows:inventoryLedgerSqliteRows(sqlite,storeId)}),ledgerSourceRevision:ledger?.source_revision,ledgerFormat:ledger?.format_version,ledgerOmittedDays:ledger?.omitted_days,allowLargeRestore:true}:undefined);
     if (!state?.day?.date || !['tables','tickets','closedDays','stock'].every((key)=>Array.isArray(state[key]))) {
       throw new Error('The restored business snapshot is invalid');
     }
@@ -126,7 +128,19 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     // Preserve the rows exactly and invalidate old history cursors on recovery.
     if(normalized)sqlite.prepare('UPDATE np_closed_ledger_projection SET ledger_revision=source_revision WHERE store_id=?').run(storeId);
     else rebuildClosedLedger(sqlite,storeId,state,manifest.revision);
-    rebuildInventoryLedger(sqlite,storeId,state,manifest.revision);
+    if(inventoryExternalized){
+      // V6 ledger rows are canonical backup content too: the decode above has
+      // already verified their bytes and count against the manifest entry.
+      // Only the projection fence remains to be checked before preserving them.
+      const projection=sqlite.prepare('SELECT * FROM np_inventory_projection WHERE store_id=?').get(storeId);
+      if(!projection||projection.source_revision!==manifest.revision||projection.supported!==1||projection.format_version!==1||projection.movement_count!==restoredStorage?.inventoryCount)
+        throw new Error('Backup inventory ledger does not match the completed manifest');
+    }else{
+      sqlite.prepare('DELETE FROM np_inventory_movements WHERE store_id=?').run(storeId);
+      sqlite.prepare('DELETE FROM np_inventory_items WHERE store_id=?').run(storeId);
+      sqlite.prepare('DELETE FROM np_inventory_projection WHERE store_id=?').run(storeId);
+      rebuildInventoryLedger(sqlite,storeId,state,manifest.revision);
+    }
   }
   // Fence instructions captured before recovery without modifying canonical state, revision, or audit history.
   sqlite.prepare('UPDATE np_stores SET refund_approval_not_before=? WHERE id=?').run(Math.max(Date.now(),manifest.capturedAt),storeId);
