@@ -131,3 +131,9 @@ test('register close export keeps the business date separate from the JST timest
   assert.match(daily,new RegExp(`data-action="report-day" data-id="${date}"`));
   assert.doesNotMatch(renderReport('reports',state,api),/data-register-audit/);
 });
+
+test('cash report with no movements shows the empty state without undefined text', () => {
+  const html = renderReport('cash', open(), api);
+  assert.match(html, /入出金の記録はありません/);
+  assert.doesNotMatch(html, /undefined/);
+});
