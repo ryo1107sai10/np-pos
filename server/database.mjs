@@ -30,7 +30,7 @@ import { verifyAuditPage } from './audit-integrity.mjs';
 import { decodeStoreSections, encodeStoreSections, normalizedHistoryReadSql, storeStorageUsage, maxFullStateBytes, storageUsageFromManifest, normalizedSectionManifestPrefix, normalizedMarkerMatchSql, isNormalizedManifest } from './state-storage.mjs';
 import { appendArchiveIndexStatements,archiveIndexStatements,readArchive } from './archive-history.mjs';
 import {appendClosedLedgerStatements,closedLedgerStatements,readClosedLedger} from './closed-ledger.mjs';
-import {movementLedgerStatements} from './inventory-ledger.mjs';
+import {movementLedgerStatements,inventoryLedgerReadSql,inventoryLedgerRowKind} from './inventory-ledger.mjs';
 import {readScopedRegisterHeader,readScopedCashHeader,scopedRegisterReplacementStatements} from './scoped-register.mjs';
 import {customerMediaReadSql,customerMediaRowKind,readScopedCustomerMedia,writeCustomerMediaStatements} from './customer-media.mjs';
 import {canUseLiveScope,verifyScopedCommand,scopeFacts,scopedOpenContext,scopedCommandsFor,scopedOmissions,projectScopedState,liveScopeThreshold} from './live-scope.mjs';
@@ -332,10 +332,11 @@ export async function revokeInvite(db, actor, storeId, inviteId) {
 
 const inventoryMetadata='i.source_revision AS inventory_source_revision,i.ledger_revision AS inventory_ledger_revision,i.format_version AS inventory_format,i.supported AS inventory_supported,i.item_count AS inventory_item_count,i.movement_count AS inventory_movement_count';
 const inventoryColumns='a.inventory_source_revision,a.inventory_ledger_revision,a.inventory_format,a.inventory_supported,a.inventory_item_count,a.inventory_movement_count';
-function storedState(rows, revision, {omitExternalHistory=false,omitCustomerMedia=false}={}) {
+function storedState(rows, revision, {omitExternalHistory=false,omitCustomerMedia=false,omitInventoryLedger=false}={}) {
   const legacyRows = rows.filter(({section,position,row_kind})=>row_kind==null&&section === null && position != null);
   const sectionRows = rows.filter(({section,row_kind})=>row_kind==null&&section !== null && section !== undefined);
-  const stored=decodeStoreSections(legacyRows,sectionRows,revision,{omitExternalHistory:omitExternalHistory&&isNormalizedManifest(legacyRows[0]?.payload),omitCustomerMedia,historyRows:rows.filter(row=>row.row_kind!=null&&row.row_kind!==customerMediaRowKind),mediaRows:rows.filter(row=>row.row_kind===customerMediaRowKind),
+  const stored=decodeStoreSections(legacyRows,sectionRows,revision,{omitExternalHistory:omitExternalHistory&&isNormalizedManifest(legacyRows[0]?.payload),omitCustomerMedia,historyRows:rows.filter(row=>row.row_kind!=null&&row.row_kind!==customerMediaRowKind&&row.row_kind!==inventoryLedgerRowKind),mediaRows:rows.filter(row=>row.row_kind===customerMediaRowKind),
+    inventoryRows:rows.filter(row=>row.row_kind===inventoryLedgerRowKind).sort((a,b)=>a.position-b.position),omitInventory:omitInventoryLedger,
     ledgerSourceRevision:rows[0]?.ledger_source_revision,ledgerFormat:rows[0]?.ledger_format,ledgerOmittedDays:rows[0]?.ledger_omitted_days});
   if(stored?.storage){
     stored.storage.archiveSourceRevision=rows[0]?.archive_source_revision;
@@ -349,7 +350,7 @@ function storedState(rows, revision, {omitExternalHistory=false,omitCustomerMedi
   return stored;
 }
 
-function snapshotStatement(db, actor, storeId, since = null, pendingOperation = null, afterFailedWrite = false,{omitExternalHistory=false,omitCustomerMedia=false,allowLiveScope=false,selectLargeScope=false}={}) {
+function snapshotStatement(db, actor, storeId, since = null, pendingOperation = null, afterFailedWrite = false,{omitExternalHistory=false,omitCustomerMedia=false,omitInventoryLedger=false,allowLiveScope=false,selectLargeScope=false}={}) {
   // Both formats and the authorization decision share a single SQL read snapshot.
   // Unchanged polls do not join the section payloads at all.
   // An operation's deduplication record and any intervening-order count can be
@@ -384,7 +385,8 @@ function snapshotStatement(db, actor, storeId, since = null, pendingOperation = 
       AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?) AND a.history_read_only=0
     ${omitExternalHistory?'':normalizedHistoryReadSql(columns,gate)}
     ${omitCustomerMedia?'':customerMediaReadSql(columns,gate)}
-    ORDER BY section,position`, ...values,actor.uid,...(pendingOperation?[pendingOperation.operationId]:[]),storeId,since,since,since,since,...(omitExternalHistory?[]:Array(8).fill(since)),...(omitCustomerMedia?[]:Array(2).fill(since)));
+    ${omitInventoryLedger?'':inventoryLedgerReadSql(columns,gate)}
+    ORDER BY section,position`, ...values,actor.uid,...(pendingOperation?[pendingOperation.operationId]:[]),storeId,since,since,since,since,...(omitExternalHistory?[]:Array(8).fill(since)),...(omitCustomerMedia?[]:Array(2).fill(since)),...(omitInventoryLedger?[]:Array(2).fill(since)));
 }
 
 function parseSnapshot(rows, since, pendingOperation,options={}) {
@@ -528,7 +530,7 @@ async function scheduledExtensionSnapshot(db, storeId, {omitHistory=true}={}) {
   const rows = await readRows(db, `WITH access AS (SELECT s.id,s.revision,${metadata} FROM np_stores s ${joins} WHERE s.id=?)
     SELECT ${columns},NULL AS section,c.position,c.payload,NULL AS row_kind FROM access a JOIN np_state_chunks c ON c.store_id=a.id
     UNION ALL SELECT ${columns},c.section,c.position,c.payload,NULL AS row_kind FROM access a JOIN np_state_sections c ON c.store_id=a.id
-    ${omitHistory?'':normalizedHistoryReadSql(columns)+customerMediaReadSql(columns)} ORDER BY section,position`,storeId);
+    ${omitHistory?'':normalizedHistoryReadSql(columns)+customerMediaReadSql(columns)} ${inventoryLedgerReadSql(columns)} ORDER BY section,position`,storeId);
   if (!rows.length) return null;
   const revision = rows[0].revision;
   const current={...storedState(rows,revision,{omitExternalHistory:omitHistory,omitCustomerMedia:omitHistory}),revision,role:'admin',historyRevision:rows[0].ledger_revision};
@@ -804,6 +806,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   const wantsPatch=canRebaseOrder&&liveOrderPatch===true&&Number.isSafeInteger(historyRevision)&&historyRevision>=0;
   const wantsScope=operation==='command'&&liveScope===true;
   const compactingMedia=operation==='compact-media',compactingEntities=operation==='compact-entities',compactingScoped=compactingMedia||compactingEntities;
+  const compactingInventory=operation==='compact-inventory';
   const patchOptions={omitExternalHistory:wantsPatch||wantsScope||compactingScoped,omitCustomerMedia:wantsScope||compactingEntities,allowLiveScope:wantsScope||compactingScoped};
   // Scope orders formerly loaded every complete live snapshot concurrently,
   // and then loaded it again after waiting. Authorize membership with a
@@ -831,7 +834,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   const recorded = Object.hasOwn(current,'recorded') ? current.recorded : await operationLog(db, storeId, operationId);
   // Acknowledging a committed retry uses the operator's current store read access.
   if (!recorded || recorded.actor_uid !== actor.uid) {
-    if (operation === 'migrate'||operation === 'compact-history'||compactingScoped) adminRequired(current);
+    if (operation === 'migrate'||operation === 'compact-history'||compactingScoped||compactingInventory) adminRequired(current);
     else verifyCommand(current.role, value, current.state, current.profileId);
   }
   const fingerprint = await getFingerprint(operation, value);
@@ -846,7 +849,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     if(scheduled&&current.storage.mediaNormalized){const counts=await resultRow(db,`SELECT COUNT(h.slot) AS count,COALESCE(SUM(h.byte_count),0) AS bytes FROM np_stores s LEFT JOIN np_customer_media h ON h.store_id=s.id WHERE s.id=? AND s.revision=? GROUP BY s.id`,storeId,current.revision);
       requireCondition(counts?.count===current.storage.mediaCount&&counts?.bytes===current.storage.mediaBytes,503,'customer-media-incomplete','顧客画像の保存件数または容量が一致しません。');}
   }
-  if(operation==='compact-history'||compactingScoped){
+  if(operation==='compact-history'||compactingScoped||compactingInventory){
     const store=adminRequired(memberRequired(await findMembership(db,actor,storeId)));
     requireCondition(store.owner_uid===actor.uid,403,'forbidden','店舗作成者のみ保存方式を切り替えられます。');
     requireCondition(store.revision===current.revision&&current.revision===expectedRevision,409,'revision-conflict','最新版を再取得してください。');
@@ -857,6 +860,8 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     }else if(compactingMedia){
       requireCondition(scoped&&canUseLiveScope(current)&&!current.storage.mediaNormalized,409,'media-compaction-unavailable','締め済み履歴を分割保存済みで営業を閉店した店舗のみ、画像保存方式を変更できます。');
       await scopeFacts(db,actor,storeId,current);
+    }else if(compactingInventory){
+      requireCondition(current.storage?.entityNormalized===true&&current.storage?.inventoryNormalized!==true,409,'inventory-compaction-unavailable','個別レコード保存方式の店舗のみ、在庫台帳の保存方式を変更できます。');
     }else requireCondition(current.storage?.format!==3,409,'history-already-compacted','すでに締め済み履歴は分割保存されています。');
   }
   // Recovery fence is database metadata, not part of the verified business snapshot.
@@ -936,6 +941,8 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     next={...current.state};event={action:'compactStateEntities',businessDate:next.day.date,target:{kind:'store',id:storeId,label:'個別レコード保存方式'},before:{format:4},after:{format:5},reason:value.reason};
   }else if(compactingMedia){
     next={...current.state};event={action:'compactCustomerMedia',businessDate:next.day.date,target:{kind:'store',id:storeId,label:'顧客画像の保存方式'},before:{format:3},after:{format:4},reason:value.reason};
+  }else if(compactingInventory){
+    next={...current.state};event={action:'compactInventoryLedger',businessDate:next.day.date,target:{kind:'store',id:storeId,label:'在庫台帳の保存方式'},before:{format:current.storage?.format},after:{format:3,movements:next.movements.length},reason:value.reason};
   }else {
     delete current.state.auditLog;
     const openContext=scoped&&value.type==='open'?await scopedOpenContext(db,actor,storeId,current,value):null;
@@ -977,10 +984,11 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     }
   }
   delete next.auditLog;
-  const storage = encodeStoreSections(next,{previousStorage:current.storage,compact:operation==='compact-history',preserveExternalHistory:partial,appendExternalDay:scoped&&value.type==='close',replaceExternalHeader:registerContext,replaceExternalTender:tenderContext,allowLargeHistory:scoped,normalizeMedia:compactingMedia,normalizeEntities:compactingEntities,preserveCustomerMedia:current.storage?.mediaOmitted===true,editCustomerMediaId,scopedCancellation:scoped&&operation==='command'?scopedCancellationMutation(current.state,value):null});
+  const storage = encodeStoreSections(next,{previousStorage:current.storage,compact:operation==='compact-history',preserveExternalHistory:partial,appendExternalDay:scoped&&value.type==='close',replaceExternalHeader:registerContext,replaceExternalTender:tenderContext,allowLargeHistory:scoped,normalizeMedia:compactingMedia,normalizeEntities:compactingEntities,preserveCustomerMedia:current.storage?.mediaOmitted===true,editCustomerMediaId,scopedCancellation:scoped&&operation==='command'?scopedCancellationMutation(current.state,value):null,normalizeInventory:compactingInventory});
   const replacement=storage.replacedExternalHeader??storage.replacedExternalTender;
   if(compactingEntities)event.after={...event.after,entityRowsCount:storage.entityRowsCount};
   if(compactingMedia)event.after={...event.after,mediaCount:storage.mediaCount,mediaBytes:storage.mediaBytes};
+  if(compactingInventory)event.after={...event.after,inventoryBytes:storage.inventoryBytes,inventoryMovementCount:storage.inventoryCount};
   const revision = current.revision + 1;
   const conditionArgs = [storeId, operationId, actor.uid, revision, current.revision];
   const rolePolicyChange = operation === 'command' && value.type === 'saveRolePolicy';
@@ -1011,7 +1019,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
       ))
       ON CONFLICT DO NOTHING`,
     operationId, operation === 'migrate' ? 'migrate' : value.type, fingerprint, revision, now, storeId, current.revision, actor.uid, current.role,
-    current.profileId ?? null,operation==='compact-history'||compactingScoped?1:0,partial?1:0,partial?current.storage.archiveRevision:null,partial?fenceHistoryRevision:null,replacement?.date??null,replacement?.date??null,replacement?.beforePayload??null,replacement?.archiveBefore??null,...(storage.replacedExternalTender?scopedTenderCasArgs(storage.replacedExternalTender):[]),bindingUid,bindingUid,bindingRole,declaredProfiles,declaredProfiles),
+    current.profileId ?? null,operation==='compact-history'||compactingScoped||compactingInventory?1:0,partial?1:0,partial?current.storage.archiveRevision:null,partial?fenceHistoryRevision:null,replacement?.date??null,replacement?.date??null,replacement?.beforePayload??null,replacement?.archiveBefore??null,...(storage.replacedExternalTender?scopedTenderCasArgs(storage.replacedExternalTender):[]),bindingUid,bindingUid,bindingRole,declaredProfiles,declaredProfiles),
   ];
   if (operation === 'command' && value.type === 'issueGuestOrderSession') {
     const session=getGuestSession(next,value.sessionId);
@@ -1125,7 +1133,16 @@ export async function inspectClosedHistory(db,actor,storeId){
   const owner=membership.owner_uid===actor.uid,normalized=usage?.normalizedHistory===true;
   const closedDays=current.historyReadOnly?null:(current.storage?.externalEntry?.dates?.length??current.state.closedDays?.length??0);
   const historyBytes=normalized?usage.normalizedHistoryBytes:textEncoder.encode(JSON.stringify(current.state.closedDays??[])).byteLength;
-  const base={revision:current.revision,closedDays,historyBytes,owner,normalized,aggregateBytes:usage?.bytes??0,maxBytes:usage?.maxBytes??null,
+  const inventoryFields={inventoryBytes:usage?.inventoryNormalized?usage.inventoryBytes:(current.state?textEncoder.encode(JSON.stringify(current.state.movements??[])).byteLength:0),inventoryMovementCount:usage?.inventoryNormalized?usage.inventoryCount:(current.state?.movements?.length??0),
+    ...(usage?.inventoryNormalized?{inventoryExternalized:true,inventoryEligible:false,inventoryReason:'inventory-already-externalized'}:{inventoryEligible:false,inventoryReason:usage?.entityNormalized?'inventory-not-checked':'inventory-entities-required'})};
+  if(!usage?.inventoryNormalized&&usage?.entityNormalized&&!current.historyReadOnly){
+    if(!owner)inventoryFields.inventoryReason='inventory-owner-required';
+    else if(current.state?.day?.status!=='closed')inventoryFields.inventoryReason='inventory-store-open';
+    else try{const trial=encodeStoreSections(current.state,{previousStorage:current.storage,preserveExternalHistory:true,preserveCustomerMedia:true,allowLargeHistory:true,normalizeInventory:true});
+      inventoryFields.inventoryEligible=true;inventoryFields.inventoryReason='inventory-eligible';inventoryFields.inventoryPreviewBytes=trial.inventoryBytes;inventoryFields.inventoryPreviewCount=trial.inventoryCount;}
+    catch(error){if(error instanceof ApiError)inventoryFields.inventoryReason='inventory-unsupported';else throw error;}
+  }
+  const base={revision:current.revision,closedDays,historyBytes,owner,normalized,aggregateBytes:usage?.bytes??0,maxBytes:usage?.maxBytes??null,...inventoryFields,
     ...(normalized&&{liveBytes:usage.liveBytes,liveMaxBytes:usage.liveMaxBytes,historyMaxBytes:usage.historyMaxBytes,fullStateMaxBytes:usage.fullStateMaxBytes,fullStateAvailable:usage.fullStateAvailable}),
     ...(usage?.mediaNormalized&&{mediaNormalized:true,mediaBytes:usage.mediaBytes,mediaCount:usage.mediaCount,mediaMaxBytes:usage.mediaMaxBytes}),
     ...(usage?.entityNormalized&&{entityNormalized:true,entityRowsCount:usage.entityRowsCount})};
@@ -1171,6 +1188,11 @@ export function compactStateEntities(db,actor,storeId,{operationId,expectedRevis
   return saveOperation(db,actor,storeId,{operationId,expectedRevision,operation:'compact-entities',value:{type:'compactStateEntities',reason:reason.trim()}});
 }
 
+export function compactInventoryLedger(db,actor,storeId,{operationId,expectedRevision,reason}={}){
+  requireCondition(Number.isSafeInteger(expectedRevision)&&expectedRevision>0&&typeof reason==='string'&&reason.trim().length>0&&reason.length<=300,400,'invalid-inventory-compaction','保存番号と在庫台帳の分割保存の理由を入力してください。');
+  return saveOperation(db,actor,storeId,{operationId,expectedRevision,operation:'compact-inventory',value:{type:'compactInventoryLedger',reason:reason.trim()}});
+}
+
 // A guest capability is independent of Firebase membership. Never expose stored state
 // through this entry point; only a projection of this one live visit is returned.
 export async function guestOrderAccess(db,storeId,sessionId,token,{input,now=Date.now()}={}){
@@ -1191,7 +1213,7 @@ export async function guestOrderAccess(db,storeId,sessionId,token,{input,now=Dat
     ) SELECT ${columns},NULL AS section,c.position,c.payload,NULL AS row_kind FROM access a
       LEFT JOIN np_state_chunks c ON c.store_id=a.id
       UNION ALL SELECT ${columns},c.section,c.position,c.payload,NULL AS row_kind FROM access a
-      JOIN np_state_sections c ON c.store_id=a.id ${normalizedHistoryReadSql(columns)} ${customerMediaReadSql(columns)} ORDER BY section,position`,storeId,sessionId,hash,now);
+      JOIN np_state_sections c ON c.store_id=a.id ${normalizedHistoryReadSql(columns)} ${customerMediaReadSql(columns)} ${inventoryLedgerReadSql(columns)} ORDER BY section,position`,storeId,sessionId,hash,now);
     if(!rows.length||!rows[0].revision)throw denied();
     const revision=rows[0].revision,stored=storedState(rows,revision);
     if(!stored)throw denied();

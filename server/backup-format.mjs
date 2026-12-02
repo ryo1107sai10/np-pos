@@ -1,5 +1,6 @@
 import {closedLedgerTables} from './closed-ledger.mjs';
 import {customerMediaColumns,customerMediaTable} from './customer-media.mjs';
+import {inventoryLedgerTables} from './inventory-ledger.mjs';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8',{fatal:true});
 const magic = new Uint8Array([78,80,66,1]);
@@ -23,6 +24,8 @@ export const backupColumns = Object.freeze({
   np_state_sections:['store_id','section','position','payload'],
   ...Object.fromEntries(Object.values(closedLedgerTables).map(({name,columns})=>[name,['store_id',...columns]])),
   np_closed_ledger_projection:['store_id','source_revision','ledger_revision','format_version','omitted_days'],
+  ...Object.fromEntries(Object.values(inventoryLedgerTables).map(({name,columns})=>[name,['store_id',...columns]])),
+  np_inventory_projection:['store_id','source_revision','ledger_revision','format_version','supported','item_count','movement_count'],
   [customerMediaTable]:['store_id',...customerMediaColumns],
   np_security_events:['id','scope_kind','scope_id','recorded_at','actor_uid','actor_email','action','request_id','target_table','before_json','after_json'],
   np_operations:['store_id','operation_id','actor_uid','operation','fingerprint','revision','recorded_at'],

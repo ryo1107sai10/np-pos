@@ -42,6 +42,7 @@ export const normalizedHistoryBackupCondition = `EXISTS (SELECT 1 FROM np_state_
 export function normalizedHistorySqliteRows(sqlite,storeId){
   return Object.entries(closedLedgerTables).flatMap(([kind,{name,columns}])=>sqlite.prepare(`SELECT ${columns.join(',')} FROM ${name} WHERE store_id=?`).all(storeId).map(row=>({row_kind:kind,payload:JSON.stringify(columns.map(column=>row[column]))})));
 }
+export const isInventoryExternalizedManifest=value=>typeof value==='string'&&value.includes('"external":"inventory-ledger"');
 export const isEntityNormalizedManifest=value=>typeof value==='string'&&value.startsWith(entitySectionManifestPrefix);
 export const isMediaNormalizedManifest=value=>typeof value==='string'&&(value.startsWith(customerMediaManifestPrefix)||isEntityNormalizedManifest(value));
 export const isNormalizedManifest = value=>typeof value==='string'&&(value.startsWith(normalizedSectionManifestPrefix)||isMediaNormalizedManifest(value));
