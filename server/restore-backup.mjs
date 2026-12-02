@@ -10,11 +10,12 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { backupColumns, backupPath, decryptBackupPart, importBackupKey, maxEncryptedBackupPartBytes } from './backup-format.mjs';
 import { d1RestoreStatements } from './restore-drill.mjs';
-import { decodeStoreSections,isNormalizedManifest,isMediaNormalizedManifest,isInventoryExternalizedManifest,normalizedHistorySqliteRows } from './state-storage.mjs';
+import { decodeStoreSections,isNormalizedManifest,isMediaNormalizedManifest,isInventoryExternalizedManifest,isCashExternalizedManifest,normalizedHistorySqliteRows } from './state-storage.mjs';
 import {customerMediaSqliteRows,customerMediaTable} from './customer-media.mjs';
 import { rebuildArchiveIndex } from './archive-history.mjs';
 import { rebuildClosedLedger } from './closed-ledger.mjs';
 import {rebuildInventoryLedger,inventoryLedgerSqliteRows} from './inventory-ledger.mjs';
+import {rebuildCashLedger,cashLedgerSqliteRows} from './cash-movement-ledger.mjs';
 
 const schemaPath = new URL('./schema.sql',import.meta.url);
 const groupTables = new Set(['np_groups','np_group_members','np_group_invites']);
@@ -62,7 +63,7 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     }
     statements.get(table).run(...row);
   };
-  let snapshotRows = 0, normalizedRows = 0, mediaCount=0, inventoryBackupRows=0;
+  let snapshotRows = 0, normalizedRows = 0, mediaCount=0, inventoryBackupRows=0, cashBackupRows=0;
   let expectedRevision = 1;
   let ledgerStarted = false;
   let groupId = null;
@@ -84,7 +85,7 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
           groupRows.push([first,second]);
           if (!groups.has(groupId)) insert(first,second);
         } else insert(first,second);
-        snapshotRows++;if(first.startsWith('np_closed_ledger_'))normalizedRows++;if(first===customerMediaTable)mediaCount++;if(first.startsWith('np_inventory_'))inventoryBackupRows++;
+        snapshotRows++;if(first.startsWith('np_closed_ledger_'))normalizedRows++;if(first===customerMediaTable)mediaCount++;if(first.startsWith('np_inventory_'))inventoryBackupRows++;if(first.startsWith('np_cash_'))cashBackupRows++;
       } else {
         ledgerStarted = true;
         if (!Array.isArray(first) || first[0] !== storeId || first[5] !== expectedRevision
@@ -116,9 +117,11 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     if(mediaCount&&!mediaNormalized)throw new Error('Backup customer-media format mismatch');
     const inventoryExternalized=isInventoryExternalizedManifest(chunks[0]?.payload);
     if((inventoryBackupRows>0)!==inventoryExternalized)throw new Error('Backup inventory-ledger format mismatch');
+    const cashExternalized=isCashExternalizedManifest(chunks[0]?.payload);
+    if((cashBackupRows>0)!==cashExternalized)throw new Error('Backup cash-ledger format mismatch');
     const ledger=normalized?sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(storeId):null;
     const {state,storage:restoredStorage} = decodeStoreSections(chunks,sections,manifest.revision,normalized?{historyRows:normalizedHistorySqliteRows(sqlite,storeId),
-      ...(mediaNormalized&&{mediaRows:customerMediaSqliteRows(sqlite,storeId)}),...(inventoryExternalized&&{inventoryRows:inventoryLedgerSqliteRows(sqlite,storeId)}),ledgerSourceRevision:ledger?.source_revision,ledgerFormat:ledger?.format_version,ledgerOmittedDays:ledger?.omitted_days,allowLargeRestore:true}:undefined);
+      ...(mediaNormalized&&{mediaRows:customerMediaSqliteRows(sqlite,storeId)}),...(inventoryExternalized&&{inventoryRows:inventoryLedgerSqliteRows(sqlite,storeId)}),...(cashExternalized&&{cashRows:cashLedgerSqliteRows(sqlite,storeId)}),ledgerSourceRevision:ledger?.source_revision,ledgerFormat:ledger?.format_version,ledgerOmittedDays:ledger?.omitted_days,allowLargeRestore:true}:undefined);
     if (!state?.day?.date || !['tables','tickets','closedDays','stock'].every((key)=>Array.isArray(state[key]))) {
       throw new Error('The restored business snapshot is invalid');
     }
@@ -140,6 +143,17 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
       sqlite.prepare('DELETE FROM np_inventory_items WHERE store_id=?').run(storeId);
       sqlite.prepare('DELETE FROM np_inventory_projection WHERE store_id=?').run(storeId);
       rebuildInventoryLedger(sqlite,storeId,state,manifest.revision);
+    }
+    if(cashExternalized){
+      // V7 ledger rows are canonical backup content too: the decode above has
+      // already verified their bytes and count against the manifest entry.
+      const cashProjection=sqlite.prepare('SELECT * FROM np_cash_projection WHERE store_id=?').get(storeId);
+      if(!cashProjection||cashProjection.source_revision!==manifest.revision||cashProjection.supported!==1||cashProjection.format_version!==1||cashProjection.movement_count!==restoredStorage?.cashCount)
+        throw new Error('Backup cash ledger does not match the completed manifest');
+    }else{
+      sqlite.prepare('DELETE FROM np_cash_movements WHERE store_id=?').run(storeId);
+      sqlite.prepare('DELETE FROM np_cash_projection WHERE store_id=?').run(storeId);
+      rebuildCashLedger(sqlite,storeId,state,manifest.revision);
     }
   }
   // Fence instructions captured before recovery without modifying canonical state, revision, or audit history.

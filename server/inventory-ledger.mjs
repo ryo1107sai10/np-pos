@@ -18,8 +18,11 @@ export const inventoryLedgerRowKind='inventory-ledger';
 // (V6): the ledger rows are canonical only while the projection fence matches
 // the store revision, and the manifest marker keeps non-externalized stores
 // from paying for the join. position carries the ordinal (oldest-first).
+export function inventoryLedgerBranchSql(condition='1'){
+ return `SELECT h.store_id,h.ordinal AS position,h.payload AS payload,'${inventoryLedgerRowKind}' AS row_kind FROM access a JOIN ${movementTable.name} h ON h.store_id=a.id AND (${condition}) AND a.inventory_source_revision=a.revision AND a.inventory_supported=1 AND a.inventory_format=1 WHERE EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND marker.payload LIKE '%"external":"inventory-ledger"%')`;
+}
 export function inventoryLedgerReadSql(columns,condition='1'){
- return `UNION ALL SELECT ${columns},NULL AS section,h.ordinal AS position,h.payload AS payload,'${inventoryLedgerRowKind}' AS row_kind FROM access a JOIN ${movementTable.name} h ON h.store_id=a.id AND (${condition}) AND a.inventory_source_revision=a.revision AND a.inventory_supported=1 AND a.inventory_format=1 WHERE EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND marker.payload LIKE '%"external":"inventory-ledger"%')`;
+ return `UNION ALL SELECT ${columns},NULL AS section,h.position AS position,h.payload AS payload,h.row_kind AS row_kind FROM access a JOIN (${inventoryLedgerBranchSql(condition)}) h ON h.store_id=a.id`;
 }
 export function inventoryLedgerSqliteRows(sqlite,storeId){
  return sqlite.prepare(`SELECT payload FROM ${movementTable.name} WHERE store_id=? ORDER BY ordinal`).all(storeId).map(row=>({row_kind:inventoryLedgerRowKind,payload:row.payload}));
