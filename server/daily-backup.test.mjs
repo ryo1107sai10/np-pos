@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { backupPath, backupPrefix } from './backup-format.mjs';
 import { dailyBackupDay, runDailyBackup } from './daily-backup.mjs';
-import { applyCommand, compactClosedHistory, compactCustomerMedia, compactInventoryLedger, compactStateEntities, createStore, migrateState, readState } from './database.mjs';
+import { applyCommand, compactCashLedger, compactClosedHistory, compactCustomerMedia, compactInventoryLedger, compactStateEntities, createStore, migrateState, readState } from './database.mjs';
 import {apply,businessDate,createDemo,quote,summary} from '../docs/engine.mjs';
 import {entitySectionManifestPrefix} from './customer-media.mjs';
 import { restoreArchives } from './restore-backup.mjs';
@@ -265,4 +265,41 @@ test('V6 externalized inventory ledger is captured in the daily backup and resto
   const projection=target.prepare('SELECT * FROM np_inventory_projection WHERE store_id=?').get(storeId);
   assert.equal(projection.source_revision,captured.revision);
   assert.equal(projection.movement_count,2);
+});
+
+test('V7 externalized cash ledger is captured in the daily backup and restored exactly',async t=>{
+  const source=new DatabaseSync(':memory:'),target=new DatabaseSync(':memory:');
+  t.after(()=>{source.close();target.close();});
+  source.exec(await readFile(new URL('./schema.sql',import.meta.url),'utf8'));
+  const db=databaseAdapter(source),owner={uid:'cash-backup-owner',email:'cash-backup@example.test'};
+  const storeId=(await createStore(db,owner,'V7合成バックアップ')).store.id;
+  const at=base-86400000;
+  let original=createDemo('closed',at);
+  original=apply(original,{type:'open',date:businessDate(at),openingCash:5000},at);
+  original=apply(original,{type:'saveCustomer',customer:{name:'合成顧客'}},at);
+  original=apply(original,{type:'recordCashMovement',kind:'deposit',category:'float',amount:5000,reason:'釣銭を補充'},at);
+  original=apply(original,{type:'recordCashMovement',kind:'expense',category:'transport',amount:500,reason:'交通費'},at);
+  original=apply(original,{type:'recordCashMovement',kind:'withdrawal',category:'bank',amount:1000,reason:'銀行へ移動'},at);
+  original=apply(original,{type:'close',actualCash:summary(original).expectedCash},at+1000);
+  let current=await migrateState(db,owner,storeId,{operationId:crypto.randomUUID(),snapshot:original});
+  for(const migrate of [compactClosedHistory,compactCustomerMedia,compactStateEntities,compactCashLedger]){
+    current=await migrate(db,owner,storeId,{operationId:crypto.randomUUID(),expectedRevision:current.revision,reason:'合成環境の保存方式試験'});
+  }
+  const captured=await readState(db,owner,storeId);
+  assert.equal(captured.state.cashMovements.length,3);
+  assert.equal(captured.storage.cashNormalized,true);
+  const ledgerRows=sqlite=>sqlite.prepare('SELECT movement_id,ordinal,payload FROM np_cash_movements WHERE store_id=? ORDER BY ordinal').all(storeId);
+  const capturedLedger=ledgerRows(source);
+  assert.equal(capturedLedger.length,3);
+  const bucket=storage(),env={DB:db,NP_POS_BACKUPS:bucket,NP_POS_BACKUP_KEY:secret,NP_POS_BACKUP_RUN:'1'};
+  const marker=`${backupPrefix}/${day}/complete.npb`;
+  for(let tick=0;tick<18&&!bucket.objects.has(marker);tick++)await runDailyBackup(env,{now:base+tick*minute});
+  assert.ok(bucket.objects.has(marker));
+  const [manifest]=await restoreArchives(target,secret,day,[storeId],bucket.read);
+  assert.equal(manifest.revision,captured.revision);
+  assert.deepEqual(ledgerRows(target),capturedLedger);
+  assert.deepEqual((await readState(databaseAdapter(target),owner,storeId)).state,captured.state);
+  const projection=target.prepare('SELECT * FROM np_cash_projection WHERE store_id=?').get(storeId);
+  assert.equal(projection.source_revision,captured.revision);
+  assert.equal(projection.movement_count,3);
 });

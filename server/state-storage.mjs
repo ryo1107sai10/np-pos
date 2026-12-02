@@ -1,5 +1,6 @@
 import { ApiError } from './policy.mjs';
 import {isReportDate} from '../docs/report-period.mjs';
+import {isValidCashMovement} from '../docs/cash-ledger.mjs';
 import {closedHistoryCancellationsMatch,closedLedgerTables,normalizableClosedHistory,normalizeClosedLedgerDay,reconstructClosedHistory} from './closed-ledger.mjs';
 import {prepareScopedRegisterReplacement} from './scoped-register.mjs';
 import {prepareScopedTenderReplacement} from './scoped-tender.mjs';
@@ -23,6 +24,10 @@ export const maxEntityNormalizedStoreBytes=maxStoreSnapshotBytes+maxEntityNormal
 // and are capped independently, like normalized history.
 export const maxInventoryLedgerBytes=128*1024*1024;
 export const maxInventoryNormalizedStoreBytes=maxEntityNormalizedStoreBytes+maxInventoryLedgerBytes;
+// V7 does the same for the cash ledger (state.cashMovements) behind
+// np_cash_movements. Cash records keep their id but are edited in place
+// (amend/void), so this ledger also supports full rebuilds on correction.
+export const maxCashLedgerBytes=128*1024*1024;
 export {entitySectionManifestPrefix};
 const warningBytes = 12 * 1024 * 1024;
 export const stateChunkLength = 200_000;
@@ -43,6 +48,7 @@ export function normalizedHistorySqliteRows(sqlite,storeId){
   return Object.entries(closedLedgerTables).flatMap(([kind,{name,columns}])=>sqlite.prepare(`SELECT ${columns.join(',')} FROM ${name} WHERE store_id=?`).all(storeId).map(row=>({row_kind:kind,payload:JSON.stringify(columns.map(column=>row[column]))})));
 }
 export const isInventoryExternalizedManifest=value=>typeof value==='string'&&value.includes('"external":"inventory-ledger"');
+export const isCashExternalizedManifest=value=>typeof value==='string'&&value.includes('"external":"cash-ledger"');
 export const isEntityNormalizedManifest=value=>typeof value==='string'&&value.startsWith(entitySectionManifestPrefix);
 export const isMediaNormalizedManifest=value=>typeof value==='string'&&(value.startsWith(customerMediaManifestPrefix)||isEntityNormalizedManifest(value));
 export const isNormalizedManifest = value=>typeof value==='string'&&(value.startsWith(normalizedSectionManifestPrefix)||isMediaNormalizedManifest(value));
@@ -196,9 +202,9 @@ const mediaLimit=entities=>entities?maxEntityCustomerMediaBytes:maxCustomerMedia
 const storeLimit=(entities,media)=>entities?maxEntityNormalizedStoreBytes:media?maxMediaNormalizedStoreBytes:maxNormalizedStoreBytes;
 const sectionCost=(entry,index)=>bytes(JSON.stringify(entry.name))+1+entry.bytes+(index?1:0);
 const sizeError=()=>new ApiError(413,'store-size','店舗データの保存容量を超えています。データを消さず、管理者に連絡してください。');
-function limits(totalBytes,historyBytes,normalized,allowLargeHistory=false,media,entities=false,inventoryBytes=0){
+function limits(totalBytes,historyBytes,normalized,allowLargeHistory=false,media,entities=false,inventoryBytes=0,cashBytes=0){
   if(!normalized){if(totalBytes>maxStoreSnapshotBytes)throw sizeError();return;}
-  if(totalBytes>(allowLargeHistory?storeLimit(entities,media)+(inventoryBytes?maxInventoryLedgerBytes:0):maxFullStateBytes)||totalBytes-historyBytes-(media?.mediaBytes??0)-inventoryBytes>maxStoreSnapshotBytes||historyBytes>historyLimit(entities)||media&&media.mediaBytes>mediaLimit(entities)||inventoryBytes>maxInventoryLedgerBytes)throw sizeError();
+  if(totalBytes>(allowLargeHistory?storeLimit(entities,media)+(inventoryBytes?maxInventoryLedgerBytes:0)+(cashBytes?maxCashLedgerBytes:0):maxFullStateBytes)||totalBytes-historyBytes-(media?.mediaBytes??0)-inventoryBytes-cashBytes>maxStoreSnapshotBytes||historyBytes>historyLimit(entities)||media&&media.mediaBytes>mediaLimit(entities)||inventoryBytes>maxInventoryLedgerBytes||cashBytes>maxCashLedgerBytes)throw sizeError();
 }
 function validExternalEntry(entry){
   return entry?.name==='closedDays'&&entry.external==='closed-ledger'&&entry.count===0&&entry.reversed===true&&
@@ -211,11 +217,17 @@ function validInventoryEntry(entry){
     (entry.movementCount===0?entry.bytes===2:entry.bytes>2);
 }
 const inventoryEntryOf=storage=>storage?.inventoryEntry??null;
-function normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,historyOmitted=false,media,entities,inventory){
+function validCashEntry(entry){
+  return entry?.name==='cashMovements'&&entry.external==='cash-ledger'&&entry.count===0&&entry.reversed===false&&
+    Number.isSafeInteger(entry.bytes)&&entry.bytes>=2&&Number.isSafeInteger(entry.movementCount)&&entry.movementCount>=0&&
+    (entry.movementCount===0?entry.bytes===2:entry.bytes>2);
+}
+function normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,historyOmitted=false,media,entities,inventory,cash){
   return {manifest,fields,totalBytes,format:3,compareFields,normalizedHistoryBytes:externalEntry.bytes,
     externalEntry:{...externalEntry,dates:[...externalEntry.dates]},...(historyOmitted&&{historyOmitted:true}),...(entities??{}),
     ...(media&&{mediaNormalized:true,mediaCount:media.mediaCount,mediaBytes:media.mediaBytes,mediaRefs:media.mediaRefs,mediaRows:media.mediaRows,...(media.mediaOmitted&&{mediaOmitted:true}),...(media.mediaEditCustomerId!==undefined&&{mediaEditCustomerId:media.mediaEditCustomerId})}),
-    ...(inventory&&{inventoryNormalized:true,inventoryBytes:inventory.entry.bytes,inventoryCount:inventory.entry.movementCount,inventoryEntry:{...inventory.entry},...(inventory.omitted&&{inventoryOmitted:true})})};
+    ...(inventory&&{inventoryNormalized:true,inventoryBytes:inventory.entry.bytes,inventoryCount:inventory.entry.movementCount,inventoryEntry:{...inventory.entry},...(inventory.omitted&&{inventoryOmitted:true})}),
+    ...(cash&&{cashNormalized:true,cashBytes:cash.entry.bytes,cashCount:cash.entry.movementCount,cashEntry:{...cash.entry}})};
 }
 
 function validScopedCancellation(beforePieces,afterPieces,mutation,externalEntry,state){
@@ -261,7 +273,20 @@ function inventoryEntryFor(value,{append=false,previous=null}={}){
   return entry;
 }
 
-export function encodeStoreSections(state,{previousStorage,compact=false,preserveExternalHistory=false,appendExternalDay=false,replaceExternalHeader=null,replaceExternalTender=null,allowLargeHistory=false,normalizeMedia=false,normalizeEntities=false,preserveCustomerMedia=false,editCustomerMediaId=null,scopedCancellation=null,normalizeInventory=false,appendInventory=false}={}) {
+const cashUnavailable=()=>new ApiError(422,'cash-compaction-unavailable','入出金台帳を分割保存できないデータがあります。元データは保持されています。');
+function cashEntryFor(value){
+  if(!Array.isArray(value))throw cashUnavailable();
+  const ids=new Set();
+  for(const record of value){
+    if(!isValidCashMovement(record)||ids.has(record.id))throw cashUnavailable();
+    ids.add(record.id);
+  }
+  const entry={name:'cashMovements',external:'cash-ledger',count:0,reversed:false,bytes:bytes(JSON.stringify(value)),movementCount:value.length};
+  if(!validCashEntry(entry))throw cashUnavailable();
+  return entry;
+}
+
+export function encodeStoreSections(state,{previousStorage,compact=false,preserveExternalHistory=false,appendExternalDay=false,replaceExternalHeader=null,replaceExternalTender=null,allowLargeHistory=false,normalizeMedia=false,normalizeEntities=false,preserveCustomerMedia=false,editCustomerMediaId=null,scopedCancellation=null,normalizeInventory=false,appendInventory=false,normalizeCash=false}={}) {
   const preserve=preserveExternalHistory===true;
   const append=appendExternalDay===true,replace=replaceExternalHeader!==null||replaceExternalTender!==null;
   if(replaceExternalHeader!==null&&replaceExternalTender!==null)throw new ApiError(409,'history-scope','訂正する履歴を確認してください。');
@@ -275,6 +300,9 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
     throw new ApiError(409,'inventory-compaction-unavailable','項目別保存を使用している店舗のみ、在庫台帳の分割保存へ変更できます。');
   if(useInventory&&(previousStorage?.inventoryOmitted===true)!==appendInv||appendInv&&!previousStorage?.inventoryNormalized)
     throw new ApiError(409,'inventory-scope','在庫履歴の全量確認が必要です。最新のデータを開き直してください。');
+  const useCash=normalizeCash===true||previousStorage?.cashNormalized===true;
+  if(normalizeCash&&(previousStorage?.format!==3||!previousStorage.entityNormalized||previousStorage.cashNormalized||normalizeEntities||normalizeInventory))
+    throw new ApiError(409,'cash-compaction-unavailable','項目別保存を使用している店舗のみ、入出金台帳の分割保存へ変更できます。');
   const keepMedia=preserveCustomerMedia===true;
   if(editCustomerMediaId!==null&&!keepMedia)throw new ApiError(409,'customer-media-scope','顧客画像の保存方式を確認してください。');
   if((previousStorage?.mediaOmitted===true)!==keepMedia||keepMedia&&!preserve||normalizeMedia&&(previousStorage?.format!==3||previousStorage.mediaNormalized||keepMedia))
@@ -297,6 +325,7 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
   const entries = [];
   let media;
   let inventoryResult;
+  let cashResult;
   let totalBytes = 2; // object braces
   for (const [name,value] of Object.entries(state)) {
     if(useEntities&&reservedSection(name))throw entityUnavailable();
@@ -306,6 +335,13 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
       // Comparison pieces keep the stored (oldest-first) order, as in V5.
       if(!appendInv)compareFields.set(name,chunks(JSON.stringify([...value].reverse())));
       inventoryResult={entry};continue;
+    }
+    if(useCash&&name==='cashMovements'){
+      const entry=cashEntryFor(value);
+      totalBytes+=sectionCost(entry,entries.length);entries.push(entry);
+      // The state array is already oldest-first; pieces keep that order.
+      compareFields.set(name,chunks(JSON.stringify(value)));
+      cashResult={entry};continue;
     }
     if(preserve&&name==='closedDays'){
       const entry={...previousStorage.externalEntry,dates:[...previousStorage.externalEntry.dates]};
@@ -325,7 +361,7 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
     const entry={name,count:0,bytes:sectionBytes,reversed,...(mediaEntry&&{storedBytes:mediaEntry.storedBytes,mediaCount:mediaEntry.mediaCount,mediaBytes:mediaEntry.mediaBytes})};
     totalBytes += sectionCost(entry,entries.length);
     // Bound work even when a huge input will eventually fall back to V2.
-    if (totalBytes > (allowLargeHistory&&preserve?storeLimit(useEntities,useMedia)+(useInventory?maxInventoryLedgerBytes:0):compact||previousStorage?.format===3?maxFullStateBytes:maxStoreSnapshotBytes)) throw sizeError();
+    if (totalBytes > (allowLargeHistory&&preserve?storeLimit(useEntities,useMedia)+(useInventory?maxInventoryLedgerBytes:0)+(useCash?maxCashLedgerBytes:0):compact||previousStorage?.format===3?maxFullStateBytes:maxStoreSnapshotBytes)) throw sizeError();
     const virtual=chunks(json);
     compareFields.set(name,virtual);
     if(useEntities&&name!=='closedDays'&&Array.isArray(storedValue)){
@@ -362,17 +398,24 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
     if(!appendInv)compareFields.set('movements',chunks('[]'));
     inventoryResult={entry};
   }
+  if(useCash&&!normalized)throw cashUnavailable();
+  if(useCash&&!cashResult){
+    const entry=cashEntryFor([]);
+    totalBytes+=sectionCost(entry,entries.length);entries.push(entry);
+    compareFields.set('cashMovements',chunks('[]'));
+    cashResult={entry};
+  }
   let externalEntry;
   if(normalized){
     externalEntry=entries.find(({name})=>name==='closedDays');
     if(!externalEntry)invalidState();
     if(!preserve){externalEntry.external='closed-ledger';externalEntry.count=0;externalEntry.dates=state.closedDays.map(({date})=>date);fields.delete('closedDays');}
   }
-  limits(totalBytes,externalEntry?.bytes??0,normalized,allowLargeHistory&&preserve,media,useEntities,inventoryResult?.entry.bytes??0);
+  limits(totalBytes,externalEntry?.bytes??0,normalized,allowLargeHistory&&preserve,media,useEntities,inventoryResult?.entry.bytes??0,cashResult?.entry.bytes??0);
   const manifest = (useEntities?entitySectionManifestPrefix:useMedia?customerMediaManifestPrefix:normalized?normalizedSectionManifestPrefix:sectionManifestPrefix) + JSON.stringify({entries,totalBytes});
   // The table row limit is 2 MB; cap metadata independently even for unusual imported keys.
   if (bytes(manifest) > 600_000) throw new ApiError(413,'store-size','店舗データの項目数が保存容量を超えています。');
-  return normalized?{...normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,preserve,media,useEntities?entityMetrics(entries):null,inventoryResult),...(append&&{appendedExternalDate:state.closedDays[0].date}),...(appendInv&&inventoryResult?{appendedInventoryCount:state.movements?.length??0}:{}),...(replacement&&(replaceExternalTender?{replacedExternalTender:replacement}:{replacedExternalHeader:replacement}))}:{manifest,fields,totalBytes,format:2};
+  return normalized?{...normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,preserve,media,useEntities?entityMetrics(entries):null,inventoryResult,cashResult),...(append&&{appendedExternalDate:state.closedDays[0].date}),...(appendInv&&inventoryResult?{appendedInventoryCount:state.movements?.length??0}:{}),...(replacement&&(replaceExternalTender?{replacedExternalTender:replacement}:{replacedExternalHeader:replacement}))}:{manifest,fields,totalBytes,format:2};
 }
 
 function invalidState() {
@@ -399,6 +442,7 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
     if(entry.external!==undefined){
       if(entry.name==='closedDays'){if(!validExternalEntry(entry))invalidState();}
       else if(entry.name==='movements'){if(!validInventoryEntry(entry))invalidState();}
+      else if(entry.name==='cashMovements'){if(!validCashEntry(entry))invalidState();}
       else invalidState();
       external.push(entry);
     }
@@ -424,10 +468,10 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
     names.add(entry.name);measured+=sectionCost(entry,index);
     if(!Number.isSafeInteger(measured))invalidState();
   }
-  const closedExternal=external.filter(entry=>entry.name==='closedDays'),inventoryExternal=external.filter(entry=>entry.name==='movements');
+  const closedExternal=external.filter(entry=>entry.name==='closedDays'),inventoryExternal=external.filter(entry=>entry.name==='movements'),cashExternal=external.filter(entry=>entry.name==='cashMovements');
   if(measured!==totalBytes||!names.has('day')||!names.has('tickets')||
-    (normalized?(closedExternal.length!==1||inventoryExternal.length>1||!Number.isSafeInteger(revision)||revision<1||ledgerSourceRevision!==revision||ledgerFormat!==1||ledgerOmittedDays!==0):external.length!==0)||mediaNormalized&&!mediaEntry)invalidState();
-  return {entries,totalBytes,normalized,externalEntry:closedExternal[0],inventoryEntry:inventoryExternal[0],mediaEntry,entities:entityNormalized?entityMetrics(entries):null};
+    (normalized?(closedExternal.length!==1||inventoryExternal.length>1||cashExternal.length>1||!Number.isSafeInteger(revision)||revision<1||ledgerSourceRevision!==revision||ledgerFormat!==1||ledgerOmittedDays!==0):external.length!==0)||mediaNormalized&&!mediaEntry)invalidState();
+  return {entries,totalBytes,normalized,externalEntry:closedExternal[0],inventoryEntry:inventoryExternal[0],cashEntry:cashExternal[0],mediaEntry,entities:entityNormalized?entityMetrics(entries):null};
 }
 
 // Read-only guard metadata from the manifest. It makes no assertion that the
@@ -435,21 +479,21 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
 // continue validating their own payloads.
 export function storageUsageFromManifest(manifest,metadata){
   try{
-    const {totalBytes,normalized,externalEntry,mediaEntry,entities,inventoryEntry}=parseManifest(manifest,metadata);
-    return storeStorageUsage({totalBytes,format:normalized?3:2,normalizedHistoryBytes:externalEntry?.bytes,...(entities??{}),...(mediaEntry&&{mediaNormalized:true,mediaBytes:mediaEntry.mediaBytes,mediaCount:mediaEntry.mediaCount}),...(inventoryEntry&&{inventoryNormalized:true,inventoryBytes:inventoryEntry.bytes,inventoryCount:inventoryEntry.movementCount})});
+    const {totalBytes,normalized,externalEntry,mediaEntry,entities,inventoryEntry,cashEntry}=parseManifest(manifest,metadata);
+    return storeStorageUsage({totalBytes,format:normalized?3:2,normalizedHistoryBytes:externalEntry?.bytes,...(entities??{}),...(mediaEntry&&{mediaNormalized:true,mediaBytes:mediaEntry.mediaBytes,mediaCount:mediaEntry.mediaCount}),...(inventoryEntry&&{inventoryNormalized:true,inventoryBytes:inventoryEntry.bytes,inventoryCount:inventoryEntry.movementCount}),...(cashEntry&&{cashNormalized:true,cashBytes:cashEntry.bytes,cashCount:cashEntry.movementCount})});
   }catch(error){if(error instanceof ApiError)throw error;invalidState();}
 }
 
 // rows from both tables must originate in the same database snapshot. The legacy marker
 // deliberately is NOT JSON: an older Worker fails closed rather than opening an empty demo.
-export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows=[],mediaRows=[],inventoryRows=[],ledgerSourceRevision,ledgerFormat,ledgerOmittedDays,omitExternalHistory=false,omitCustomerMedia=false,omitInventory=false,allowLargeRestore=false}={}) {
+export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows=[],mediaRows=[],inventoryRows=[],cashRows=[],ledgerSourceRevision,ledgerFormat,ledgerOmittedDays,omitExternalHistory=false,omitCustomerMedia=false,omitInventory=false,allowLargeRestore=false}={}) {
   try {
     const legacy = contiguous(legacyRows);
     if (!legacy.length && !sectionRows.length && revision === 0) return null;
     if (!legacy.length || revision <= 0) invalidState();
     const normalized=isNormalizedManifest(legacy[0]);
     if (!normalized&&!legacy[0].startsWith(sectionManifestPrefix)) {
-      if (sectionRows.length||historyRows.length||mediaRows.length||inventoryRows.length) invalidState();
+      if (sectionRows.length||historyRows.length||mediaRows.length||inventoryRows.length||cashRows.length) invalidState();
       const json = legacy.join('');
       const state = JSON.parse(json);
       if (!state?.day || !Array.isArray(state?.tickets)) invalidState();
@@ -457,12 +501,13 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
     }
     if (legacy.length !== 1) invalidState();
     const manifest = legacy[0];
-    const {entries,totalBytes,externalEntry,mediaEntry,entities,inventoryEntry}=parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledgerOmittedDays});
+    const {entries,totalBytes,externalEntry,mediaEntry,entities,inventoryEntry,cashEntry}=parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledgerOmittedDays});
     const partial=normalized&&omitExternalHistory===true;
     const mediaPartial=Boolean(mediaEntry&&omitCustomerMedia===true);
     const inventoryPartial=Boolean(inventoryEntry&&omitInventory===true);
     if(mediaPartial&&!partial||(!mediaEntry||mediaPartial)&&mediaRows.length)invalidState();
     if((!inventoryEntry||inventoryPartial)&&inventoryRows.length)invalidState();
+    if(!cashEntry&&cashRows.length)invalidState();
     if(!partial&&totalBytes>maxFullStateBytes){
       // Only the independent Node restore command opts in. Production HTTP
       // requests never allocate a >24MiB complete compatibility state.
@@ -498,6 +543,16 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
           values.push([entry.name,payloads.map(parseRecord).reverse()]);
           compareFields.set(entry.name,chunks(json));continue;
         }
+        if(entry.name==='cashMovements'){
+          // Ledger payloads arrive oldest-first (ordinal order), which is
+          // already the state array order. Byte and count checks pin it.
+          const payloads=cashRows.map(row=>{if(typeof row?.payload!=='string')invalidState();return row.payload;});
+          if(payloads.length!==entry.movementCount)invalidState();
+          const json=arrayJson(payloads);
+          if(bytes(json)!==entry.bytes)invalidState();
+          values.push([entry.name,payloads.map(parseRecord)]);
+          compareFields.set(entry.name,chunks(json));continue;
+        }
         if(partial){values.push([entry.name,[]]);continue;}
         const json=JSON.stringify([...archived.closedDays].reverse());
         if(bytes(json)!==entry.bytes)invalidState();
@@ -529,7 +584,7 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
     if(consumed.size!==grouped.size)invalidState();
     const state = Object.fromEntries(values);
     if (!state?.day || !Array.isArray(state?.tickets)||normalized&&!partial&&!closedHistoryCancellationsMatch(state,archived.cancellations)) invalidState();
-    return {state,storage:normalized?normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,partial,media,entities,inventoryEntry?{entry:inventoryEntry,omitted:inventoryPartial}:null):{format:2,manifest,fields,totalBytes}};
+    return {state,storage:normalized?normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,partial,media,entities,inventoryEntry?{entry:inventoryEntry,omitted:inventoryPartial}:null,cashEntry?{entry:cashEntry}:null):{format:2,manifest,fields,totalBytes}};
   } catch (error) {
     if (error instanceof ApiError) throw error;
     invalidState();
@@ -542,12 +597,14 @@ export function storeStorageUsage(storage) {
   const historyBytes=normalized?storage.normalizedHistoryBytes:0;
   const mediaBytes=storage.mediaNormalized?storage.mediaBytes:0;
   const inventoryBytes=storage.inventoryNormalized?storage.inventoryBytes:0;
-  const liveBytes=storage.totalBytes-historyBytes-mediaBytes-inventoryBytes;
-  return {bytes:storage.totalBytes,maxBytes:normalized?storeLimit(storage.entityNormalized,storage.mediaNormalized)+(storage.inventoryNormalized?maxInventoryLedgerBytes:0):maxStoreSnapshotBytes,
-    warning:normalized?(storage.entityNormalized?(liveBytes>=warningBytes||historyBytes>=maxEntityNormalizedHistoryBytes*0.75||mediaBytes>=maxEntityCustomerMediaBytes*0.75||inventoryBytes>=maxInventoryLedgerBytes*0.75):(liveBytes>=warningBytes||historyBytes>=warningBytes||mediaBytes>=warningBytes||storage.totalBytes>=maxFullStateBytes*0.75)):storage.totalBytes>=warningBytes,
+  const cashBytes=storage.cashNormalized?storage.cashBytes:0;
+  const liveBytes=storage.totalBytes-historyBytes-mediaBytes-inventoryBytes-cashBytes;
+  return {bytes:storage.totalBytes,maxBytes:normalized?storeLimit(storage.entityNormalized,storage.mediaNormalized)+(storage.inventoryNormalized?maxInventoryLedgerBytes:0)+(storage.cashNormalized?maxCashLedgerBytes:0):maxStoreSnapshotBytes,
+    warning:normalized?(storage.entityNormalized?(liveBytes>=warningBytes||historyBytes>=maxEntityNormalizedHistoryBytes*0.75||mediaBytes>=maxEntityCustomerMediaBytes*0.75||inventoryBytes>=maxInventoryLedgerBytes*0.75||cashBytes>=maxCashLedgerBytes*0.75):(liveBytes>=warningBytes||historyBytes>=warningBytes||mediaBytes>=warningBytes||storage.totalBytes>=maxFullStateBytes*0.75)):storage.totalBytes>=warningBytes,
     ...(normalized&&{normalizedHistory:true,normalizedHistoryBytes:historyBytes,liveBytes,liveMaxBytes:maxStoreSnapshotBytes,historyMaxBytes:historyLimit(storage.entityNormalized),
       fullStateMaxBytes:maxFullStateBytes,fullStateAvailable:storage.totalBytes<=maxFullStateBytes}),
     ...(storage.mediaNormalized&&{mediaNormalized:true,mediaBytes,mediaCount:storage.mediaCount,mediaMaxBytes:mediaLimit(storage.entityNormalized)}),
     ...(storage.entityNormalized&&{entityNormalized:true,entityRowsCount:storage.entityRowsCount}),
-    ...(storage.inventoryNormalized&&{inventoryNormalized:true,inventoryBytes,inventoryCount:storage.inventoryCount,inventoryMaxBytes:maxInventoryLedgerBytes})};
+    ...(storage.inventoryNormalized&&{inventoryNormalized:true,inventoryBytes,inventoryCount:storage.inventoryCount,inventoryMaxBytes:maxInventoryLedgerBytes}),
+    ...(storage.cashNormalized&&{cashNormalized:true,cashBytes,cashCount:storage.cashCount,cashMaxBytes:maxCashLedgerBytes})};
 }

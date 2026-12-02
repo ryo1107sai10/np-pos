@@ -4,6 +4,7 @@ import {closedLedgerTables} from './closed-ledger.mjs';
 import {normalizedHistoryBackupCondition} from './state-storage.mjs';
 import {customerMediaBackupCondition,customerMediaTable,entitySectionManifestPrefix} from './customer-media.mjs';
 import {inventoryLedgerBackupCondition,inventoryLedgerTables} from './inventory-ledger.mjs';
+import {cashLedgerBackupCondition,cashLedgerTables} from './cash-movement-ledger.mjs';
 
 const minute = 60_000;
 const startMinute = 6 * 60 + 15;
@@ -44,6 +45,7 @@ const sourceScopes = {
   np_state_sections:'store_id = ?',
   ...Object.fromEntries([...Object.values(closedLedgerTables).map(({name})=>name),'np_closed_ledger_projection'].map(name=>[name,`store_id = ? AND ${normalizedHistoryBackupCondition}`])),
   ...Object.fromEntries([...Object.values(inventoryLedgerTables).map(({name})=>name),'np_inventory_projection'].map(name=>[name,`store_id = ? AND ${inventoryLedgerBackupCondition}`])),
+  ...Object.fromEntries([...Object.values(cashLedgerTables).map(({name})=>name),'np_cash_projection'].map(name=>[name,`store_id = ? AND ${cashLedgerBackupCondition}`])),
   [customerMediaTable]:`store_id = ? AND ${customerMediaBackupCondition}`,
 };
 
@@ -92,7 +94,7 @@ async function captureSnapshot(db,job,now) {
     return prepared(db,`INSERT INTO np_backup_stage (backup_day,store_id,source_table,ordinal,payload)
       SELECT ?,?,?,${hasPosition ? 'position' : 'NULL'},${payload} FROM ${table}
       WHERE (${scope}) AND ${ownsJob} ORDER BY ${columns.slice(0,2).join(',')}`,
-    day,storeId,table,storeId,...(table.startsWith('np_closed_ledger_')||table.startsWith('np_inventory_')||table===customerMediaTable?[storeId]:[]),...jobArgs(job));
+    day,storeId,table,storeId,...(table.startsWith('np_closed_ledger_')||table.startsWith('np_inventory_')||table.startsWith('np_cash_')||table===customerMediaTable?[storeId]:[]),...jobArgs(job));
   });
   await db.batch([
     ...stage,
