@@ -58,8 +58,9 @@ function panelCount(count, suffix) {
   return `<span class="lr-count">${number.format(count)}${suffix}</span>`;
 }
 
-function empty({icon}, glyph, label, detail) {
-  return `<div class="lr-empty"><span aria-hidden="true">${icon(glyph, 23)}</span><strong>${label}</strong><p>${detail}</p></div>`;
+function empty({icon, escape}, glyph, label, detail = '') {
+  const esc = typeof escape === 'function' ? escape : (value = '') => String(value ?? '');
+  return `<div class="lr-empty"><span aria-hidden="true">${icon(glyph, 23)}</span><strong>${esc(label)}</strong>${detail ? `<p>${esc(detail)}</p>` : ''}</div>`;
 }
 
 function table({escape}, headers, rows, variant = '') {
@@ -352,7 +353,7 @@ function cashLedgerHistory(ledger, api, showBusinessDate) {
     </li>`;
   });
   return panel('入出金履歴', rows.length ? `<ul class="lr-cash-entries">${rows.join('')}</ul>`
-    : empty(api, 'wallet', '入出金の記録はありません'), panelCount(rows.length, '件'));
+    : empty(api, 'wallet', '入出金の記録はありません', '入出金を記録すると、ここに履歴が表示されます。'), panelCount(rows.length, '件'));
 }
 
 function cashTotals(current, api) {
