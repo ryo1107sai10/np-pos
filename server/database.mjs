@@ -30,8 +30,9 @@ import { verifyAuditPage } from './audit-integrity.mjs';
 import { decodeStoreSections, encodeStoreSections, normalizedHistoryReadSql, storeStorageUsage, maxFullStateBytes, storageUsageFromManifest, normalizedSectionManifestPrefix, normalizedMarkerMatchSql, isNormalizedManifest } from './state-storage.mjs';
 import { appendArchiveIndexStatements,archiveIndexStatements,readArchive } from './archive-history.mjs';
 import {appendClosedLedgerStatements,closedLedgerStatements,readClosedLedger} from './closed-ledger.mjs';
-import {movementLedgerStatements,inventoryLedgerReadSql,inventoryLedgerRowKind} from './inventory-ledger.mjs';
-import {cashMovementStatements,cashLedgerReadSql,cashLedgerRowKind} from './cash-movement-ledger.mjs';
+import {movementLedgerStatements,inventoryLedgerRowKind} from './inventory-ledger.mjs';
+import {cashMovementStatements,cashLedgerRowKind} from './cash-movement-ledger.mjs';
+import {externalLedgersReadSql} from './ledger-read.mjs';
 import {readScopedRegisterHeader,readScopedCashHeader,scopedRegisterReplacementStatements} from './scoped-register.mjs';
 import {customerMediaReadSql,customerMediaRowKind,readScopedCustomerMedia,writeCustomerMediaStatements} from './customer-media.mjs';
 import {canUseLiveScope,verifyScopedCommand,scopeFacts,scopedOpenContext,scopedCommandsFor,scopedOmissions,projectScopedState,liveScopeThreshold} from './live-scope.mjs';
@@ -390,9 +391,8 @@ function snapshotStatement(db, actor, storeId, since = null, pendingOperation = 
       AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?) AND a.history_read_only=0
     ${omitExternalHistory?'':normalizedHistoryReadSql(columns,gate)}
     ${omitCustomerMedia?'':customerMediaReadSql(columns,gate)}
-    ${omitInventoryLedger?'':inventoryLedgerReadSql(columns,gate)}
-    ${cashLedgerReadSql(columns,gate)}
-    ORDER BY section,position`, ...values,actor.uid,...(pendingOperation?[pendingOperation.operationId]:[]),storeId,since,since,since,since,...(omitExternalHistory?[]:Array(8).fill(since)),...(omitCustomerMedia?[]:Array(2).fill(since)),...(omitInventoryLedger?[]:Array(2).fill(since)),...Array(2).fill(since));
+    ${externalLedgersReadSql(columns,{condition:gate,inventory:!omitInventoryLedger})}
+    ORDER BY section,position`, ...values,actor.uid,...(pendingOperation?[pendingOperation.operationId]:[]),storeId,since,since,since,since,...(omitExternalHistory?[]:Array(8).fill(since)),...(omitCustomerMedia?[]:Array(2).fill(since)),...Array(omitInventoryLedger?2:4).fill(since));
 }
 
 function parseSnapshot(rows, since, pendingOperation,options={}) {
@@ -536,7 +536,7 @@ async function scheduledExtensionSnapshot(db, storeId, {omitHistory=true}={}) {
   const rows = await readRows(db, `WITH access AS (SELECT s.id,s.revision,${metadata} FROM np_stores s ${joins} WHERE s.id=?)
     SELECT ${columns},NULL AS section,c.position,c.payload,NULL AS row_kind FROM access a JOIN np_state_chunks c ON c.store_id=a.id
     UNION ALL SELECT ${columns},c.section,c.position,c.payload,NULL AS row_kind FROM access a JOIN np_state_sections c ON c.store_id=a.id
-    ${omitHistory?'':normalizedHistoryReadSql(columns)+customerMediaReadSql(columns)} ${inventoryLedgerReadSql(columns)} ${cashLedgerReadSql(columns)} ORDER BY section,position`,storeId);
+    ${omitHistory?'':normalizedHistoryReadSql(columns)+customerMediaReadSql(columns)} ${externalLedgersReadSql(columns)} ORDER BY section,position`,storeId);
   if (!rows.length) return null;
   const revision = rows[0].revision;
   const current={...storedState(rows,revision,{omitExternalHistory:omitHistory,omitCustomerMedia:omitHistory}),revision,role:'admin',historyRevision:rows[0].ledger_revision};
@@ -1240,7 +1240,7 @@ export async function guestOrderAccess(db,storeId,sessionId,token,{input,now=Dat
     ) SELECT ${columns},NULL AS section,c.position,c.payload,NULL AS row_kind FROM access a
       LEFT JOIN np_state_chunks c ON c.store_id=a.id
       UNION ALL SELECT ${columns},c.section,c.position,c.payload,NULL AS row_kind FROM access a
-      JOIN np_state_sections c ON c.store_id=a.id ${normalizedHistoryReadSql(columns)} ${customerMediaReadSql(columns)} ${inventoryLedgerReadSql(columns)} ${cashLedgerReadSql(columns)} ORDER BY section,position`,storeId,sessionId,hash,now);
+      JOIN np_state_sections c ON c.store_id=a.id ${normalizedHistoryReadSql(columns)} ${customerMediaReadSql(columns)} ${externalLedgersReadSql(columns)} ORDER BY section,position`,storeId,sessionId,hash,now);
     if(!rows.length||!rows[0].revision)throw denied();
     const revision=rows[0].revision,stored=storedState(rows,revision);
     if(!stored)throw denied();

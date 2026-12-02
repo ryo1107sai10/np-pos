@@ -70,3 +70,15 @@ V6 と同じ枠組みを踏襲する。
   テスト: `daily-backup.test.mjs` に V7 往復テストを追加。
 - 段階1〜3が揃ったため、移行操作を実店舗で使う前提条件は満たされた。
   実店舗での実行は所有者の判断と本番切替手順の中で行うこと。
+
+## CI 修正記録（2026-12-02）
+
+初回 push の CI（Run #13/#14）が verify:peak で失敗した。原因は D1 の
+compound SELECT 項数制限: スナップショット読取りに在庫・入出金の台帳
+ブランチを別々に足したことで上限を超えた（`too many terms in compound
+SELECT`）。sqlite アダプタの単体テストでは再現しない。
+対策: 履歴読取りと同じ「bounded subquery」方式に統一し、両台帳の
+ストリームを `server/ledger-read.mjs` の `externalLedgersReadSql` で
+1ブランチにまとめた（読取り3経路すべて）。verify:peak は修正後に通過。
+教訓: スナップショット SQL に UNION ブランチを足すときは必ず共有サブ
+クエリに畳むこと。CI の verify:peak がこの制限の番人。

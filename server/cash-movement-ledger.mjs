@@ -14,8 +14,11 @@ export const cashLedgerRowKind='cash-ledger';
 // matches the store revision, and the manifest marker keeps non-externalized
 // stores from paying for the join. position carries the ordinal, and both the
 // state array and the rows are oldest-first.
+export function cashLedgerBranchSql(condition='1'){
+ return `SELECT h.store_id,h.ordinal AS position,h.payload AS payload,'${cashLedgerRowKind}' AS row_kind FROM access a JOIN ${movementTable.name} h ON h.store_id=a.id AND (${condition}) AND a.cash_source_revision=a.revision AND a.cash_supported=1 AND a.cash_format=1 WHERE EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND marker.payload LIKE '%"external":"cash-ledger"%')`;
+}
 export function cashLedgerReadSql(columns,condition='1'){
- return `UNION ALL SELECT ${columns},NULL AS section,h.ordinal AS position,h.payload AS payload,'${cashLedgerRowKind}' AS row_kind FROM access a JOIN ${movementTable.name} h ON h.store_id=a.id AND (${condition}) AND a.cash_source_revision=a.revision AND a.cash_supported=1 AND a.cash_format=1 WHERE EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND marker.payload LIKE '%"external":"cash-ledger"%')`;
+ return `UNION ALL SELECT ${columns},NULL AS section,h.position AS position,h.payload AS payload,h.row_kind AS row_kind FROM access a JOIN (${cashLedgerBranchSql(condition)}) h ON h.store_id=a.id`;
 }
 export function cashLedgerSqliteRows(sqlite,storeId){
  return sqlite.prepare(`SELECT payload FROM ${movementTable.name} WHERE store_id=? ORDER BY ordinal`).all(storeId).map(row=>({row_kind:cashLedgerRowKind,payload:row.payload}));
