@@ -1691,3 +1691,42 @@ test('V12 hot transition to bounded live scope keeps the new visit and zero-loss
  assert.equal(day.sales,total.sales+added);assert.equal(day.tickets,18);
  assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_closed_ledger_tickets WHERE store_id=? AND status='void'").get(id).n,1);
 });
+
+test('V12 60 occupied tables and ten concurrent operators preserve 60 orders in real local D1',{skip:process.env.NP_POS_TEST_V12_PEAK_D1!=='1'},async t=>{
+ const actors=Array.from({length:10},(_,i)=>i===0?owner:{uid:'v12-synthetic-peak-'+i,email:'v12-peak-'+i+'@example.test'});
+ const fixture=denseNativeTicketFixture(240);fixture.closedDays.shift();fixture.day={...fixture.day,status:'open',closedAt:null,closingCash:null};
+ const completed=fixture.tickets;fixture.tickets=[];
+ fixture.layoutAreas=[...new Set(fixture.tables.map(row=>row.area)),'負荷試験フロア'];
+ while(fixture.tables.length<60){const i=fixture.tables.length;fixture.tables.push({id:'synthetic-t-'+i,name:'卓 '+i,area:'負荷試験フロア',capacity:4,x:i%6*3,y:Math.floor(i/6)*2});}
+ const now=Date.now()-60000;
+ let work=fixture;for(const table of fixture.tables)work=apply(work,{type:'seat',tableIds:[table.id],guests:1,setId:'set60'},now);
+ const active=work.tickets.map(row=>row.id);assert.equal(active.length,60);work.tickets=[...completed,...work.tickets];
+ const {proxy,db}=await capacityProxy(t,actors),id=(await createStore(db,owner,'V12 60卓 10端末 隔離試験')).store.id;
+ for(const actor of actors.slice(1)){await inviteMember(db,owner,id,actor.email,'staff');await listStores(db,actor);}
+ const seeded=await seedDenseV3(db,id,work,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true,schedule:true,nativeTickets:true,activeTicketMode:true}),usage=storeStorageUsage(seeded);
+ const endpoint='http://localhost/?'+new URLSearchParams({storeId:id,liveScope:'1'});
+ let res=await proxy.dispatchFetch(endpoint),result=await res.json();assert.equal(res.ok,true,JSON.stringify(result).slice(0,400));assert.equal(result.state.tickets.length,60);const start=result.revision,historyRevision=result.historyRevision;
+ const durations=[],statuses=[];
+ for(let round=0;round<6;round++){
+ const expectedRevision=result.revision;
+ await Promise.all(actors.map(async(actor,index)=>{
+ const began=performance.now(),r=await proxy.dispatchFetch(endpoint+'&actor='+index,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({operationId:crypto.randomUUID(),expectedRevision,historyRevision,liveScope:true,allowConcurrentOrder:true,command:{type:'order',ticketId:active[round===0?0:round*10+index],items:[{menuId:'highball',quantity:1,castIds:[]}]}})});const body=await r.json();
+ durations.push(Math.round(performance.now()-began));statuses.push({status:r.status,code:body.code??null,revision:body.revision??null});assert.equal(r.ok,true,JSON.stringify(body).slice(0,400));return body;
+ }));
+ result=await (await proxy.dispatchFetch(endpoint)).json();
+ }
+ assert.ok(verifiedLiveScope(result));assert.equal(result.state.tickets.length,60);
+ const lines=result.state.tickets.flatMap(row=>row.lines).filter(row=>row.menuId==='highball');
+ const committed=result.revision-start;
+ durations.sort((a,b)=>a-b);
+ t.diagnostic(JSON.stringify({bytes:usage.bytes,activeBytes:usage.activeTicketBytes,committed,lines:lines.length,p50:durations[Math.ceil(durations.length*.5)-1],p95:durations[Math.ceil(durations.length*.95)-1],max:durations.at(-1),successes:statuses.filter(row=>row.status===200).length}));
+ assert.equal(committed,60);assert.equal(lines.length,60);assert.equal(new Set(lines.map(row=>row.id)).size,60);
+ assert.equal(new Set(statuses.map(row=>row.revision)).size,60);
+ for(const {stockId,quantity} of work.menu.find(row=>row.id==='highball').recipe)
+  assert.equal(result.state.stock.find(row=>row.id===stockId).quantity,work.stock.find(row=>row.id===stockId).quantity-quantity*60);
+ const {results:audit}=await db.prepare("SELECT o.operation_id,o.actor_uid,o.revision,a.payload FROM np_operations o JOIN np_audit_events a ON a.store_id=o.store_id AND a.revision=o.revision AND a.operation_id=o.operation_id WHERE o.store_id=? AND o.operation='order' ORDER BY o.revision").bind(id).all();
+ assert.equal(audit.length,60);for(const [index,row] of audit.entries()){
+  assert.equal(row.revision,start+index+1);const event=JSON.parse(row.payload);assert.equal(event.id,row.operation_id);assert.equal(event.actor.id,row.actor_uid);assert.equal(event.action,'order');assert.ok(actors.some(actor=>actor.uid===row.actor_uid));
+ }
+ assert.equal((await db.prepare("SELECT COUNT(*) n FROM np_open_archive_tickets WHERE store_id=?").bind(id).first()).n,240);
+});
