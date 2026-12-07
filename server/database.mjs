@@ -486,8 +486,9 @@ export async function readScopedPayrollRange(db,actor,storeId,range={}){
   requirePayrollRange(range);
   const current=adminRequired(await snapshot(db,actor,storeId,null,null,{omitExternalHistory:true,omitCustomerMedia:true,allowLiveScope:true}));
   requireCondition(!current.storage?.payrollOmittedParts?.length,409,'payroll-history-scope','大容量給与台帳は対象者・期間の個別閲覧をご利用ください。');
-  current.state=(await hydrateAttendanceForSelection(db,actor,storeId,current,current.state,{start:range.start,end:range.end})).state;
-  current.state=(await hydrateDailyWorkRange(db,actor,storeId,current,current.state,{start:range.start,end:range.end})).state;
+  const section=range.kind==='staff'?staffAttendanceSection:range.kind==='cast'?castAttendanceSection:null;
+  current.state=(await hydrateAttendanceForSelection(db,actor,storeId,current,current.state,{section,start:range.start,end:range.end})).state;
+  if(range.kind!=='staff')current.state=(await hydrateDailyWorkRange(db,actor,storeId,current,current.state,{start:range.start,end:range.end})).state;
   return calculateScopedPayrollRange(db,actor,storeId,current,range);
 }
 

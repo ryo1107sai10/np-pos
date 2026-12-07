@@ -1405,6 +1405,13 @@ test('V10 >24MiB independently stored work schedules support selected date write
  const changed=await search('cast-daily-attendance','cast1',fixture.oldDate,'dailyChanged');assert.equal(JSON.parse(changed.rows[0].record.at(-1)).minutes,180);
  const preview=await call(url+'&'+new URLSearchParams({castPayroll:'1',castId:'cast1',month:fixture.month}),{},'payrollPreview');
  assert.ok(preview.pay.work.some(row=>row.date===fixture.oldDate&&row.minutes===180));
+ const castRange=await call(url+'&'+new URLSearchParams({payrollRange:'1',start:fixture.oldDate,end:fixture.oldDate,kind:'cast'}),{},'castRange');
+ assert.equal(castRange.rows.find(row=>row.personId==='cast1').minutes,180);
+ // A one-year internal-staff report must not fetch tens of thousands of
+ // unrelated daily cast aggregates and hit their selection budget.
+ const staffStart=new Date(Date.parse(fixture.oldDate)-330*86400000).toISOString().slice(0,10);
+ const staffRange=await call(url+'&'+new URLSearchParams({payrollRange:'1',start:staffStart,end:fixture.oldDate,kind:'staff'}),{},'staffRange');
+ assert.equal(staffRange.rows.find(row=>row.personId===fixture.personId).minutes,120);
  const adjacent=new Date(Date.parse(fixture.oldDate)+86400000).toISOString().slice(0,10);
  const denied=await proxy.dispatchFetch(url,options({type:'saveShift',castId:'cast1',date:adjacent,startMinute:60,endMinute:180,status:'confirmed',note:''}));
  assert.equal(denied.ok,false);assert.equal((await denied.json()).code,'rejected-command');
