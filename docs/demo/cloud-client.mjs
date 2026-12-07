@@ -1048,7 +1048,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       const scope=activeScope;assertScope(scope);assertWorkspaceUnlocked();requireActor();assertNoPending();
       if(current.store?.role!=='admin'||current.restricted||scope.cold||!isOnline()||current.status!=='synced'||current.conflict)throw new CloudError('sync-required','同期済みの店舗管理者として操作してください。',409);
       if(expectedRevision!==current.revision||!Number.isSafeInteger(expectedRevision)||typeof reason!=='string'||!reason.trim()||reason.length>300||typeof operationId!=='string'||!/^[a-f0-9-]{36}$/i.test(operationId))throw new CloudError('revision-conflict','保存方式の最新確認と切替理由が必要です。',409);
-      const completed=()=>kind==='entities'?current.storage?.entityNormalized===true:kind==='media'?current.storage?.mediaNormalized===true:kind==='inventory'?current.storage?.inventoryNormalized===true:kind==='operational'?current.storage?.typedNormalized===true:current.storage?.normalizedHistory===true;
+      const completed=()=>kind==='relations'?current.storage?.relationalNormalized===true:kind==='entities'?current.storage?.entityNormalized===true:kind==='media'?current.storage?.mediaNormalized===true:kind==='inventory'?current.storage?.inventoryNormalized===true:kind==='operational'?current.storage?.typedNormalized===true:current.storage?.normalizedHistory===true;
       const roleSerial=scope.roleSerial;stopRevisionWait();takingOrder=true;
       const verify=()=>{assertScope(scope);assertWorkspaceUnlocked();if(scope.roleSerial!==roleSerial||current.store?.role!=='admin')throw new CloudError('forbidden','店舗管理者の権限が必要です。',403);};
       try{
@@ -1336,6 +1336,27 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     compactStateEntities(input){return compactStorage(input,'entities');},
     compactInventoryLedger(input){return compactStorage(input,'inventory');},
     compactOperationalLedger(input){return compactStorage(input,'operational');},
+    compactOperationalRelations(input){return compactStorage(input,'relations');},
+    async readScopedStaffPayrollMonth({month,personId}){
+      const scope=activeScope;assertScope(scope);assertWorkspaceUnlocked();const revision=current.revision,roleSerial=scope.roleSerial;
+      if(current.store?.role!=='admin'||scope.cold||current.restricted)throw new CloudError('forbidden','店舗管理者の権限が必要です。',403);
+      const result=await request(`${storePath(scope)}/ledger/staff-payroll-month?${new URLSearchParams({month,person:personId})}`);
+      assertScope(scope);assertWorkspaceUnlocked();
+      if(scope.roleSerial!==roleSerial||current.store?.role!=='admin'||current.revision!==revision||result?.revision!==revision||result.personId!==personId||result.month!==month||!['preview','draft','final'].includes(result.status)||result.pay?.personId!==personId||result.pay?.month!==month||!Number.isSafeInteger(result.pay.net))throw new CloudError('invalid-response','給与試算の保存内容を確認してください。');
+      return result;
+    },
+    async readOperationalRecords(query){
+      const scope=activeScope;assertScope(scope);const roleSerial=scope.roleSerial;
+      const assertAdmin=()=>{assertWorkspaceUnlocked();if(current.store?.role!=='admin'||roleSerial!==scope.roleSerial||current.restricted||scope.cold)throw new CloudError('forbidden','店舗管理者の権限が必要です。',403);};
+      assertAdmin();
+      if(query.revision!==current.revision)throw new CloudError('revision-conflict','最新の保存番号で業務記録を検索してください。',409);
+      const params=new URLSearchParams({kind:query.kind,revision:String(query.revision),limit:'20'});
+      for(const [k,v] of Object.entries({record:query.id,ticket:query.parent,person:query.person,start:query.start,end:query.end,after:query.after}))if(v!=null)params.set(k,String(v));
+      const result=await request(`${storePath(scope)}/ledger/operational-records?${params}`);assertScope(scope);assertAdmin();
+      if(current.revision!==query.revision)throw new CloudError('revision-conflict','保存版が更新されました。検索をやり直してください。',409);
+      return result;
+    },
+
     async listInventoryLedger({stockId,start,end,before,revision,limit=30}={}){
       const scope=activeScope;assertScope(scope);const roleSerial=scope.roleSerial;
       const assertAdmin=()=>{assertWorkspaceUnlocked();if(current.store?.role!=='admin'||current.restricted||scope.cold||roleSerial!==scope.roleSerial)throw new CloudError('forbidden','在庫履歴の分割表示には店舗管理者の権限が必要です。',403);};

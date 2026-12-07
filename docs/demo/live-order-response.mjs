@@ -11,16 +11,17 @@ export function storageUsageModel(value){
   if(value.normalizedHistory===true&&natural(value.normalizedHistoryBytes)&&value.normalizedHistoryBytes<=value.bytes){
     result.normalizedHistory=true;result.normalizedHistoryBytes=value.normalizedHistoryBytes;
     const {liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable}=value;
-    const media=value.mediaNormalized===true,entities=value.entityNormalized===true,inventory=value.inventoryNormalized===true,typed=value.typedNormalized===true;
+    const media=value.mediaNormalized===true,entities=value.entityNormalized===true,inventory=value.inventoryNormalized===true,typed=value.typedNormalized===true,relational=value.relationalNormalized===true;
+    if(relational&&(!typed||!natural(value.relationCellCount)||!natural(value.relationRecordBytes)||!natural(value.payrollBytes)||!natural(value.payrollCount)||!natural(value.payrollMaxBytes)||value.payrollMaxBytes===0||value.payrollBytes>value.payrollMaxBytes))return null;
     if(typed&&(!inventory||!natural(value.typedRowCount)||!natural(value.cashBytes)||!natural(value.cashCount)||!natural(value.cashMaxBytes)||value.cashMaxBytes===0||value.cashBytes>value.cashMaxBytes||typeof value.cashNormalized!=='boolean'||value.cashNormalized&&(value.cashBytes<2||(value.cashCount===0)!==(value.cashBytes===2))||!value.cashNormalized&&(value.cashBytes!==0||value.cashCount!==0)))return null;
     if(inventory&&(!entities||!natural(value.inventoryBytes)||value.inventoryBytes<2||!natural(value.inventoryCount)||!natural(value.inventoryMaxBytes)||value.inventoryMaxBytes===0||value.inventoryBytes>value.inventoryMaxBytes||(value.inventoryCount===0)!==(value.inventoryBytes===2)))return null;
     if(entities&&(!media||!natural(value.entityRowsCount)))return null;
     if(media&&(!natural(value.mediaBytes)||!natural(value.mediaCount)||!natural(value.mediaMaxBytes)||value.mediaMaxBytes===0||(value.mediaCount===0)!==(value.mediaBytes===0)))return null;
-    const mediaBytes=media?value.mediaBytes:0,inventoryBytes=inventory?value.inventoryBytes:0,cashBytes=typed?value.cashBytes:0;
+    const mediaBytes=media?value.mediaBytes:0,inventoryBytes=inventory?value.inventoryBytes:0,cashBytes=typed?value.cashBytes:0,payrollBytes=relational?value.payrollBytes:0;
     if(natural(liveBytes)&&natural(liveMaxBytes)&&liveMaxBytes>0&&natural(historyMaxBytes)&&historyMaxBytes>0
       &&natural(fullStateMaxBytes)&&fullStateMaxBytes>0&&typeof fullStateAvailable==='boolean'
-      &&liveBytes+value.normalizedHistoryBytes+mediaBytes+inventoryBytes+cashBytes===value.bytes){
-      Object.assign(result,{liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable,...(media&&{mediaNormalized:true,mediaBytes,mediaCount:value.mediaCount,mediaMaxBytes:value.mediaMaxBytes}),...(entities&&{entityNormalized:true,entityRowsCount:value.entityRowsCount}),...(inventory&&{inventoryNormalized:true,inventoryBytes,inventoryCount:value.inventoryCount,inventoryMaxBytes:value.inventoryMaxBytes}),...(typed&&{typedNormalized:true,typedRowCount:value.typedRowCount,cashNormalized:value.cashNormalized,cashBytes,cashCount:value.cashCount,cashMaxBytes:value.cashMaxBytes})});
+      &&liveBytes+value.normalizedHistoryBytes+mediaBytes+inventoryBytes+cashBytes+payrollBytes===value.bytes){
+      Object.assign(result,{liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable,...(media&&{mediaNormalized:true,mediaBytes,mediaCount:value.mediaCount,mediaMaxBytes:value.mediaMaxBytes}),...(entities&&{entityNormalized:true,entityRowsCount:value.entityRowsCount}),...(inventory&&{inventoryNormalized:true,inventoryBytes,inventoryCount:value.inventoryCount,inventoryMaxBytes:value.inventoryMaxBytes}),...(typed&&{typedNormalized:true,typedRowCount:value.typedRowCount,cashNormalized:value.cashNormalized,cashBytes,cashCount:value.cashCount,cashMaxBytes:value.cashMaxBytes}),...(relational&&{relationalNormalized:true,relationCellCount:value.relationCellCount,relationRecordBytes:value.relationRecordBytes,payrollBytes,payrollCount:value.payrollCount,payrollMaxBytes:value.payrollMaxBytes})});
     }else if(media)return null;
   }
   return result;
