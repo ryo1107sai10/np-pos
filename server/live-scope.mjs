@@ -1,3 +1,4 @@
+import {maxCashLedgerBytes,cashCoverageSql,verifyCashCoverage} from './operational-ledger.mjs';
 import {inventoryScopeFenceMatches,inventoryCoverageSql,verifyInventoryScopeCoverage} from './inventory-ledger.mjs';
 import {scopedCastPayrollCommands,validScopedCastPayrollCommand} from '../docs/scoped-cast-payroll.mjs';
 import {scopedStaffPayrollCommands} from '../docs/scoped-staff-payroll.mjs';
@@ -32,10 +33,11 @@ export function scopedCommandsFor(current){
 export function canUseLiveScope(current){
  const {state,storage,revision,role,profileId,historyRevision}=current??{};
  return Boolean(state&&storage?.format===3&&storage.historyOmitted===true&&scopedRoles.has(role)&&!profileId&&
-   Number.isSafeInteger(storage.totalBytes)&&storage.totalBytes<=(storage.entityNormalized?maxEntityNormalizedStoreBytes:storage.mediaNormalized?maxMediaNormalizedStoreBytes:maxNormalizedStoreBytes)+(storage.inventoryNormalized?maxInventoryLedgerBytes:0)&&storage.normalizedHistoryBytes<=(storage.entityNormalized?maxEntityNormalizedHistoryBytes:maxNormalizedHistoryBytes)&&
+   Number.isSafeInteger(storage.totalBytes)&&storage.totalBytes<=(storage.entityNormalized?maxEntityNormalizedStoreBytes:storage.mediaNormalized?maxMediaNormalizedStoreBytes:maxNormalizedStoreBytes)+(storage.inventoryNormalized?maxInventoryLedgerBytes:0)+(storage.typedNormalized?maxCashLedgerBytes:0)&&storage.normalizedHistoryBytes<=(storage.entityNormalized?maxEntityNormalizedHistoryBytes:maxNormalizedHistoryBytes)&&
    (!storage.mediaNormalized||Number.isSafeInteger(storage.mediaBytes)&&storage.mediaBytes>=0&&storage.mediaBytes<=(storage.entityNormalized?maxEntityCustomerMediaBytes:maxCustomerMediaBytes))&&
    (!storage.inventoryNormalized||(storage.entityNormalized&&Number.isSafeInteger(storage.inventoryBytes)&&storage.inventoryBytes>=2&&storage.inventoryBytes<=maxInventoryLedgerBytes&&inventoryScopeFenceMatches(storage,revision,state)))&&
-   storage.totalBytes-storage.normalizedHistoryBytes-(storage.mediaBytes??0)-(storage.inventoryBytes??0)<=maxStoreSnapshotBytes&&
+   storage.totalBytes-storage.normalizedHistoryBytes-(storage.mediaBytes??0)-(storage.inventoryBytes??0)-(storage.cashBytes??0)<=maxStoreSnapshotBytes&&
+   (!storage.cashNormalized||storage.typedNormalized&&Number.isSafeInteger(storage.cashBytes)&&storage.cashBytes>=2&&storage.cashBytes<=maxCashLedgerBytes)&&
    Array.isArray(storage.externalEntry?.dates)&&isReportDate(state.day?.date)&&
    (state.day.status==='open'?!storage.externalEntry.dates.some(date=>date>=state.day.date):state.day.status==='closed'&&storage.externalEntry.dates.includes(state.day.date)&&!storage.externalEntry.dates.some(date=>date>state.day.date))&&
    Number.isSafeInteger(historyRevision)&&storage.ledgerRevision===historyRevision&&storage.ledgerSourceRevision===revision&&storage.ledgerFormat===1&&storage.ledgerOmittedDays===0&&storage.archiveSourceRevision===revision&&Number.isSafeInteger(storage.archiveRevision)&&
@@ -96,7 +98,7 @@ export async function scopeFacts(db,actor,storeId,current,{month=current.state.d
    JOIN np_archive_projection a ON a.store_id=s.id AND a.source_revision=s.revision AND a.archive_revision=? AND a.unindexed_days=0
    WHERE s.id=? AND s.revision=? AND l.ledger_revision=? AND p.profile_id IS NULL
  ), facts AS (
-   SELECT a.id AS id,'count' AS kind,NULL AS date,${storage.inventoryNormalized?`json_array(COUNT(d.business_date),${inventoryCoverageSql('a.id')})`:'COUNT(d.business_date)'} AS value FROM access a LEFT JOIN np_closed_ledger_days d ON d.store_id=a.id GROUP BY a.id
+   SELECT a.id AS id,'count' AS kind,NULL AS date,${storage.inventoryNormalized?`json_array(COUNT(d.business_date),${inventoryCoverageSql('a.id')}${storage.cashNormalized?','+cashCoverageSql('a.id'):''})`:'COUNT(d.business_date)'} AS value FROM access a LEFT JOIN np_closed_ledger_days d ON d.store_id=a.id GROUP BY a.id
    UNION ALL SELECT a.id,'month',d.business_date,CASE WHEN json_valid(d.day_payload) AND json_type(d.day_payload,'$.sales')='integer' THEN json_extract(d.day_payload,'$.sales') ELSE NULL END FROM access a JOIN np_closed_ledger_days d ON d.store_id=a.id AND d.business_date>=? AND d.business_date<=?
    UNION ALL SELECT a.id,'cash',d.business_date,CASE WHEN json_valid(d.day_payload) THEN json_extract(d.day_payload,'$.actualCash') ELSE NULL END FROM access a JOIN np_closed_ledger_days d ON d.store_id=a.id AND d.business_date=(SELECT MAX(k.business_date) FROM np_closed_ledger_days k WHERE k.store_id=a.id AND json_valid(k.day_payload) AND json_type(k.day_payload,'$.actualCash')='integer' AND json_extract(k.day_payload,'$.actualCash')>=0 AND json_extract(k.day_payload,'$.actualCash')<=${cashEntryMaximum})
    UNION ALL SELECT a.id,'today',d.business_date,json_object(${todayFields},'cashMovementCount',CASE WHEN json_valid(d.day_payload) AND json_type(d.day_payload,'$.cashMovements')='array' THEN json_array_length(d.day_payload,'$.cashMovements') ELSE NULL END) FROM access a JOIN np_closed_ledger_days d ON d.store_id=a.id AND d.business_date=?
@@ -106,6 +108,7 @@ export async function scopeFacts(db,actor,storeId,current,{month=current.state.d
  if(storage.inventoryNormalized){try{packed=JSON.parse(dateCount);}catch{}dateCount=packed?.[0];}
  requireCondition(dateCount===dates.length,409,'live-scope-stale','営業データまたは履歴が更新されました。再取得してください。');
  if(storage.inventoryNormalized)verifyInventoryScopeCoverage(storage,revision,state,typeof packed?.[1]==='string'?packed[1]:JSON.stringify(packed?.[1]));
+ if(storage.cashNormalized)verifyCashCoverage(storage,typeof packed?.[2]==='string'?packed[2]:JSON.stringify(packed?.[2]));
  if(storage.mediaNormalized){let media;try{media=JSON.parse(rows.find(row=>row.kind==='media')?.value);}catch{}requireCondition(Array.isArray(media)&&media.length===2&&media[0]===storage.mediaCount&&media[1]===storage.mediaBytes,503,'customer-media-incomplete','顧客画像の保存件数または容量が一致しません。管理者に連絡してください。');}
  const monthly=rows.filter(row=>row.kind==='month'),expected=dates.filter(date=>date.startsWith(month));
  const complete=monthly.length===expected.length&&monthly.every(row=>expected.includes(row.date)&&Number.isSafeInteger(row.value)&&row.value>=0);

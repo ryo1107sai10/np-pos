@@ -1,3 +1,4 @@
+import {operationalKeysTable,operationalTable,cashTable,operationalBackupCondition,operationalManifestPrefix} from './operational-ledger.mjs';
 import { backupColumns, backupPath, backupPrefix, decryptBackupPart, encryptBackupPart, importBackupKey, maxEncryptedBackupPartBytes } from './backup-format.mjs';
 import { prepared, readRows, resultRow } from './db-queries.mjs';
 import {closedLedgerTables} from './closed-ledger.mjs';
@@ -24,7 +25,7 @@ async function backupPageProfile(db,job) {
     ORDER BY sequence LIMIT 1`,entitySectionManifestPrefix.length,job.backup_day,job.store_id);
   // The marker is read from the *captured* stage, never the current live
   // store. A concurrent V4->V5 migration cannot affect part boundaries.
-  return marker?.marker===entitySectionManifestPrefix?entityPageProfile:legacyPageProfile;
+  return [entitySectionManifestPrefix,operationalManifestPrefix].includes(marker?.marker)?entityPageProfile:legacyPageProfile;
 }
 const sourceScopes = {
   np_stores:'id = ?',
@@ -45,6 +46,9 @@ const sourceScopes = {
   ...Object.fromEntries([...Object.values(closedLedgerTables).map(({name})=>name),'np_closed_ledger_projection'].map(name=>[name,`store_id = ? AND ${normalizedHistoryBackupCondition}`])),
   ...Object.fromEntries([...Object.values(inventoryLedgerTables).map(({name})=>name),'np_inventory_projection'].map(name=>[name,`store_id = ? AND ${inventoryLedgerBackupCondition}`])),
   [customerMediaTable]:`store_id = ? AND ${customerMediaBackupCondition}`,
+  [operationalKeysTable.name]:`store_id = ? AND ${operationalBackupCondition}`,
+  [operationalTable.name]:`store_id = ? AND ${operationalBackupCondition}`,
+  [cashTable.name]:`store_id = ? AND ${operationalBackupCondition}`,
 };
 
 export function dailyBackupDay(now, bootstrapDay) {
@@ -92,7 +96,7 @@ async function captureSnapshot(db,job,now) {
     return prepared(db,`INSERT INTO np_backup_stage (backup_day,store_id,source_table,ordinal,payload)
       SELECT ?,?,?,${hasPosition ? 'position' : 'NULL'},${payload} FROM ${table}
       WHERE (${scope}) AND ${ownsJob} ORDER BY ${columns.slice(0,2).join(',')}`,
-    day,storeId,table,storeId,...(table.startsWith('np_closed_ledger_')||table.startsWith('np_inventory_')||table===customerMediaTable?[storeId]:[]),...jobArgs(job));
+    day,storeId,table,storeId,...(table.startsWith('np_closed_ledger_')||table.startsWith('np_inventory_')||table===customerMediaTable||table===operationalKeysTable.name||table===operationalTable.name||table===cashTable.name?[storeId]:[]),...jobArgs(job));
   });
   await db.batch([
     ...stage,

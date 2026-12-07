@@ -35,3 +35,10 @@ test('V5 capacity retains record count and enlarged independent allowances',()=>
  assert.equal(storageUsageModel({...usage,entityRowsCount:-1}),null);
  assert.equal(storageUsageModel({...usage,mediaNormalized:false}),null);
 });
+
+test('V7 usage keeps typed operational rows and independent cash bytes without treating omitted cash as zero',()=>{
+ const mib=1048576,usage={bytes:132*mib,maxBytes:464*mib,warning:false,normalizedHistory:true,normalizedHistoryBytes:50*mib,liveBytes:2*mib,liveMaxBytes:16*mib,historyMaxBytes:128*mib,fullStateMaxBytes:24*mib,fullStateAvailable:false,mediaNormalized:true,mediaBytes:20*mib,mediaCount:2000,mediaMaxBytes:64*mib,entityNormalized:true,entityRowsCount:100,inventoryNormalized:true,inventoryBytes:30*mib,inventoryCount:50000,inventoryMaxBytes:128*mib,typedNormalized:true,typedRowCount:90,cashNormalized:true,cashBytes:30*mib,cashCount:55000,cashMaxBytes:128*mib};
+ assert.deepEqual(storageUsageModel(usage),usage);
+ assert.equal(storageUsageModel({...usage,cashBytes:0}),null);
+ assert.equal(storageUsageModel({...usage,typedRowCount:-1}),null);
+});

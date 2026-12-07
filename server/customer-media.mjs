@@ -147,10 +147,10 @@ export async function readScopedCustomerMedia(db,actor,storeId,current,customerI
   return result;
 }
 
-const mediaMarkerMatchSql=payload=>`substr(${payload},1,${customerMediaManifestPrefix.length}) IN ('NP-POS-SECTIONS-V4'||char(10),'NP-POS-SECTIONS-V5'||char(10))`;
+const mediaMarkerMatchSql=payload=>`substr(${payload},1,${customerMediaManifestPrefix.length}) IN ('NP-POS-SECTIONS-V4'||char(10),'NP-POS-SECTIONS-V5'||char(10),'NP-POS-SECTIONS-V7'||char(10))`;
 export const customerMediaBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND ${mediaMarkerMatchSql('marker.payload')})`;
 export function customerMediaEntityReadSql(condition='1'){
-  return `SELECT h.store_id,NULL AS position,json_array(h.customer_id,h.slot,h.payload) AS payload,'${customerMediaRowKind}' AS row_kind FROM access a JOIN np_customer_media h ON h.store_id=a.id AND (${condition}) WHERE EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND ${mediaMarkerMatchSql('marker.payload')})`;
+  return `SELECT h.store_id,NULL AS section,NULL AS position,json_array(h.customer_id,h.slot,h.payload) AS payload,'${customerMediaRowKind}' AS row_kind FROM access a JOIN np_customer_media h ON h.store_id=a.id AND (${condition}) WHERE EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND ${mediaMarkerMatchSql('marker.payload')})`;
 }
 export function customerMediaReadSql(columns,condition='1'){
   return `UNION ALL SELECT ${columns},NULL AS section,h.position,h.payload,h.row_kind FROM access a JOIN (${customerMediaEntityReadSql(condition)}) h ON h.store_id=a.id`;

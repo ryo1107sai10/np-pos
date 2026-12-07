@@ -1,3 +1,4 @@
+import {operationalKeysTable,operationalTable,cashTable} from './operational-ledger.mjs';
 import {closedLedgerTables} from './closed-ledger.mjs';
 import {customerMediaColumns,customerMediaTable} from './customer-media.mjs';
 import {inventoryLedgerTables} from './inventory-ledger.mjs';
@@ -27,6 +28,9 @@ export const backupColumns = Object.freeze({
   ...Object.fromEntries(Object.values(inventoryLedgerTables).map(({name,columns})=>[name,['store_id',...columns]])),
   np_inventory_projection:['store_id','source_revision','ledger_revision','format_version','supported','item_count','movement_count'],
   [customerMediaTable]:['store_id',...customerMediaColumns],
+  [operationalKeysTable.name]:['store_id',...operationalKeysTable.columns],
+  [operationalTable.name]:['store_id',...operationalTable.columns],
+  [cashTable.name]:['store_id',...cashTable.columns],
   np_security_events:['id','scope_kind','scope_id','recorded_at','actor_uid','actor_email','action','request_id','target_table','before_json','after_json'],
   np_operations:['store_id','operation_id','actor_uid','operation','fingerprint','revision','recorded_at'],
   np_audit_events:['store_id','operation_id','revision','payload'],

@@ -1,3 +1,4 @@
+import {isOperationalManifest,operationalKeysTable,operationalTable,cashTable,typedSqliteRows,validateOperationalKeys} from './operational-ledger.mjs';
 import assert from 'node:assert/strict';
 import { execFile as exec } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
@@ -114,14 +115,18 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     if(Boolean(normalizedRows)!==normalized)throw new Error('Backup closed-history format mismatch');
     const mediaNormalized=isMediaNormalizedManifest(chunks[0]?.payload);
     if(mediaCount&&!mediaNormalized)throw new Error('Backup customer-media format mismatch');
+    const typed=isOperationalManifest(chunks[0]?.payload);
+    const operationalRows=typedSqliteRows(sqlite,storeId,operationalTable),cashRows=typedSqliteRows(sqlite,storeId,cashTable);
+    if(!typed&&(operationalRows.length||cashRows.length||sqlite.prepare('SELECT COUNT(*) AS n FROM np_operational_ticket_keys WHERE store_id=?').get(storeId).n))throw new Error('Backup operational ledger format mismatch');
     const inventoryExternalized=isInventoryExternalizedManifest(chunks[0]?.payload);
     if((inventoryBackupRows>0)!==inventoryExternalized)throw new Error('Backup inventory-ledger format mismatch');
     const ledger=normalized?sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(storeId):null;
     const {state,storage:restoredStorage} = decodeStoreSections(chunks,sections,manifest.revision,normalized?{historyRows:normalizedHistorySqliteRows(sqlite,storeId),
-      ...(mediaNormalized&&{mediaRows:customerMediaSqliteRows(sqlite,storeId)}),...(inventoryExternalized&&{inventoryRows:inventoryLedgerSqliteRows(sqlite,storeId)}),ledgerSourceRevision:ledger?.source_revision,ledgerFormat:ledger?.format_version,ledgerOmittedDays:ledger?.omitted_days,allowLargeRestore:true}:undefined);
+      ...(mediaNormalized&&{mediaRows:customerMediaSqliteRows(sqlite,storeId)}),...(inventoryExternalized&&{inventoryRows:inventoryLedgerSqliteRows(sqlite,storeId)}),...(typed&&{operationalRows,cashRows}),ledgerSourceRevision:ledger?.source_revision,ledgerFormat:ledger?.format_version,ledgerOmittedDays:ledger?.omitted_days,allowLargeRestore:true}:undefined);
     if (!state?.day?.date || !['tables','tickets','closedDays','stock'].every((key)=>Array.isArray(state[key]))) {
       throw new Error('The restored business snapshot is invalid');
     }
+    if(typed)validateOperationalKeys(sqlite,storeId,state);
     rebuildArchiveIndex(sqlite,storeId,state,manifest.revision);
     // V3 normalized rows are part of the encrypted canonical snapshot, not a
     // rebuildable projection. They were validated and reassembled above.
