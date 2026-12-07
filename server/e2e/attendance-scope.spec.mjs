@@ -1,0 +1,34 @@
+import {test,expect} from '@playwright/test';
+import {createDemo,apply,businessDate} from '../../docs/engine.mjs';
+for(const width of [390,1440])test(`V9 targeted staff and cast attendance registration, correction and cancellation (${width}px)`,async({page,baseURL})=>{
+ await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());
+ const now=Date.now(),date=businessDate(now-3*86400000),start=Date.parse(date+'T18:00:00+09:00');
+ let s=createDemo('closed',now);const step=c=>s=apply(s,c,now);
+ step({type:'saveStaffPerson',name:'勤怠検索従業員',role:'staff',enabled:true});const personId=s.staffLabor.people.at(-1).id;
+ step({type:'saveStaffAttendance',personId,date,clockInAt:start,clockOutAt:start+2*3600000,breakMinutes:0,reason:'元勤怠'});
+ const attendanceId=s.staffLabor.attendance[0].id;
+ await page.addInitScript(snapshot=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',snapshot);},JSON.stringify(s));
+ await page.setViewportSize({width,height:900});await page.goto('/#tickets');
+ const modal=page.locator('#dialog'),panel=()=>modal.getByRole('region',{name:'業務台帳の個別閲覧'});
+ const open=async()=>{await page.getByRole('button',{name:'締め済み履歴を分割表示'}).click();await expect(panel()).toBeVisible();};
+ const search=async(kind,person)=>{await panel().locator('[name=operationalKind]').selectOption(kind);await panel().locator('[name=operationalTarget]').fill(person);
+  await panel().locator('[name=operationalStart]').fill(date);await panel().locator('[name=operationalEnd]').fill(date);await panel().getByRole('button',{name:'業務記録を検索'}).click();};
+ await open();await search('staffLabor:attendance',personId);
+ await expect(panel()).toContainText('勤務 120分');await panel().getByRole('button',{name:'勤怠を訂正'}).click();
+ const editor=modal.getByRole('region',{name:'対象勤怠の登録・訂正'});
+ await editor.locator('[name=operationalAttendanceOut]').fill(date+'T21:00');await editor.locator('[name=operationalAttendanceReason]').fill('退勤時刻の訂正');
+ await editor.getByRole('button',{name:'対象勤怠を保存'}).click();await expect(modal).not.toBeVisible();
+ await open();await search('staffLabor:attendance',personId);await expect(panel()).toContainText('勤務 180分');
+ await panel().getByRole('button',{name:'勤怠を訂正'}).click();await editor.locator('[name=operationalAttendanceReason]').fill('重複記録の取消');
+ page.once('dialog',d=>d.accept());await editor.getByRole('button',{name:'この勤怠を取消'}).click();await expect(modal).not.toBeVisible();
+ await open();await search('staffLabor:attendance',personId);await expect(panel()).toContainText('取消済');
+ await search('cast-attendance','cast1');await panel().getByRole('button',{name:'この対象者の勤怠を登録'}).click();
+ // Cast daily aggregate must follow the actual approved punch.
+ await editor.locator('[name=operationalAttendanceIn]').fill(date+'T18:00');await editor.locator('[name=operationalAttendanceOut]').fill(date+'T20:30');
+ await editor.locator('[name=operationalAttendanceReason]').fill('代理で勤怠を確認');await editor.getByRole('button',{name:'対象勤怠を保存'}).click();await expect(modal).not.toBeVisible();
+ const final=await page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')));
+ expect(final.staffLabor.attendance.find(row=>row.id===attendanceId).voidedAt).toBeGreaterThan(0);
+ expect(final.castAttendance.find(row=>row.castId==='cast1'&&row.date===date).minutes).toBe(150);
+ expect(final.attendances.find(row=>row.castId==='cast1'&&row.date===date).minutes).toBe(150);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+});

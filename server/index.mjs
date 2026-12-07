@@ -1,7 +1,7 @@
 import {readClosedPeriod} from './closed-period.mjs';
 import {readInventoryLedger,readInventoryRangeSummary} from './inventory-ledger.mjs';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, readOperationalRecords, inspectClosedHistory, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,readScopedPayrollRange,readScopedCastPayrollMonth,readScopedStaffPayrollMonth,readScopedAccountingRange,listAudit, listMembers, listStores, migrateState, readState, readScopedCustomerProfile, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
+import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, readOperationalRecords, inspectClosedHistory, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,readScopedPayrollRange,readScopedCastPayrollMonth,readScopedStaffPayrollMonth,readScopedAccountingRange,listAudit, listMembers, listStores, migrateState, readState, readScopedCustomerProfile, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
 import { changeGroupMember, createStoreGroup, inviteGroupMember, listStoreGroups, renameStoreGroup, revokeGroupInvite, setGroupStore } from './store-groups.mjs';
 import { maxStoreSnapshotBytes } from './state-storage.mjs';
 import { listSecurityEvents } from './security-events.mjs';
@@ -294,6 +294,7 @@ async function route(request, env, url) {
   if(section==='ledger'&&method==='GET'&&id)return listClosedLedger(db,actor,storeId,ledgerQuery(url.searchParams,id));
   if(section==='ledger'&&method==='GET'&&!id)return inspectClosedHistory(db,actor,storeId);
   if(section==='ledger'&&method==='POST'&&id==='entities')return compactStateEntities(db,actor,storeId,await jsonBody(request,2048));
+  if(section==='ledger'&&method==='POST'&&id==='attendance')return compactAttendanceLedger(db,actor,storeId,await jsonBody(request,2048));
   if(section==='ledger'&&method==='POST'&&id==='relations')return compactOperationalRelations(db,actor,storeId,await jsonBody(request,2048));
   if(section==='ledger'&&method==='POST'&&id==='operational')return compactOperationalLedger(db,actor,storeId,await jsonBody(request,2048));
   if(section==='ledger'&&method==='POST'&&id==='inventory')return compactInventoryLedger(db,actor,storeId,await jsonBody(request,2048));

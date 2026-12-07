@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
-import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, readOperationalRecords, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
+import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
 import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, maxMediaNormalizedStoreBytes, maxEntityNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
@@ -292,7 +292,7 @@ async function capacityProxy(t,syntheticActors=[owner]){
   // route or bundle of the deployable application Worker.
   const {Miniflare}=await import('miniflare'),{build}=await import('esbuild'),{fileURLToPath}=await import('node:url');
   const {outputFiles}=await build({stdin:{contents:`
-    import {readState,applyCommand,compactCustomerMedia,compactStateEntities,compactInventoryLedger,compactOperationalLedger,compactOperationalRelations,readOperationalRecords,readScopedCustomerProfile,readScopedPayrollRange,readScopedAccountingRange,readScopedCastPayrollMonth} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
+    import {readState,applyCommand,compactCustomerMedia,compactStateEntities,compactInventoryLedger,compactOperationalLedger,compactOperationalRelations,compactAttendanceLedger,readOperationalRecords,readScopedStaffPayrollMonth,readScopedCustomerProfile,readScopedPayrollRange,readScopedAccountingRange,readScopedCastPayrollMonth} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
     import {readInventoryRangeSummary} from ${JSON.stringify(fileURLToPath(new URL('./inventory-ledger.mjs',import.meta.url)))};
     export default {async fetch(request,env){
       try{const url=new URL(request.url),storeId=url.searchParams.get('storeId'),actor=${JSON.stringify(syntheticActors)}[Number(url.searchParams.get('actor')??0)];
@@ -301,9 +301,10 @@ async function capacityProxy(t,syntheticActors=[owner]){
       if(url.searchParams.has('inventorySummary'))return Response.json(await readInventoryRangeSummary(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')},Number(url.searchParams.get('revision'))));
       if(url.searchParams.has('customer'))return Response.json(await readScopedCustomerProfile(env.DB,actor,storeId,url.searchParams.get('customer'),Number(url.searchParams.get('revision'))));
       if(url.searchParams.has('accountingRange'))return Response.json(await readScopedAccountingRange(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end'),format:url.searchParams.get('format')},Number(url.searchParams.get('revision'))));
+      if(url.searchParams.has('staffPayroll'))return Response.json(await readScopedStaffPayrollMonth(env.DB,actor,storeId,{month:url.searchParams.get('month'),personId:url.searchParams.get('personId')}));
       if(url.searchParams.has('castPayroll'))return Response.json(await readScopedCastPayrollMonth(env.DB,actor,storeId,{month:url.searchParams.get('month'),castId:url.searchParams.get('castId')}));
       if(url.searchParams.has('payrollRange'))return Response.json(await readScopedPayrollRange(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end'),kind:url.searchParams.get('kind')??'all'}));
-      return Response.json(request.method==='POST'?url.searchParams.get('compactRelations')==='1'?await compactOperationalRelations(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactOperational')==='1'?await compactOperationalLedger(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactInventory')==='1'?await compactInventoryLedger(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactEntities')==='1'?await compactStateEntities(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactMedia')==='1'?await compactCustomerMedia(env.DB,actor,storeId,await request.json()):await applyCommand(env.DB,actor,storeId,await request.json()):await readState(env.DB,actor,storeId,undefined,{liveScope:url.searchParams.get('liveScope')==='1'}));}
+      return Response.json(request.method==='POST'?url.searchParams.get('compactAttendance')==='1'?await compactAttendanceLedger(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactRelations')==='1'?await compactOperationalRelations(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactOperational')==='1'?await compactOperationalLedger(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactInventory')==='1'?await compactInventoryLedger(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactEntities')==='1'?await compactStateEntities(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactMedia')==='1'?await compactCustomerMedia(env.DB,actor,storeId,await request.json()):await applyCommand(env.DB,actor,storeId,await request.json()):await readState(env.DB,actor,storeId,undefined,{liveScope:url.searchParams.get('liveScope')==='1'}));}
       catch(error){return Response.json({name:error.name,code:error.code,message:error.message},{status:500});}
     }};`,resolveDir:fileURLToPath(new URL('.',import.meta.url)),sourcefile:'capacity-local-fixture.mjs'},bundle:true,format:'esm',platform:'browser',target:'es2022',write:false});
   const proxy=new Miniflare({host:'127.0.0.1',workers:[{config:{name:'np-pos-capacity-synthetic',compatibilityDate:'2026-11-16',
@@ -505,9 +506,10 @@ function denseCapacityFixture(dayCount=250,{castPay=false}={}){
 // were executed over HTTP. The marker is assembled by the actual scoped
 // encoder; each entity is produced by the canonical normalizer. No production
 // data or deployed endpoint participates in this optional stress test.
-async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false}={}){
+async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false}={}){
   const chronological=[...state.closedDays].reverse();
-  const small=relations?{...state,...(state.staffPayroll&&{staffPayroll:{...state.staffPayroll,records:[]}}),...(state.payroll&&{payroll:{...state.payroll,records:[]}})}:state;
+  const noAttendance=attendance?{...state,...(state.staffLabor&&{staffLabor:{...state.staffLabor,attendance:[]}}),...(state.castAttendance&&{castAttendance:[]})}:state;
+  const small=relations?{...noAttendance,...(state.staffPayroll&&{staffPayroll:{...state.staffPayroll,records:[]}}),...(state.payroll&&{payroll:{...state.payroll,records:[]}})}:noAttendance;
   const seed={...small,customers:[],closedDays:[chronological[0]],...(inventory&&{movements:[]}),...(operational&&{cashMovements:[]})};
   const encoded=encodeStoreSections(seed,{compact:true});
   const sectionRows=storage=>[...storage.fields].flatMap(([section,pieces])=>pieces.map((payload,position)=>({section,position,payload})));
@@ -539,9 +541,10 @@ async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventor
   }
   if(operational){
     storage=encodeStoreSections({...small,closedDays:[],...(relations&&{cashMovements:state.cashMovements})},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeOperational:true});
-    if(relations)storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeRelations:true});
+    if(relations)storage=encodeStoreSections({...noAttendance,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeRelations:true});
+    if(attendance)storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeAttendance:true});
     if(relations&&storage.cashNormalized)storage.cashChangedRows=storage.cashLoadedRows;
-    const writes=writeOperationalRecords(db,storeId,storage,null,'1',[]),batchSize=relations?4:16;
+    const writes=writeOperationalRecords(db,storeId,storage,null,'1',[]),batchSize=attendance?2:relations?4:16;
     for(let i=0;i<writes.length;i+=batchSize)await db.batch(writes.slice(i,i+batchSize));
   }
   assert.equal(storage.totalBytes,Buffer.byteLength(JSON.stringify(state)));assert.equal(storage.externalEntry.bytes,Buffer.byteLength(JSON.stringify(state.closedDays)));assert.deepEqual(storage.externalEntry.dates,state.closedDays.map(row=>row.date));
@@ -1242,4 +1245,110 @@ test('V7 store above 24MiB migrates atomically to V8 on real D1 without full com
  const payment=await readOperationalRecords(db,owner,id,{kind:'payment',parent:result.state.tickets[0].id,revision:2});assert.deepEqual(payment.rows.map(row=>JSON.parse(row.record.at(-1))),fixture.tickets[0].payments);
  assert.equal((await db.prepare('SELECT COUNT(*) n FROM np_operational_records WHERE store_id=?').bind(id).first()).n,0);
  t.diagnostic(JSON.stringify({bytes:before.bytes,migrationMs:ms,relationCells:result.storage.relationCellCount,replay:true}));
+});
+
+function denseAttendanceFixture(peopleCount=90,days=400){
+ let state=denseCashFixture(2,2),now=Date.now();
+ const actor={id:owner.uid,label:'合成管理者',role:'admin'},step=c=>state=apply(state,c,now,actor);
+ const oldDate=businessDate(now-35*86400000),month=oldDate.slice(0,7),at=Date.parse(oldDate+'T18:00:00+09:00');
+ step({type:'saveStaffPerson',name:('合成勤務者').repeat(12),role:'staff',enabled:true});const target=state.staffLabor.people.at(-1),personId=target.id;
+ step({type:'saveStaffRate',personId,effectiveDate:month+'-01',hourlyRate:1500});
+ step({type:'saveStaffAttendance',personId,date:oldDate,clockInAt:at,clockOutAt:at+2*3600000,breakMinutes:0,reason:('合成勤怠理由').repeat(20)});
+ const original=state.staffLabor.attendance[0],staffId=original.id;
+ const people=[],records=[];
+ for(let i=0;i<peopleCount;i++){
+   const p={...target,id:'synthetic-attendance-person-'+i,name:target.name};people.push(p);
+   for(let j=10;j<10+days;j++){
+    const date=businessDate(now-j*86400000),start=Date.parse(date+'T18:00:00+09:00');
+    records.push({...original,id:'synthetic-work-'+i+'-'+j,personId:p.id,personName:p.name,date,clockInAt:start,clockOutAt:start+2*3600000});
+   }
+ }
+ step({type:'saveStaffPerson',name:'旧未退勤検証者',role:'staff',enabled:true});const unresolved=state.staffLabor.people.at(-1);
+ const unresolvedDate=businessDate(now-20*86400000),unresolvedAt=Date.parse(unresolvedDate+'T18:00:00+09:00');
+ step({type:'saveStaffAttendance',personId:unresolved.id,date:unresolvedDate,clockInAt:unresolvedAt,clockOutAt:null,breakMinutes:0,reason:'未退勤記録の保持'});
+ const unresolvedRow=state.staffLabor.attendance.at(-1);
+ step({type:'saveManagedAttendance',castId:'cast1',date:oldDate,classification:'late',clockInAt:at,clockOutAt:at+2*3600000,breaks:[],reason:'キャスト旧勤怠'});
+ const castRow=state.castAttendance.at(-1);
+ step({type:'savePayrollRate',castId:'cast1',effectiveDate:month+'-01',hourlyRate:2000});
+ step({type:'savePayrollDraft',castId:'cast1',month,work:[],allowances:[],deductions:[],manualAdvance:0});
+ state.staffLabor.people=[...people,...state.staffLabor.people];
+ state.staffLabor.attendance=[...records,original,unresolvedRow];delete state.auditLog;
+ return {state,personId,staffId,oldDate,month,castRow,unresolvedRow,records,original};
+}
+test('V9 attendance history above 24MiB supports active duty, historical edits, selected payroll and exact old records in real D1',{skip:process.env.NP_POS_TEST_V9_ATTENDANCE_D1!=='1'},async t=>{
+ const fixture=denseAttendanceFixture(),{proxy,db}=await capacityProxy(t),id=(await createStore(db,owner,'V9勤怠大容量隔離店舗')).store.id;
+ const seeded=await seedDenseV3(db,id,fixture.state,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true}),usage=storeStorageUsage(seeded);
+ assert.ok(usage.attendanceBytes>maxFullStateBytes,JSON.stringify(usage));assert.ok(usage.liveBytes<maxStoreSnapshotBytes);
+ const timing={},url='http://localhost/?'+new URLSearchParams({storeId:id,liveScope:'1'});
+ const call=async (target,options,key)=>{
+   const start=performance.now(),res=await proxy.dispatchFetch(target,options),text=await res.text();
+   assert.equal(res.ok,true,text.slice(0,900));timing[key]=Math.round(performance.now()-start);return JSON.parse(text);
+ };
+ let r=await call(url,{},'read');assert.ok(r.liveScope.omittedFields.includes('attendance.history'));
+ assert.deepEqual(r.state.staffLabor.attendance,[fixture.unresolvedRow]);assert.deepEqual(r.state.castAttendance,[]);
+ const direct=(person,date,rev,kind='staffLabor:attendance')=>url+'&'+new URLSearchParams({operationalRecords:'1',kind,person,start:date,end:date,revision:String(rev)});
+ const old=await call(direct(fixture.records[0].personId,fixture.records[0].date,r.revision),{},'history');
+ assert.deepEqual(JSON.parse(old.rows[0].record.at(-1)),fixture.records[0]);
+ const send=async command=>{r=await call(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})},command.type);assert.ok(r.liveScope.omittedFields.includes('attendance.history'));};
+ const start=Date.parse(fixture.oldDate+'T18:00:00+09:00');
+ await send({type:'saveStaffAttendance',attendanceId:fixture.staffId,personId:fixture.personId,date:fixture.oldDate,clockInAt:start,clockOutAt:start+3*3600000,breakMinutes:0,reason:'対象旧勤怠の訂正'});
+ const revised=await call(direct(fixture.personId,fixture.oldDate,r.revision),{},'revised');assert.equal(JSON.parse(revised.rows[0].record.at(-1)).minutes,180);
+ await send({type:'saveManagedAttendance',attendanceId:fixture.castRow.id,castId:'cast1',date:fixture.oldDate,classification:'late',clockInAt:start,clockOutAt:start+3*3600000,breaks:[],reason:'対象キャスト勤怠訂正'});
+ await send({type:'saveStaffPayrollDraft',personId:fixture.personId,month:fixture.month,allowances:[],deductions:[]});
+ const staffPreview=await call(url+'&'+new URLSearchParams({staffPayroll:'1',personId:fixture.personId,month:fixture.month}),{},'staffPreview');
+ assert.equal(staffPreview.pay.net,4500);
+ await send({type:'finalizeStaffPayroll',personId:fixture.personId,month:fixture.month,expectedNet:4500});
+ const castPreview=await call(url+'&'+new URLSearchParams({castPayroll:'1',castId:'cast1',month:fixture.month}),{},'castPreview');
+ // The selected cast's daily approved aggregate and complete attendance
+ // details must both participate in the original payroll calculation.
+ assert.equal(castPreview.pay.work.some(row=>row.date===fixture.oldDate&&row.minutes===180),true);
+ await send({type:'finalizePayroll',castId:'cast1',month:fixture.month,expectedNet:castPreview.pay.net,expectedPayrollRevision:r.revision});
+ const previousRevision=r.revision;
+ const denied=await proxy.dispatchFetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command:{type:'saveManagedAttendance',attendanceId:fixture.castRow.id,castId:'cast1',date:fixture.oldDate,classification:'worked',clockInAt:start,clockOutAt:start+4*3600000,breaks:[],reason:'確定済み変更の拒否'},operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})});
+ assert.equal(denied.ok,false);assert.equal((await denied.json()).code,'rejected-command');assert.equal((await call(url,{},'afterReject')).revision,previousRevision);
+ await send({type:'open',date:businessDate(),openingCash:10000});
+ await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=r.state.tickets[0].id;
+ await send({type:'order',ticketId,items:[{menuId:'highball',quantity:1,castIds:[]}]});await send({type:'settle',ticketId,payments:[{method:'cash',amount:quote(r.state,ticketId).remaining}]});
+ await send({type:'depart',ticketId});await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});
+ const preserved=await call(direct(fixture.records[0].personId,fixture.records[0].date,r.revision),{},'preserved');assert.deepEqual(preserved.rows,old.rows);
+ assert.equal(r.storage.attendanceCount,usage.attendanceCount);
+ let exactRestore=false;
+ if(process.env.NP_POS_TEST_V9_ATTENDANCE_RESTORE==='1'){
+   const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:1500});
+   const rows=relationalSqliteRows(restored.sqlite,id).map(row=>{const [_tag,root,cells]=JSON.parse(row.payload);return joinOperationalRecord(root,cells);}).filter(row=>row[0]==='@np-v5/object/["staffLabor","attendance"]').sort((a,b)=>a[1]-b[1]);
+   assert.deepEqual(rows.slice(0,fixture.records.length).map(row=>JSON.parse(row.at(-1))),fixture.records);
+   assert.equal(JSON.parse(rows.at(-2).at(-1)).minutes,180);
+   const recovered=await readState(restored.db,owner,id,undefined,{liveScope:true});
+   assert.equal(recovered.storage.attendanceCount,r.storage.attendanceCount);assert.deepEqual(recovered.state.staffLabor.attendance,[fixture.unresolvedRow]);exactRestore=true;
+ }
+ t.diagnostic(JSON.stringify({bytes:usage.bytes,attendanceBytes:usage.attendanceBytes,liveBytes:usage.liveBytes,attendanceCount:r.storage.attendanceCount,cellCount:r.storage.relationCellCount,timing,exactRestore}));
+});
+
+test('V9 simultaneous omitted attendance and payroll retains all non-target records and rejects finalized cast correction',async t=>{
+ const {db,sqlite}=memoryDatabase(t),id=(await createStore(db,owner,'勤怠・給与同時分割')).store.id;
+ const fixture=denseAttendanceFixture(10,320),salary=densePayrollFixture(10,20);
+ // Frozen salary fixtures belong to a disjoint synthetic person namespace.
+ fixture.state.staffLabor.people.push(...salary.state.staffLabor.people.filter(row=>row.id.startsWith('synthetic-worker-')));
+ fixture.state.staffPayroll={records:salary.records};
+ const seeded=await seedDenseV3(db,id,fixture.state,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true});
+ assert.ok(storeStorageUsage(seeded).payrollBytes>2*1024*1024);assert.ok(storeStorageUsage(seeded).attendanceBytes>2*1024*1024);
+ let r=await readState(db,owner,id,undefined,{liveScope:true});
+ assert.ok(r.liveScope.omittedFields.includes('attendance.history'));assert.ok(r.liveScope.omittedFields.includes('payroll.records.history'));
+ const send=async command=>{r=await applyCommand(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true,command});};
+ const start=Date.parse(fixture.oldDate+'T18:00:00+09:00');
+ await send({type:'saveManagedAttendance',attendanceId:fixture.castRow.id,castId:'cast1',date:fixture.oldDate,classification:'late',clockInAt:start,clockOutAt:start+3*3600000,breaks:[],reason:'対象を訂正'});
+ const castPreview=await readScopedCastPayrollMonth(db,owner,id,{castId:'cast1',month:fixture.month});assert.ok(castPreview.pay.work.some(row=>row.date===fixture.oldDate&&row.minutes===180));
+ await send({type:'finalizePayroll',castId:'cast1',month:fixture.month,expectedNet:castPreview.pay.net,expectedPayrollRevision:r.revision});
+ const finalizedRevision=r.revision;
+ await assert.rejects(send({type:'saveManagedAttendance',attendanceId:fixture.castRow.id,castId:'cast1',date:fixture.oldDate,classification:'worked',clockInAt:start,clockOutAt:start+4*3600000,breaks:[],reason:'確定済み不可'}),{code:'rejected-command'});
+ assert.equal((await readState(db,owner,id,undefined,{liveScope:true})).revision,finalizedRevision);
+ await send({type:'saveStaffPayrollDraft',personId:fixture.personId,month:fixture.month,allowances:[],deductions:[]});
+ const pay=await readScopedStaffPayrollMonth(db,owner,id,{personId:fixture.personId,month:fixture.month});assert.equal(pay.pay.net,3000);
+ await send({type:'finalizeStaffPayroll',personId:fixture.personId,month:fixture.month,expectedNet:3000});
+ const payroll=await readOperationalRecords(db,owner,id,{kind:'staffPayroll:records',person:salary.storedPerson,start:salary.storedMonth+'-01',end:salary.storedMonth+'-28',revision:r.revision});
+ assert.deepEqual(JSON.parse(payroll.rows[0].record.at(-1)),salary.records[0]);
+ // The trigger-maintained registry and manifest must agree; an unexpectedly
+ // removed historical root cannot silently become an empty attendance page.
+ sqlite.prepare("DELETE FROM np_operation_entities WHERE store_id=? AND record_kind='staffLabor:attendance' AND record_id=?").run(id,fixture.records[0].id);
+ await assert.rejects(readState(db,owner,id,undefined,{liveScope:true}),{code:'operational-relations-incomplete'});
 });

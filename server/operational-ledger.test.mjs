@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {databaseAdapter} from './restore-drill.mjs';
 import {apply,businessDate,createDemo,quote,summary} from '../docs/engine.mjs';
-import {applyCommand,compactClosedHistory,compactCustomerMedia,compactStateEntities,compactInventoryLedger,compactOperationalLedger,compactOperationalRelations,readOperationalRecords,readScopedStaffPayrollMonth,inspectClosedHistory,createStore,migrateState,readState,listStores,inviteMember,readScopedCastPayrollMonth} from './database.mjs';
+import {applyCommand,compactClosedHistory,compactCustomerMedia,compactStateEntities,compactInventoryLedger,compactOperationalLedger,compactOperationalRelations,compactAttendanceLedger,readOperationalRecords,readScopedStaffPayrollMonth,inspectClosedHistory,createStore,migrateState,readState,listStores,inviteMember,readScopedCastPayrollMonth} from './database.mjs';
 import {runDailyBackup} from './daily-backup.mjs';
 import {restoreArchives} from './restore-backup.mjs';
 import {backupPrefix} from './backup-format.mjs';
@@ -174,4 +174,49 @@ test('V8 missing relational field or invalid index fails closed before writes',a
  sqlite.prepare('DELETE FROM np_operation_cells WHERE store_id=? AND section=? AND entity_key=? AND ordinal=?').run(id,tender.section,tender.entity_key,row.ordinal);
  await assert.rejects(applyCommand(db,owner,id,args(r,{type:'open',date:businessDate(),openingCash:10000})),{code:'operational-relations-incomplete'});
  assert.equal(sqlite.prepare('SELECT revision FROM np_stores WHERE id=?').get(id).revision,r.revision);
+});
+
+test('V8 to V9 exact attendance migration, owner-only and audited target edits',async t=>{
+ const {sqlite,db,id,r:base,oldDate,month,personId}=await fixture(t);
+ let r=await compactOperationalLedger(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:base.revision,reason:'V7'});
+ r=await compactOperationalRelations(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,reason:'V8'});
+ const before=await readState(db,owner,id),check=await inspectClosedHistory(db,owner,id);assert.equal(check.attendanceEligible,true);
+ const request={operationId:crypto.randomUUID(),expectedRevision:r.revision,reason:'勤怠履歴分離'};
+ await assert.rejects(compactAttendanceLedger(db,manager,id,request),{code:'forbidden'});
+ r=await compactAttendanceLedger(db,owner,id,request);
+ assert.equal(r.storage.attendanceNormalized,true);assert.equal(r.storage.attendanceCount,2);
+ assert.equal((await compactAttendanceLedger(db,owner,id,request)).revision,r.revision);
+ assert.deepEqual((await readState(db,owner,id)).state,before.state);
+ const start=Date.parse(oldDate+'T18:00:00+09:00'),end=Date.parse(oldDate+'T21:00:00+09:00');
+ const staffId=before.state.staffLabor.attendance[0].id,castId=before.state.castAttendance[0].id;
+ const send=async command=>{r=await applyCommand(db,owner,id,args(r,command));assert.ok(r.storage.attendanceNormalized);};
+ await send({type:'saveStaffAttendance',attendanceId:staffId,personId,date:oldDate,clockInAt:start,clockOutAt:end,breakMinutes:0,reason:'勤怠の訂正'});
+ await send({type:'saveManagedAttendance',attendanceId:castId,castId:'cast1',date:oldDate,classification:'worked',clockInAt:start,clockOutAt:end,breaks:[],reason:'勤務時間の訂正'});
+ const final=await readState(db,owner,id);assert.equal(final.state.staffLabor.attendance[0].minutes,180);assert.equal(final.state.castAttendance[0].minutes,180);
+ assert.equal((await readScopedStaffPayrollMonth(db,owner,id,{personId,month})).pay.net,4500);
+ assert.match(sqlite.prepare('SELECT payload FROM np_state_chunks WHERE store_id=? AND position=0').get(id).payload,/^NP-POS-SECTIONS-V9\n/);
+ const objects=new Map(),bucket={async head(key){return objects.has(key)?{}:null;},async put(key,value){if(objects.has(key))return null;objects.set(key,Uint8Array.from(value));return {};},async get(key){return objects.has(key)?{arrayBuffer:async()=>objects.get(key).slice().buffer}:null;}};
+ const secret='d2'.repeat(32),day='2026-12-01',startAt=Date.parse(day+'T06:15:00+09:00'),marker=`${backupPrefix}/${day}/complete.npb`;
+ for(let i=0;i<180&&!objects.has(marker);i++)await runDailyBackup({DB:db,NP_POS_BACKUPS:bucket,NP_POS_BACKUP_KEY:secret,NP_POS_BACKUP_RUN:'1'},{now:startAt+i*60000});
+ assert.ok(objects.has(marker));const restored=new DatabaseSync(':memory:');t.after(()=>restored.close());
+ await restoreArchives(restored,secret,day,[id],key=>objects.get(key));assert.deepEqual((await readState(databaseAdapter(restored),owner,id)).state,final.state);
+});
+
+test('V9 index migration repopulates existing V8 sections and maintains counters atomically',t=>{
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
+ const marker='-- The V9 marker keeps the V8 canonical related-field records.';
+ const cut=schema.indexOf(marker);assert.ok(cut>0);sqlite.exec(schema.slice(0,cut));
+ sqlite.prepare('INSERT INTO np_stores(id,name,owner_uid,created_at) VALUES(?,?,?,?)').run('old-v8','旧店舗','owner',1);
+ const insert=sqlite.prepare(`INSERT INTO np_operation_entities(store_id,section,entity_key,position,record_kind,envelope,cell_count,logical_bytes)
+ VALUES('old-v8','castAttendance',?,?,'cast-attendance',0,?,?)`);
+ insert.run('id:a',0,3,25);insert.run('id:b',1,5,40);
+ sqlite.exec(readFileSync(new URL('./migrations/20261207-attendance-scope-v9.sql',import.meta.url),'utf8'));
+ const read=()=>sqlite.prepare('SELECT record_count,cell_count,logical_bytes FROM np_operation_sections WHERE store_id=? AND section=?').get('old-v8','castAttendance');
+ assert.deepEqual({...read()},{record_count:2,cell_count:8,logical_bytes:65});
+ sqlite.prepare("UPDATE np_operation_entities SET logical_bytes=50,cell_count=6 WHERE store_id='old-v8' AND entity_key='id:b'").run();
+ assert.deepEqual({...read()},{record_count:2,cell_count:9,logical_bytes:75});
+ sqlite.prepare("DELETE FROM np_operation_entities WHERE store_id='old-v8' AND entity_key='id:a'").run();
+ assert.deepEqual({...read()},{record_count:1,cell_count:6,logical_bytes:50});
+ sqlite.exec(readFileSync(new URL('./migrations/20261207-attendance-scope-v9.sql',import.meta.url),'utf8'));
+ assert.deepEqual({...read()},{record_count:1,cell_count:6,logical_bytes:50});
 });

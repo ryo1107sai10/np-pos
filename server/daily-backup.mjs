@@ -1,4 +1,4 @@
-import {rootTable,cellTable,relationalManifestPrefix,relationalBackupCondition} from './operational-relations.mjs';
+import {rootTable,cellTable,relationalManifestPrefix,attendanceManifestPrefix,relationalBackupCondition} from './operational-relations.mjs';
 import {operationalKeysTable,operationalTable,cashTable,operationalBackupCondition,operationalManifestPrefix} from './operational-ledger.mjs';
 import { backupColumns, backupPath, backupPrefix, decryptBackupPart, encryptBackupPart, importBackupKey, maxEncryptedBackupPartBytes } from './backup-format.mjs';
 import { prepared, readRows, resultRow } from './db-queries.mjs';
@@ -26,7 +26,7 @@ async function backupPageProfile(db,job) {
     ORDER BY sequence LIMIT 1`,entitySectionManifestPrefix.length,job.backup_day,job.store_id);
   // The marker is read from the *captured* stage, never the current live
   // store. A concurrent V4->V5 migration cannot affect part boundaries.
-  return [entitySectionManifestPrefix,operationalManifestPrefix,relationalManifestPrefix].includes(marker?.marker)?entityPageProfile:legacyPageProfile;
+  return [entitySectionManifestPrefix,operationalManifestPrefix,relationalManifestPrefix,attendanceManifestPrefix].includes(marker?.marker)?entityPageProfile:legacyPageProfile;
 }
 const sourceScopes = {
   np_stores:'id = ?',

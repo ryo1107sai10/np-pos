@@ -3,11 +3,13 @@ import {prepared,readRows} from './db-queries.mjs';
 import {isReportDate} from '../docs/report-period.mjs';
 
 export const relationalManifestPrefix='NP-POS-SECTIONS-V8\n';
-export const isRelationalManifest=value=>typeof value==='string'&&value.startsWith(relationalManifestPrefix);
+export const attendanceManifestPrefix='NP-POS-SECTIONS-V9\n';
+export const isAttendanceManifest=value=>typeof value==='string'&&value.startsWith(attendanceManifestPrefix);
+export const isRelationalManifest=value=>typeof value==='string'&&(value.startsWith(relationalManifestPrefix)||isAttendanceManifest(value));
 export const rootTable={name:'np_operation_entities',columns:['section','entity_key','position','record_kind','record_id','parent_id','business_date','person_id','status','amount_yen','method','quantity','minutes','envelope','cell_count','logical_bytes']};
 export const cellTable={name:'np_operation_cells',columns:['section','entity_key','ordinal','parent_ordinal','field_name','value_kind','value_text']};
-export const relationalBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${relationalManifestPrefix.length})='NP-POS-SECTIONS-V8'||char(10))`;
-const markerSql=alias=>`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=${alias}.id AND marker.position=0 AND substr(marker.payload,1,${relationalManifestPrefix.length})='NP-POS-SECTIONS-V8'||char(10))`;
+export const relationalBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${relationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10)))`;
+const markerSql=alias=>`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=${alias}.id AND marker.position=0 AND substr(marker.payload,1,${relationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10)))`;
 const encoder=new TextEncoder(), bytes=value=>encoder.encode(value).byteLength;
 const invalid=()=>new ApiError(503,'operational-relations-incomplete','業務の関連レコードに欠損または不一致があります。データを変更せず管理者に確認してください。');
 const unsupported=()=>new ApiError(422,'operational-relations-unavailable','関連レコードに変換できない項目があります。元データは保持されています。');
@@ -102,8 +104,14 @@ function cellJson(alias='h'){
 export function relationalPayloadSql(){
  return `json_array('V8',json_array(${rootColumns}),json(${cellJson()}))`;
 }
-export function relationalEntityReadSql(condition='1'){
- return `SELECT h.store_id,h.section,h.position,${relationalPayloadSql()} AS payload,'operational-record' AS row_kind FROM access a JOIN np_operation_entities h ON h.store_id=a.id AND (${condition}) WHERE ${markerSql('a')}`;
+export function relationalEntityReadSql(condition='1',sectionCondition='1'){
+ // Resolve the small set of allowed sections via the covering section index
+ // before joining root rows and aggregating their field values. A dynamic
+ // omission predicate on every root alone scans the large history on each order.
+ return `SELECT h.store_id,h.section,h.position,${relationalPayloadSql()} AS payload,'operational-record' AS row_kind FROM access a
+ CROSS JOIN np_operation_sections selected
+ CROSS JOIN np_operation_entities h INDEXED BY np_operation_entity_order
+ WHERE selected.store_id=a.id AND (${sectionCondition.replaceAll('h.section','selected.section')}) AND h.store_id=a.id AND h.section=selected.section AND (${condition}) AND ${markerSql('a')}`;
 }
 function batches(db,storeId,table,rows,condition,args,keys){
  let batch=[],size=2;const list=[];
@@ -122,8 +130,8 @@ function keyed(fields){
 }
 export function writeRelationalRecords(db,storeId,storage,previous,condition,args){
  const before=keyed(previous?.relationalNormalized?previous.typedFields:null),after=keyed(storage.typedFields);
- const patch=storage.payrollRecordPatch;
- for(const [map,row] of [[before,patch?.before],[after,patch?.after]])if(row){const r=splitOperationalRecord(row);map.set(JSON.stringify(r.root.slice(0,2)),r);}
+ const patches=[...(storage.payrollRecordPatch?[storage.payrollRecordPatch]:[]),...(storage.attendanceRecordPatches??[])];
+ for(const patch of patches)for(const [map,row] of [[before,patch.before],[after,patch.after]])if(row){const r=splitOperationalRecord(row);map.set(JSON.stringify(r.root.slice(0,2)),r);}
  const deleted=[],replace=[],rootUpdates=[],cells=[];
  for(const [key,old] of before)if(!after.has(key))deleted.push(old.root.slice(0,2));
  for(const [key,r] of after){
@@ -149,7 +157,7 @@ export function relationalSqliteRows(sqlite,storeId){
 
 // No snapshot assembly; one authenticated, revision-fenced page of selected
 // roots and field rows. Limit both logical bytes and actual response size.
-const kinds=new Set(['ticket','line','payment','deposit','cast-attendance','shift','staffLabor:attendance','payroll:records','staffPayroll:records']);
+const kinds=new Set(['ticket','line','payment','deposit','cast-attendance','cast-daily-attendance','shift','staffLabor:attendance','payroll:records','staffPayroll:records']);
 const validId=v=>typeof v==='string'&&v.length>0&&v.length<=256&&!/[\u0000-\u001f]/.test(v);
 export async function readRelationalPage(db,actor,storeId,{kind,id=null,parent=null,person=null,start=null,end=null,after=null,revision,limit=20}={}){
  requireCondition(kinds.has(kind)&&[id,parent,person].every(v=>v===null||validId(v))&&Number.isSafeInteger(revision)&&revision>0&&Number.isSafeInteger(limit)&&limit>=1&&limit<=50&&
@@ -158,7 +166,8 @@ export async function readRelationalPage(db,actor,storeId,{kind,id=null,parent=n
   (!(kind==='ticket'||['line','payment','deposit'].includes(kind))||id!==null||parent!==null),400,'operational-query-invalid','対象ID、期間、保存番号を指定してください。');
  // Access is deliberately limited to the built-in administrator. The
  // relational payload includes personal and accounting fields.
- const filter=[`h.record_kind=?`],args=[kind];
+ const filter=[`h.record_kind=?`],args=[kind==='cast-daily-attendance'?'cast-attendance':kind];
+ if(kind==='cast-attendance'||kind==='cast-daily-attendance'){filter.push('h.section=?');args.push(kind==='cast-attendance'?'castAttendance':'attendances');}
  for(const [column,value] of [['record_id',id],['parent_id',parent],['person_id',person]])if(value!==null){filter.push('h.'+column+'=?');args.push(value);}
  if(start!==null){filter.push('h.business_date BETWEEN ? AND ?');args.push(start,end);}
  // A kind may span multiple sections (e.g. cast attendance aliases); cursor
@@ -211,7 +220,7 @@ export function payrollPartsMatch(a,b){
 export function payrollPartsFromFields(fields){
  return payrollRecordSections.filter(section=>fields.has(section)).map(section=>payrollPart(section,fields.get(section)));
 }
-export const payrollOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${relationalManifestPrefix.length})='NP-POS-SECTIONS-V8'||char(10) AND json_valid(${metadata}) THEN
+export const payrollOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${relationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10)) AND json_valid(${metadata}) THEN
  COALESCE((SELECT SUM(json_extract(value,'$.bytes')) FROM json_each(${metadata},'$.payrollParts')),0)>=${payrollOmissionThreshold} ELSE 0 END`;
 export function verifyOmittedPayrollParts(db,storeId,revision,parts){
  return readRows(db,`SELECT h.section,COUNT(*) AS count,SUM(h.cell_count) AS cells,SUM(h.logical_bytes) AS recordBytes,MIN(h.position) AS minpos,MAX(h.position) AS maxpos
@@ -236,4 +245,98 @@ export async function readPersonPayrollRecords(db,actor,storeId,current,section,
  const records=rows.filter(row=>row.kind==='record').map(row=>{const [tag,root,cells]=JSON.parse(row.payload);if(tag!=='V8')throw invalid();return joinOperationalRecord(root,cells);}).sort((a,b)=>a[1]-b[1]);
  if(records.length!==count||records.some(row=>row[0]!==section||row[6]!==person)||records.reduce((sum,row)=>sum+bytes(row.at(-1)),0)!==logical)throw invalid();
  return records;
+}
+
+// The attendance arrays retain their V8 physical identity and exact original
+// order. V9 budgets them separately and may omit their entire record stream
+// from the compatibility workspace. A separate selected-row read supplies
+// the evidence needed by the existing engine.
+export const attendanceRecordSections=['castAttendance','@np-v5/object/["staffLabor","attendance"]'];
+export const maxAttendanceRecordBytes=128*1024*1024;
+export const attendanceOmissionThreshold=2*1024*1024;
+export function attendancePart(section,rows){
+ if(!attendanceRecordSections.includes(section)||!rows.length)throw unsupported();
+ const records=rows.map(splitOperationalRecord);
+ return {section,count:rows.length,bytes:2+rows.reduce((sum,row)=>sum+bytes(row.at(-1)),0)+rows.length-1,
+  cells:records.reduce((sum,row)=>sum+row.cells.length,0),recordBytes:records.reduce((sum,row)=>sum+row.root[15],0)};
+}
+export function validAttendanceParts(parts){
+ return Array.isArray(parts)&&parts.length<=2&&new Set(parts.map(p=>p?.section)).size===parts.length&&parts.every(p=>p&&attendanceRecordSections.includes(p.section)&&
+  isNatural(p.count)&&p.count>=1&&isNatural(p.bytes)&&isNatural(p.cells)&&p.cells>=p.count&&isNatural(p.recordBytes)&&p.recordBytes>=p.count&&p.bytes===p.recordBytes+p.count+1)
+  &&parts.reduce((sum,p)=>sum+p.bytes,0)<=maxAttendanceRecordBytes;
+}
+export const attendancePartBytes=parts=>(parts??[]).reduce((sum,p)=>sum+p.bytes,0);
+export const attendancePartsFromFields=fields=>attendanceRecordSections.filter(section=>fields.has(section)).map(section=>attendancePart(section,fields.get(section)));
+export const attendanceOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${attendanceManifestPrefix.length})='NP-POS-SECTIONS-V9'||char(10) AND json_valid(${metadata}) THEN
+ COALESCE((SELECT SUM(json_extract(value,'$.bytes')) FROM json_each(${metadata},'$.attendanceParts')),0)>=${attendanceOmissionThreshold} ELSE 0 END`;
+
+export async function verifyOmittedAttendanceParts(db,storeId,revision,parts){
+ const rows=await readRows(db,`WITH access AS (SELECT id FROM np_stores WHERE id=? AND revision=?)
+ SELECT 'meta' AS kind,NULL AS section,NULL AS count,NULL AS cells,NULL AS recordBytes,NULL AS minpos,NULL AS maxpos FROM access
+ UNION ALL SELECT 'part',r.section,r.record_count,r.cell_count,r.logical_bytes,
+ (SELECT MIN(position) FROM np_operation_entities h INDEXED BY np_operation_entity_order WHERE h.store_id=a.id AND h.section=r.section),
+ (SELECT MAX(position) FROM np_operation_entities h INDEXED BY np_operation_entity_order WHERE h.store_id=a.id AND h.section=r.section)
+ FROM access a JOIN np_operation_sections r ON r.store_id=a.id WHERE r.section IN (?,?)`,storeId,revision,...attendanceRecordSections);
+ requireCondition(rows.some(row=>row.kind==='meta'),409,'live-scope-stale','勤怠データが更新されました。');
+ const actual=rows.filter(row=>row.kind==='part');
+ // The count and outer position envelope independently pin omitted parts.
+ if(!payrollPartsMatch(actual.map(row=>({section:row.section,count:row.count,bytes:row.recordBytes+row.count+1,cells:row.cells,recordBytes:row.recordBytes})),parts)||actual.some(row=>row.minpos!==0||row.maxpos!==row.count-1))throw invalid();
+}
+
+// All selectors use store identity, membership and revision at the read.
+// The scheduled process is an internal trusted caller and never exposes the
+// returned rows. Read only record metadata before any expensive field data.
+export async function readAttendanceContext(db,actor,storeId,current,{mode,section=null,person=null,id=null,start=null,end=null,currentDate=null}={}){
+ const parts=current.storage?.attendanceOmittedParts??[];
+ if(!parts.length)return [];
+ requireCondition(['active','person','period','id'].includes(mode)&&(!section||attendanceRecordSections.includes(section))&&
+  (mode!=='person'||validId(person)&&section)&&(mode!=='id'||validId(id)&&section)&&
+  (mode!=='period'||isReportDate(start)&&isReportDate(end)&&start<=end&&(!person||validId(person)))&&
+  (mode!=='active'||isReportDate(start)&&isReportDate(currentDate)),400,'attendance-query-invalid','勤怠の対象者・期間を確認してください。');
+ const allowed=parts.filter(part=>!section||part.section===section).map(part=>part.section);
+ if(!allowed.length)return [];
+ const scopedRole=current.role;
+ const access=actor?`SELECT s.id FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role=?
+ LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid WHERE s.id=? AND s.revision=? AND p.profile_id IS NULL`:
+ `SELECT id FROM np_stores WHERE id=? AND revision=?`;
+ if(actor)requireCondition(['admin','manager','staff'].includes(scopedRole)&&!current.profileId,403,'forbidden','勤怠の閲覧権限がありません。');
+ if(mode!=='active')requireCondition(actor&&scopedRole==='admin',403,'forbidden','対象別勤怠には店舗管理者権限が必要です。');
+ const args=actor?[actor.uid,scopedRole,storeId,current.revision]:[storeId,current.revision];
+ const placeholders=allowed.map(()=>'?').join(',');
+ let rootQuery;
+ if(mode==='active'){
+  // Current date and previous two dates cover overnight intervals. Old
+  // open/pending clock-ins are retained even if the store has been closed.
+  // Use the narrow partial index for old unclosed staff, not a join over
+  // each historical staff attendance payload.
+  rootQuery=`SELECT h.section,h.entity_key,h.position,h.logical_bytes,h.cell_count FROM access a JOIN np_operation_entities h INDEXED BY np_operation_attendance_date ON h.store_id=a.id
+    WHERE h.section IN (${placeholders}) AND h.business_date>=?
+    UNION SELECT h.section,h.entity_key,h.position,h.logical_bytes,h.cell_count FROM access a JOIN np_operation_entities h INDEXED BY np_operation_attendance_date ON h.store_id=a.id
+    WHERE h.section IN (${placeholders}) AND h.business_date=?
+    UNION SELECT h.section,h.entity_key,h.position,h.logical_bytes,h.cell_count FROM access a JOIN np_operation_entities h INDEXED BY np_operation_attendance_status ON h.store_id=a.id
+    WHERE h.section IN (${placeholders}) AND h.section='castAttendance' AND h.status IN ('open','pending')
+    UNION SELECT h.section,h.entity_key,h.position,h.logical_bytes,h.cell_count FROM access a
+    JOIN np_operation_cells c INDEXED BY np_operation_open_clock ON c.store_id=a.id AND c.section='@np-v5/object/["staffLabor","attendance"]' AND c.parent_ordinal=0 AND c.field_name='clockOutAt' AND c.value_kind='null'
+    JOIN np_operation_entities h ON h.store_id=a.id AND h.section=c.section AND h.entity_key=c.entity_key
+    WHERE h.section IN (${placeholders}) AND NOT EXISTS (SELECT 1 FROM np_operation_cells v WHERE v.store_id=c.store_id AND v.section=c.section AND v.entity_key=c.entity_key AND v.parent_ordinal=0 AND v.field_name='voidedAt')`;
+  args.push(...allowed,start,...allowed,currentDate,...allowed,...allowed);
+ }else{
+  const criteria=[`h.section IN (${placeholders})`];args.push(...allowed);
+  if(person){criteria.push('h.person_id=?');args.push(person);}
+  if(id){criteria.push('h.record_id=?');args.push(id);}
+  if(mode==='period'){criteria.push('h.business_date BETWEEN ? AND ?');args.push(start,end);}
+  rootQuery=`SELECT h.section,h.entity_key,h.position,h.logical_bytes,h.cell_count FROM access a JOIN np_operation_entities h ON h.store_id=a.id WHERE ${criteria.join(' AND ')}`;
+ }
+ const limitBytes=mode==='period'?4*1024*1024:2*1024*1024,limitCells=mode==='period'?120000:60000,limitRows=mode==='period'?12000:5000;
+ const rows=await readRows(db,`WITH access AS (${access}),roots AS (${rootQuery}),
+ budget AS (SELECT COUNT(*) n,COALESCE(SUM(logical_bytes),0) b,COALESCE(SUM(cell_count),0) c FROM roots)
+ SELECT 'meta' AS kind,json_array(n,b,c) AS payload FROM access a CROSS JOIN budget
+ UNION ALL SELECT 'record',${relationalPayloadSql()} FROM access a CROSS JOIN roots r CROSS JOIN np_operation_entities h CROSS JOIN budget
+ WHERE h.store_id=a.id AND h.section=r.section AND h.entity_key=r.entity_key AND budget.b<=${limitBytes} AND budget.c<=${limitCells} AND budget.n<=${limitRows}`,...args);
+ const meta=rows.find(row=>row.kind==='meta');requireCondition(meta,409,'attendance-scope-stale','勤怠の保存版が更新されました。最新の内容で再取得してください。');
+ const [n,b,c]=JSON.parse(meta.payload);
+ requireCondition(n<=limitRows&&b<=limitBytes&&c<=limitCells,413,'attendance-scope-size','対象の勤怠記録が多すぎます。期間を短くしてください。');
+ const result=rows.filter(row=>row.kind==='record').map(row=>{const [tag,root,cells]=JSON.parse(row.payload);if(tag!=='V8')throw invalid();return joinOperationalRecord(root,cells);}).sort((a,b)=>a[0].localeCompare(b[0])||a[1]-b[1]);
+ if(result.length!==n||result.reduce((sum,row)=>sum+bytes(row.at(-1)),0)!==b||result.some(row=>!allowed.includes(row[0])||person&&row[6]!==person||id&&row[3]!==id||mode==='period'&&(row[5]<start||row[5]>end)))throw invalid();
+ return result;
 }

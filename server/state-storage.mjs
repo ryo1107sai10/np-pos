@@ -1,4 +1,4 @@
-import {relationalManifestPrefix,isRelationalManifest,validateRelationalFields,payrollRecordSections,payrollPartsFromFields,payrollPartsMatch,validPayrollParts,payrollPartBytes,maxPayrollRecordBytes,payrollOmissionThreshold,splitOperationalRecord} from './operational-relations.mjs';
+import {relationalManifestPrefix,isRelationalManifest,attendanceManifestPrefix,isAttendanceManifest,attendanceRecordSections,attendancePartsFromFields,validAttendanceParts,attendancePartBytes,maxAttendanceRecordBytes,attendanceOmissionThreshold,validateRelationalFields,payrollRecordSections,payrollPartsFromFields,payrollPartsMatch,validPayrollParts,payrollPartBytes,maxPayrollRecordBytes,payrollOmissionThreshold,splitOperationalRecord} from './operational-relations.mjs';
 import {operationalManifestPrefix,isOperationalManifest,maxCashLedgerBytes,operationalRowsFromFields,mergeOperationalFields,encodeCashJournal,decodeCashJournal,validCashEntry} from './operational-ledger.mjs';
 import { ApiError } from './policy.mjs';
 import {isReportDate} from '../docs/report-period.mjs';
@@ -27,6 +27,7 @@ export const maxInventoryLedgerBytes=128*1024*1024;
 export const maxInventoryNormalizedStoreBytes=maxEntityNormalizedStoreBytes+maxInventoryLedgerBytes;
 export const maxOperationalNormalizedStoreBytes=maxInventoryNormalizedStoreBytes+maxCashLedgerBytes;
 export const maxRelationalNormalizedStoreBytes=maxOperationalNormalizedStoreBytes+maxPayrollRecordBytes;
+export const maxAttendanceNormalizedStoreBytes=maxRelationalNormalizedStoreBytes+maxAttendanceRecordBytes;
 export {entitySectionManifestPrefix};
 const warningBytes = 12 * 1024 * 1024;
 export const stateChunkLength = 200_000;
@@ -34,7 +35,7 @@ const encoder = new TextEncoder();
 export const sectionManifestPrefix = 'NP-POS-SECTIONS-V2\n';
 export const normalizedSectionManifestPrefix = 'NP-POS-SECTIONS-V3\n';
 // Fixed source tables/columns only; these SQL clauses never interpolate a caller-supplied identifier.
-export const normalizedMarkerMatchSql=payload=>`substr(${payload},1,${normalizedSectionManifestPrefix.length}) IN ('NP-POS-SECTIONS-V3'||char(10),'NP-POS-SECTIONS-V4'||char(10),'NP-POS-SECTIONS-V5'||char(10),'NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10))`;
+export const normalizedMarkerMatchSql=payload=>`substr(${payload},1,${normalizedSectionManifestPrefix.length}) IN ('NP-POS-SECTIONS-V3'||char(10),'NP-POS-SECTIONS-V4'||char(10),'NP-POS-SECTIONS-V5'||char(10),'NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10))`;
 const normalizedMarkerSql = alias=>`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=${alias}.id AND marker.position=0 AND ${normalizedMarkerMatchSql('marker.payload')})`;
 export function normalizedHistoryReadSql(columns,condition='1'){
   // D1 limits the number of terms in a compound SELECT. Keep the four
@@ -204,9 +205,9 @@ const mediaLimit=entities=>entities?maxEntityCustomerMediaBytes:maxCustomerMedia
 const storeLimit=(entities,media)=>entities?maxEntityNormalizedStoreBytes:media?maxMediaNormalizedStoreBytes:maxNormalizedStoreBytes;
 const sectionCost=(entry,index)=>bytes(JSON.stringify(entry.name))+1+entry.bytes+(index?1:0);
 const sizeError=()=>new ApiError(413,'store-size','店舗データの保存容量を超えています。データを消さず、管理者に連絡してください。');
-function limits(totalBytes,historyBytes,normalized,allowLargeHistory=false,media,entities=false,inventoryBytes=0,cashBytes=0,typed=false,payrollBytes=0,relational=false){
+function limits(totalBytes,historyBytes,normalized,allowLargeHistory=false,media,entities=false,inventoryBytes=0,cashBytes=0,typed=false,payrollBytes=0,relational=false,attendanceBytes=0,attendanceNormalized=false){
   if(!normalized){if(totalBytes>maxStoreSnapshotBytes)throw sizeError();return;}
-  if(totalBytes>(allowLargeHistory?storeLimit(entities,media)+(inventoryBytes?maxInventoryLedgerBytes:0)+(typed?maxCashLedgerBytes:0)+(relational?maxPayrollRecordBytes:0):maxFullStateBytes)||totalBytes-historyBytes-(media?.mediaBytes??0)-inventoryBytes-cashBytes-payrollBytes>maxStoreSnapshotBytes||historyBytes>historyLimit(entities)||media&&media.mediaBytes>mediaLimit(entities)||inventoryBytes>maxInventoryLedgerBytes||cashBytes>maxCashLedgerBytes||payrollBytes>maxPayrollRecordBytes)throw sizeError();
+  if(totalBytes>(allowLargeHistory?storeLimit(entities,media)+(inventoryBytes?maxInventoryLedgerBytes:0)+(typed?maxCashLedgerBytes:0)+(relational?maxPayrollRecordBytes:0)+(attendanceNormalized?maxAttendanceRecordBytes:0):maxFullStateBytes)||totalBytes-historyBytes-(media?.mediaBytes??0)-inventoryBytes-cashBytes-payrollBytes-attendanceBytes>maxStoreSnapshotBytes||historyBytes>historyLimit(entities)||media&&media.mediaBytes>mediaLimit(entities)||inventoryBytes>maxInventoryLedgerBytes||cashBytes>maxCashLedgerBytes||payrollBytes>maxPayrollRecordBytes||attendanceBytes>maxAttendanceRecordBytes)throw sizeError();
 }
 function validExternalEntry(entry){
   return entry?.name==='closedDays'&&entry.external==='closed-ledger'&&entry.count===0&&entry.reversed===true&&
@@ -269,7 +270,7 @@ function inventoryEntryFor(value,{append=false,previous=null}={}){
   return entry;
 }
 
-export function encodeStoreSections(state,{previousStorage,compact=false,preserveExternalHistory=false,appendExternalDay=false,replaceExternalHeader=null,replaceExternalTender=null,allowLargeHistory=false,normalizeMedia=false,normalizeEntities=false,preserveCustomerMedia=false,editCustomerMediaId=null,scopedCancellation=null,normalizeInventory=false,appendInventory=false,normalizeOperational=false,normalizeRelations=false,payrollRecordPatch=null,cashMutation=null}={}) {
+export function encodeStoreSections(state,{previousStorage,compact=false,preserveExternalHistory=false,appendExternalDay=false,replaceExternalHeader=null,replaceExternalTender=null,allowLargeHistory=false,normalizeMedia=false,normalizeEntities=false,preserveCustomerMedia=false,editCustomerMediaId=null,scopedCancellation=null,normalizeInventory=false,appendInventory=false,normalizeOperational=false,normalizeRelations=false,normalizeAttendance=false,payrollRecordPatch=null,attendanceRecordPatches=[],cashMutation=null}={}) {
   const preserve=preserveExternalHistory===true;
   const append=appendExternalDay===true,replace=replaceExternalHeader!==null||replaceExternalTender!==null;
   if(replaceExternalHeader!==null&&replaceExternalTender!==null)throw new ApiError(409,'history-scope','訂正する履歴を確認してください。');
@@ -280,18 +281,35 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
   const useInventory=normalizeInventory===true||previousStorage?.inventoryNormalized===true;
   const useTyped=normalizeOperational===true||previousStorage?.typedNormalized===true;
   const useRelations=normalizeRelations===true||previousStorage?.relationalNormalized===true;
+  const useAttendance=normalizeAttendance===true||previousStorage?.attendanceNormalized===true;
+  if(normalizeAttendance&&(!previousStorage?.relationalNormalized||previousStorage.attendanceNormalized||normalizeRelations))
+    throw new ApiError(409,'attendance-compaction-unavailable','V8の関連レコード保存を使用している店舗のみ勤怠台帳へ変更できます。');
   if(normalizeRelations&&(!previousStorage?.typedNormalized||previousStorage.relationalNormalized||normalizeOperational))throw new ApiError(409,'relations-compaction-unavailable','V7の業務台帳を使用している店舗のみ関連レコードに変更できます。');
   if(normalizeOperational&&(!previousStorage?.inventoryNormalized||previousStorage.typedNormalized||normalizeInventory))
     throw new ApiError(409,'operational-compaction-unavailable','在庫台帳を分割保存済みの店舗のみ、業務台帳へ変更できます。');
-  const omittedParts=(previousStorage?.payrollOmittedParts??[]).map(part=>({...part}));
+  const payrollOmittedParts=(previousStorage?.payrollOmittedParts??[]).map(part=>({...part}));
+  const attendanceOmittedParts=(previousStorage?.attendanceOmittedParts??[]).map(part=>({...part}));
+  const omittedParts=[...payrollOmittedParts,...attendanceOmittedParts];
   if(omittedParts.length&&(!useRelations||!preserve||!allowLargeHistory))throw new ApiError(409,'payroll-history-scope','給与台帳の全量が必要な保存処理です。');
   if(payrollRecordPatch!==null){
-    const part=omittedParts.find(row=>row.section===payrollRecordPatch.section),after=payrollRecordPatch.after,before=payrollRecordPatch.before;
+    const part=payrollOmittedParts.find(row=>row.section===payrollRecordPatch.section),after=payrollRecordPatch.after,before=payrollRecordPatch.before;
     if(!part||!after||after[0]!==part.section||before&&before[0]!==part.section||before&&before[1]!==after[1]||!before&&after[1]!==part.count)invalidState();
     const updated=splitOperationalRecord(after),prior=before?splitOperationalRecord(before):null;
     if(prior&&prior.root[1]!==updated.root[1])invalidState();
     part.count+=prior?0:1;part.recordBytes+=updated.root[15]-(prior?.root[15]??0);part.cells+=updated.cells.length-(prior?.cells.length??0);part.bytes=part.recordBytes+part.count+1;
-    if(!validPayrollParts(omittedParts))throw sizeError();
+    if(!validPayrollParts(payrollOmittedParts))throw sizeError();
+  }
+  // Omitted attendance can only be amended by keyed record replacement or
+  // append; never interpret a partial view as the canonical array.
+  if(!Array.isArray(attendanceRecordPatches)||attendanceRecordPatches.length>2||
+    attendanceRecordPatches.length&&!attendanceOmittedParts.length)invalidState();
+  for(const patch of attendanceRecordPatches){
+    const part=attendanceOmittedParts.find(row=>row.section===patch.section),before=patch.before,after=patch.after;
+    if(!part||!after||after[0]!==part.section||before&&(before[0]!==part.section||before[1]!==after[1]||before[1]>=part.count)||!before&&after[1]!==part.count)invalidState();
+    const updated=splitOperationalRecord(after),prior=before?splitOperationalRecord(before):null;
+    if(!after[3]||prior&&(prior.root[1]!==updated.root[1]||before[6]!==after[6]))invalidState();
+    part.count+=prior?0:1;part.recordBytes+=updated.root[15]-(prior?.root[15]??0);part.cells+=updated.cells.length-(prior?.cells.length??0);part.bytes=part.recordBytes+part.count+1;
+    if(!validAttendanceParts(attendanceOmittedParts))throw sizeError();
   }
   const appendInv=appendInventory===true;
   if(normalizeInventory&&(previousStorage?.format!==3||!previousStorage.entityNormalized||previousStorage.inventoryNormalized||normalizeEntities||appendInv))
@@ -322,6 +340,12 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
   let inventoryResult,cashResult;
   let totalBytes = 2; // object braces
   for (const [name,value] of Object.entries(state)) {
+    const topAttendance=attendanceOmittedParts.find(part=>part.section===name);
+    if(topAttendance){
+      if(name!=='castAttendance'||!Array.isArray(value)||value.length)invalidState();
+      const entry={name,count:topAttendance.count,bytes:topAttendance.bytes,reversed:false,rowsVersion:1,entityCount:topAttendance.count};
+      totalBytes+=sectionCost(entry,entries.length);entries.push(entry);continue;
+    }
     if(useEntities&&reservedSection(name))throw entityUnavailable();
     if(useTyped&&name==='cashMovements'){
       cashResult=encodeCashJournal(value,previousStorage,{businessDate:state.day?.date,mutation:cashMutation});
@@ -348,14 +372,14 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
     const storedValue=mediaEntry?mediaEntry.customers:reversed?[...value].reverse():value;
     const json = mediaEntry?mediaEntry.json:JSON.stringify(storedValue);
     if (json === undefined) continue;
-    const omittedForContainer=omittedParts.filter(part=>part.section===objectChildSection(name,'records'));
+    const omittedForContainer=omittedParts.filter(part=>part.section===objectChildSection(name,'records')||part.section===objectChildSection(name,'attendance'));
     const omittedBytes=omittedForContainer.reduce((sum,part)=>sum+part.bytes-2,0);
-    if(omittedForContainer.length&&(!Array.isArray(storedValue?.records)||storedValue.records.length))invalidState();
+    if(omittedForContainer.some(part=>{const key=part.section===objectChildSection(name,'records')?'records':'attendance';return !Array.isArray(storedValue?.[key])||storedValue[key].length;}))invalidState();
     const sectionBytes = (mediaEntry?mediaEntry.fullBytes:bytes(json))+omittedBytes;
     const entry={name,count:0,bytes:sectionBytes,reversed,...(mediaEntry&&{storedBytes:mediaEntry.storedBytes,mediaCount:mediaEntry.mediaCount,mediaBytes:mediaEntry.mediaBytes})};
     totalBytes += sectionCost(entry,entries.length);
     // Bound work even when a huge input will eventually fall back to V2.
-    if (totalBytes > (allowLargeHistory&&preserve?storeLimit(useEntities,useMedia)+(useInventory?maxInventoryLedgerBytes:0)+(useTyped?maxCashLedgerBytes:0)+(useRelations?maxPayrollRecordBytes:0):compact||previousStorage?.format===3?maxFullStateBytes:maxStoreSnapshotBytes)) throw sizeError();
+    if (totalBytes > (allowLargeHistory&&preserve?storeLimit(useEntities,useMedia)+(useInventory?maxInventoryLedgerBytes:0)+(useTyped?maxCashLedgerBytes:0)+(useRelations?maxPayrollRecordBytes:0)+(useAttendance?maxAttendanceRecordBytes:0):compact||previousStorage?.format===3?maxFullStateBytes:maxStoreSnapshotBytes)) throw sizeError();
     const virtual=chunks(json);
     compareFields.set(name,virtual);
     if(useEntities&&name!=='closedDays'&&Array.isArray(storedValue)){
@@ -400,18 +424,20 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
   }
   if(previousStorage?.cashNormalized&&!cashResult)throw new ApiError(409,'cash-ledger-scope','入出金台帳を削除できません。');
   const typedFields=useTyped?operationalRowsFromFields(fields,useRelations):null,typedCount=typedFields?[...typedFields.values()].reduce((sum,rows)=>sum+rows.length,0)+omittedParts.reduce((sum,part)=>sum+part.count,0):0;
-  const payrollParts=useRelations?[...payrollPartsFromFields(typedFields),...omittedParts]:[];
+  const payrollParts=useRelations?[...payrollPartsFromFields(typedFields),...payrollOmittedParts]:[];
+  const attendanceParts=useAttendance?[...attendancePartsFromFields(typedFields),...attendanceOmittedParts]:[];
   if(useRelations&&!validPayrollParts(payrollParts))throw sizeError();
-  if(omittedParts.some(part=>!entries.some(entry=>part.section===objectChildSection(entry.name,'records'))))invalidState();
+  if(omittedParts.some(part=>!entries.some(entry=>part.section===objectChildSection(entry.name,'records')||part.section===objectChildSection(entry.name,'attendance')||part.section===entry.name)))invalidState();
+  if(useAttendance&&!validAttendanceParts(attendanceParts))throw sizeError();
   const relationStats=useRelations?validateRelationalFields(typedFields):null;
   if(relationStats){
     relationStats.relationCellCount+=omittedParts.reduce((sum,p)=>sum+p.cells,0);
     relationStats.relationRecordBytes+=omittedParts.reduce((sum,p)=>sum+p.recordBytes,0);
   }
-  const typed=useTyped?{typedNormalized:true,typedRowCount:typedCount,typedFields,...(useRelations&&{relationalNormalized:true,...relationStats,payrollParts,...(omittedParts.length&&{payrollOmittedParts:omittedParts}),...(payrollRecordPatch&&{payrollRecordPatch})}),
+  const typed=useTyped?{typedNormalized:true,typedRowCount:typedCount,typedFields,...(useRelations&&{relationalNormalized:true,...relationStats,payrollParts,...(payrollOmittedParts.length&&{payrollOmittedParts}),...(payrollRecordPatch&&{payrollRecordPatch}),...(useAttendance&&{attendanceNormalized:true,attendanceParts,...(attendanceOmittedParts.length&&{attendanceOmittedParts}),...(attendanceRecordPatches.length&&{attendanceRecordPatches})})}),
     ...(cashResult&&{cashNormalized:true,cashEntry:cashResult.entry,cashBytes:cashResult.entry.bytes,cashCount:cashResult.entry.cashCount,cashLoadedRows:cashResult.rows,cashChangedRows:cashResult.changed,...(cashResult.omitted&&{cashOmitted:true})})}:null;
-  limits(totalBytes,externalEntry?.bytes??0,normalized,allowLargeHistory&&preserve,media,useEntities,inventoryResult?.entry.bytes??0,cashResult?.entry.bytes??0,useTyped,payrollPartBytes(payrollParts),useRelations);
-  const manifest = (useRelations?relationalManifestPrefix:useTyped?operationalManifestPrefix:useEntities?entitySectionManifestPrefix:useMedia?customerMediaManifestPrefix:normalized?normalizedSectionManifestPrefix:sectionManifestPrefix) + JSON.stringify({entries,totalBytes,...(useTyped&&{typedCount}),...(relationStats??{}),...(useRelations&&{payrollParts})});
+  limits(totalBytes,externalEntry?.bytes??0,normalized,allowLargeHistory&&preserve,media,useEntities,inventoryResult?.entry.bytes??0,cashResult?.entry.bytes??0,useTyped,payrollPartBytes(payrollParts),useRelations,attendancePartBytes(attendanceParts),useAttendance);
+  const manifest = (useAttendance?attendanceManifestPrefix:useRelations?relationalManifestPrefix:useTyped?operationalManifestPrefix:useEntities?entitySectionManifestPrefix:useMedia?customerMediaManifestPrefix:normalized?normalizedSectionManifestPrefix:sectionManifestPrefix) + JSON.stringify({entries,totalBytes,...(useTyped&&{typedCount}),...(relationStats??{}),...(useRelations&&{payrollParts}),...(useAttendance&&{attendanceParts})});
   // The table row limit is 2 MB; cap metadata independently even for unusual imported keys.
   if (bytes(manifest) > 600_000) throw new ApiError(413,'store-size','店舗データの項目数が保存容量を超えています。');
   return normalized?{...normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,preserve,media,useEntities?entityMetrics(entries):null,inventoryResult,typed),...(append&&{appendedExternalDate:state.closedDays[0].date}),...(appendInv&&inventoryResult?{appendedInventoryCount:state.movements?.length??0}:{}),...(replacement&&(replaceExternalTender?{replacedExternalTender:replacement}:{replacedExternalHeader:replacement}))}:{manifest,fields,totalBytes,format:2};
@@ -430,9 +456,10 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
   if(typeof manifest!=='string'||bytes(manifest)>600_000)invalidState();
   const normalized=isNormalizedManifest(manifest);
   const mediaNormalized=isMediaNormalizedManifest(manifest);
-  const entityNormalized=isEntityNormalizedManifest(manifest),typedNormalized=isOperationalManifest(manifest),relationalNormalized=isRelationalManifest(manifest);
+  const entityNormalized=isEntityNormalizedManifest(manifest),typedNormalized=isOperationalManifest(manifest),relationalNormalized=isRelationalManifest(manifest),attendanceNormalized=isAttendanceManifest(manifest);
   if(!normalized&&!manifest.startsWith(sectionManifestPrefix))invalidState();
-  const {entries,totalBytes,typedCount,relationCellCount,relationRecordBytes,payrollParts}=JSON.parse(manifest.slice((normalized?normalizedSectionManifestPrefix:sectionManifestPrefix).length));
+  const {entries,totalBytes,typedCount,relationCellCount,relationRecordBytes,payrollParts,attendanceParts}=JSON.parse(manifest.slice((normalized?normalizedSectionManifestPrefix:sectionManifestPrefix).length));
+  if(attendanceNormalized&&!validAttendanceParts(attendanceParts)||!attendanceNormalized&&attendanceParts!==undefined)invalidState();
   if(relationalNormalized&&(!Number.isSafeInteger(relationCellCount)||relationCellCount<typedCount||!Number.isSafeInteger(relationRecordBytes)||relationRecordBytes<typedCount||!validPayrollParts(payrollParts))||!relationalNormalized&&(relationCellCount!==undefined||relationRecordBytes!==undefined||payrollParts!==undefined))invalidState();
   if(!Array.isArray(entries)||!Number.isSafeInteger(totalBytes)||totalBytes<2||typedNormalized&&(!Number.isSafeInteger(typedCount)||typedCount<0)||!typedNormalized&&typedCount!==undefined)invalidState();
   const names=new Set();let measured=2;const external=[];let mediaEntry;
@@ -471,7 +498,7 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
   const closedExternal=external.filter(entry=>entry.name==='closedDays'),inventoryExternal=external.filter(entry=>entry.name==='movements'),cashExternal=external.filter(entry=>entry.name==='cashMovements');
   if(measured!==totalBytes||!names.has('day')||!names.has('tickets')||
     (normalized?(closedExternal.length!==1||inventoryExternal.length>1||!Number.isSafeInteger(revision)||revision<1||ledgerSourceRevision!==revision||ledgerFormat!==1||ledgerOmittedDays!==0):external.length!==0)||mediaNormalized&&!mediaEntry||typedNormalized&&inventoryExternal.length!==1||cashExternal.length>1)invalidState();
-  return {entries,totalBytes,normalized,externalEntry:closedExternal[0],inventoryEntry:inventoryExternal[0],cashEntry:cashExternal[0],mediaEntry,entities:entityNormalized?entityMetrics(entries):null,typedNormalized,typedCount,relationalNormalized,relationCellCount,relationRecordBytes,payrollParts};
+  return {entries,totalBytes,normalized,externalEntry:closedExternal[0],inventoryEntry:inventoryExternal[0],cashEntry:cashExternal[0],mediaEntry,entities:entityNormalized?entityMetrics(entries):null,typedNormalized,typedCount,relationalNormalized,relationCellCount,relationRecordBytes,payrollParts,attendanceNormalized,attendanceParts};
 }
 
 // Read-only guard metadata from the manifest. It makes no assertion that the
@@ -479,14 +506,14 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
 // continue validating their own payloads.
 export function storageUsageFromManifest(manifest,metadata){
   try{
-    const {totalBytes,normalized,externalEntry,mediaEntry,entities,inventoryEntry,cashEntry,typedNormalized,typedCount,relationalNormalized,relationCellCount,relationRecordBytes,payrollParts}=parseManifest(manifest,metadata);
-    return storeStorageUsage({totalBytes,format:normalized?3:2,normalizedHistoryBytes:externalEntry?.bytes,...(entities??{}),...(mediaEntry&&{mediaNormalized:true,mediaBytes:mediaEntry.mediaBytes,mediaCount:mediaEntry.mediaCount}),...(inventoryEntry&&{inventoryNormalized:true,inventoryBytes:inventoryEntry.bytes,inventoryCount:inventoryEntry.movementCount}),...(typedNormalized&&{typedNormalized:true,typedRowCount:typedCount,...(relationalNormalized&&{relationalNormalized,relationCellCount,relationRecordBytes,payrollParts})}),...(cashEntry&&{cashNormalized:true,cashBytes:cashEntry.bytes,cashCount:cashEntry.cashCount})});
+    const {totalBytes,normalized,externalEntry,mediaEntry,entities,inventoryEntry,cashEntry,typedNormalized,typedCount,relationalNormalized,relationCellCount,relationRecordBytes,payrollParts,attendanceNormalized,attendanceParts}=parseManifest(manifest,metadata);
+    return storeStorageUsage({totalBytes,format:normalized?3:2,normalizedHistoryBytes:externalEntry?.bytes,...(entities??{}),...(mediaEntry&&{mediaNormalized:true,mediaBytes:mediaEntry.mediaBytes,mediaCount:mediaEntry.mediaCount}),...(inventoryEntry&&{inventoryNormalized:true,inventoryBytes:inventoryEntry.bytes,inventoryCount:inventoryEntry.movementCount}),...(typedNormalized&&{typedNormalized:true,typedRowCount:typedCount,...(relationalNormalized&&{relationalNormalized,relationCellCount,relationRecordBytes,payrollParts,...(attendanceNormalized&&{attendanceNormalized,attendanceParts})})}),...(cashEntry&&{cashNormalized:true,cashBytes:cashEntry.bytes,cashCount:cashEntry.cashCount})});
   }catch(error){if(error instanceof ApiError)throw error;invalidState();}
 }
 
 // rows from both tables must originate in the same database snapshot. The legacy marker
 // deliberately is NOT JSON: an older Worker fails closed rather than opening an empty demo.
-export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows=[],mediaRows=[],inventoryRows=[],operationalRows=[],cashRows=[],ledgerSourceRevision,ledgerFormat,ledgerOmittedDays,omitExternalHistory=false,omitCustomerMedia=false,omitInventory=false,omitCashHistory=false,omitPayrollRecords=false,allowLargeRestore=false}={}) {
+export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows=[],mediaRows=[],inventoryRows=[],operationalRows=[],cashRows=[],ledgerSourceRevision,ledgerFormat,ledgerOmittedDays,omitExternalHistory=false,omitCustomerMedia=false,omitInventory=false,omitCashHistory=false,omitPayrollRecords=false,omitAttendanceRecords=false,allowLargeRestore=false}={}) {
   try {
     const legacy = contiguous(legacyRows);
     if (!legacy.length && !sectionRows.length && revision === 0) return null;
@@ -501,9 +528,11 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
     }
     if (legacy.length !== 1) invalidState();
     const manifest = legacy[0];
-    const {entries,totalBytes,externalEntry,mediaEntry,entities,inventoryEntry,cashEntry,typedNormalized,typedCount,relationalNormalized,relationCellCount,relationRecordBytes,payrollParts}=parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledgerOmittedDays});
+    const {entries,totalBytes,externalEntry,mediaEntry,entities,inventoryEntry,cashEntry,typedNormalized,typedCount,relationalNormalized,relationCellCount,relationRecordBytes,payrollParts,attendanceNormalized,attendanceParts}=parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledgerOmittedDays});
     const partial=normalized&&omitExternalHistory===true;
-    const omittedParts=relationalNormalized&&partial&&omitPayrollRecords&&payrollPartBytes(payrollParts)>=payrollOmissionThreshold?payrollParts:[];
+    const payrollOmittedParts=relationalNormalized&&partial&&omitPayrollRecords&&payrollPartBytes(payrollParts)>=payrollOmissionThreshold?payrollParts:[];
+    const attendanceOmittedParts=attendanceNormalized&&partial&&omitAttendanceRecords&&attendancePartBytes(attendanceParts)>=attendanceOmissionThreshold?attendanceParts:[];
+    const omittedParts=[...payrollOmittedParts,...attendanceOmittedParts];
     if(omittedParts.length&&operationalRows.some(row=>omittedParts.some(part=>row.section===part.section)))invalidState();
     const cashPartial=Boolean(cashEntry&&omitCashHistory===true);
     if(cashPartial&&!partial||!cashEntry&&cashRows.length||!typedNormalized&&operationalRows.length)invalidState();
@@ -522,7 +551,7 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
       // exactly its manifest bytes, so it may lawfully come back under.
       if(inventoryPartial&&totalBytes-inventoryEntry.bytes<=maxFullStateBytes){/* assembled state fits without the ledger */}
       else if(!normalized||allowLargeRestore!==true||inventoryPartial)throw new ApiError(413,'full-state-size','店舗データの全量表示上限を超えています。履歴は個別に確認してください。');
-      else limits(totalBytes,externalEntry.bytes,true,true,mediaEntry,Boolean(entities),inventoryEntry?.bytes??0,cashEntry?.bytes??0,typedNormalized,payrollPartBytes(payrollParts),relationalNormalized);
+      else limits(totalBytes,externalEntry.bytes,true,true,mediaEntry,Boolean(entities),inventoryEntry?.bytes??0,cashEntry?.bytes??0,typedNormalized,payrollPartBytes(payrollParts),relationalNormalized,attendancePartBytes(attendanceParts),attendanceNormalized);
     }
     if((partial||!normalized)&&historyRows.length)invalidState();
     const grouped = new Map();
@@ -558,6 +587,11 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
         // parsing a second copy of the complete normalized history.
         values.push([entry.name,archived.closedDays]);compareFields.set(entry.name,chunks(json));continue;
       }
+      const topAttendance=attendanceOmittedParts.find(part=>part.section===entry.name);
+      if(topAttendance){
+        if(entry.name!=='castAttendance'||grouped.has(entry.name)||entry.count!==topAttendance.count||entry.entityCount!==topAttendance.count||entry.bytes!==topAttendance.bytes||entry.rowsVersion!==1||entry.reversed)invalidState();
+        values.push([entry.name,[]]);continue;
+      }
       if(!grouped.has(entry.name))invalidState();
       consumed.add(entry.name);
       const pieces=contiguous(grouped.get(entry.name));
@@ -588,8 +622,8 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
       typed={typedNormalized:true,typedRowCount:typedCount,typedFields};
       if(relationalNormalized){
         const stats=validateRelationalFields(typedFields);stats.relationCellCount+=omittedParts.reduce((sum,p)=>sum+p.cells,0);stats.relationRecordBytes+=omittedParts.reduce((sum,p)=>sum+p.recordBytes,0);
-        if(stats.relationCellCount!==relationCellCount||stats.relationRecordBytes!==relationRecordBytes||!payrollPartsMatch([...payrollPartsFromFields(typedFields),...omittedParts],payrollParts))invalidState();
-        Object.assign(typed,{relationalNormalized:true,...stats,payrollParts,...(omittedParts.length&&{payrollOmittedParts:omittedParts})});
+        if(stats.relationCellCount!==relationCellCount||stats.relationRecordBytes!==relationRecordBytes||!payrollPartsMatch([...payrollPartsFromFields(typedFields),...payrollOmittedParts],payrollParts)||attendanceNormalized&&!payrollPartsMatch([...attendancePartsFromFields(typedFields),...attendanceOmittedParts],attendanceParts))invalidState();
+        Object.assign(typed,{relationalNormalized:true,...stats,payrollParts,...(payrollOmittedParts.length&&{payrollOmittedParts}),...(attendanceNormalized&&{attendanceNormalized:true,attendanceParts,...(attendanceOmittedParts.length&&{attendanceOmittedParts})})});
       }
       if(cashEntry){
         const cash=decodeCashJournal(cashEntry,cashRows,{dates:cashPartial?[state.day.date]:null});
@@ -613,13 +647,14 @@ export function storeStorageUsage(storage) {
   const inventoryBytes=storage.inventoryNormalized?storage.inventoryBytes:0;
   const cashBytes=storage.cashNormalized?storage.cashBytes:0;
   const payrollBytes=storage.relationalNormalized?payrollPartBytes(storage.payrollParts):0;
-  const liveBytes=storage.totalBytes-historyBytes-mediaBytes-inventoryBytes-cashBytes-payrollBytes;
-  return {bytes:storage.totalBytes,maxBytes:normalized?storeLimit(storage.entityNormalized,storage.mediaNormalized)+(storage.inventoryNormalized?maxInventoryLedgerBytes:0)+(storage.typedNormalized?maxCashLedgerBytes:0)+(storage.relationalNormalized?maxPayrollRecordBytes:0):maxStoreSnapshotBytes,
-    warning:normalized?(storage.entityNormalized?(liveBytes>=warningBytes||historyBytes>=maxEntityNormalizedHistoryBytes*0.75||mediaBytes>=maxEntityCustomerMediaBytes*0.75||inventoryBytes>=maxInventoryLedgerBytes*0.75||cashBytes>=maxCashLedgerBytes*0.75||payrollBytes>=maxPayrollRecordBytes*0.75):(liveBytes>=warningBytes||historyBytes>=warningBytes||mediaBytes>=warningBytes||storage.totalBytes>=maxFullStateBytes*0.75)):storage.totalBytes>=warningBytes,
+  const attendanceBytes=storage.attendanceNormalized?attendancePartBytes(storage.attendanceParts):0;
+  const liveBytes=storage.totalBytes-historyBytes-mediaBytes-inventoryBytes-cashBytes-payrollBytes-attendanceBytes;
+  return {bytes:storage.totalBytes,maxBytes:normalized?storeLimit(storage.entityNormalized,storage.mediaNormalized)+(storage.inventoryNormalized?maxInventoryLedgerBytes:0)+(storage.typedNormalized?maxCashLedgerBytes:0)+(storage.relationalNormalized?maxPayrollRecordBytes:0)+(storage.attendanceNormalized?maxAttendanceRecordBytes:0):maxStoreSnapshotBytes,
+    warning:normalized?(storage.entityNormalized?(liveBytes>=warningBytes||historyBytes>=maxEntityNormalizedHistoryBytes*0.75||mediaBytes>=maxEntityCustomerMediaBytes*0.75||inventoryBytes>=maxInventoryLedgerBytes*0.75||cashBytes>=maxCashLedgerBytes*0.75||payrollBytes>=maxPayrollRecordBytes*0.75||attendanceBytes>=maxAttendanceRecordBytes*0.75):(liveBytes>=warningBytes||historyBytes>=warningBytes||mediaBytes>=warningBytes||storage.totalBytes>=maxFullStateBytes*0.75)):storage.totalBytes>=warningBytes,
     ...(normalized&&{normalizedHistory:true,normalizedHistoryBytes:historyBytes,liveBytes,liveMaxBytes:maxStoreSnapshotBytes,historyMaxBytes:historyLimit(storage.entityNormalized),
-      fullStateMaxBytes:maxFullStateBytes,fullStateAvailable:storage.totalBytes<=maxFullStateBytes&&(!storage.relationalNormalized||payrollBytes<payrollOmissionThreshold)}),
+      fullStateMaxBytes:maxFullStateBytes,fullStateAvailable:storage.totalBytes<=maxFullStateBytes&&(!storage.relationalNormalized||payrollBytes<payrollOmissionThreshold)&&(!storage.attendanceNormalized||attendanceBytes<attendanceOmissionThreshold)}),
     ...(storage.mediaNormalized&&{mediaNormalized:true,mediaBytes,mediaCount:storage.mediaCount,mediaMaxBytes:mediaLimit(storage.entityNormalized)}),
     ...(storage.entityNormalized&&{entityNormalized:true,entityRowsCount:storage.entityRowsCount}),
     ...(storage.inventoryNormalized&&{inventoryNormalized:true,inventoryBytes,inventoryCount:storage.inventoryCount,inventoryMaxBytes:maxInventoryLedgerBytes}),
-    ...(storage.typedNormalized&&{typedNormalized:true,typedRowCount:storage.typedRowCount,cashBytes,cashCount:storage.cashCount??0,cashMaxBytes:maxCashLedgerBytes,cashNormalized:storage.cashNormalized===true,...(storage.relationalNormalized&&{relationalNormalized:true,relationCellCount:storage.relationCellCount,relationRecordBytes:storage.relationRecordBytes,payrollBytes,payrollCount:storage.payrollParts.reduce((sum,p)=>sum+p.count,0),payrollMaxBytes:maxPayrollRecordBytes})})};
+    ...(storage.typedNormalized&&{typedNormalized:true,typedRowCount:storage.typedRowCount,cashBytes,cashCount:storage.cashCount??0,cashMaxBytes:maxCashLedgerBytes,cashNormalized:storage.cashNormalized===true,...(storage.relationalNormalized&&{relationalNormalized:true,relationCellCount:storage.relationCellCount,relationRecordBytes:storage.relationRecordBytes,payrollBytes,payrollCount:storage.payrollParts.reduce((sum,p)=>sum+p.count,0),payrollMaxBytes:maxPayrollRecordBytes,...(storage.attendanceNormalized&&{attendanceNormalized:true,attendanceBytes,attendanceCount:storage.attendanceParts.reduce((sum,p)=>sum+p.count,0),attendanceMaxBytes:maxAttendanceRecordBytes})})})};
 }
