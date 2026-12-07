@@ -31,7 +31,7 @@ const reportOperations=new Set(['open','close','recordCashMovement','editCashMov
 const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
 const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands,'saveManagedAttendance','reviewCastAttendance','saveShift','removeShift']);
 const todayOnly=new Set([...managerOperations,'approveDiscount','rejectDiscount','setTicketCustomer','setTicketCompanion']);
-const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo','movements','cashMovements.history','payroll.records.history','attendance.history','work-schedule.history']);
+const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo','movements','cashMovements.history','payroll.records.history','attendance.history','work-schedule.history','tickets.closed-cache']);
 const natural=value=>Number.isSafeInteger(value)&&value>=0;
 export function verifiedLiveScope(result){
   const scope=result?.liveScope,state=result?.state,role=result?.role;
@@ -41,6 +41,7 @@ export function verifiedLiveScope(result){
     ||(state.floorMonthSales!=null&&!natural(state.floorMonthSales))||!Array.isArray(scope.commands)||!scope.commands.every(type=>allowed.has(type))||new Set(scope.commands).size!==scope.commands.length
     ||!Array.isArray(scope.closedDates)||scope.closedDates.some(date=>!isReportDate(date))||new Set(scope.closedDates).size!==scope.closedDates.length
     ||(scope.omittedFields!==undefined&&(!Array.isArray(scope.omittedFields)||scope.omittedFields.some(field=>!allowedOmissions.has(field))||new Set(scope.omittedFields).size!==scope.omittedFields.length))
+    ||(scope.omittedFields?.includes('tickets.closed-cache')&&(state.day.status!=='closed'||state.tickets.length!==0||scope.commands.some(type=>type!=='open')))
     ||(scope.omittedFields?.includes('movements')&&(!Array.isArray(state.movements)||state.movements.length!==0))
     ||(scope.omittedFields?.includes('cashMovements.history')&&(!Array.isArray(state.cashMovements)||state.cashMovements.some(row=>row.date!==state.day.date)))
     ||!Array.isArray(scope.openingCashHints)||scope.openingCashHints.some(hint=>!isReportDate(hint?.date)||!natural(hint.actualCash)||!scope.closedDates.includes(hint.date))
