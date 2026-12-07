@@ -1,3 +1,4 @@
+import {validInventorySummaryRange,verifyInventorySummary} from './inventory-range-summary.mjs';
 import {validCastPayrollSelection,verifyScopedCastPayrollPreview} from './scoped-cast-payroll.mjs';
 import {validAccountingRange,verifyScopedAccounting} from './scoped-accounting.mjs';
 import { getNextAutoExtensionAt } from './auto-extension.mjs';
@@ -1047,7 +1048,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       const scope=activeScope;assertScope(scope);assertWorkspaceUnlocked();requireActor();assertNoPending();
       if(current.store?.role!=='admin'||current.restricted||scope.cold||!isOnline()||current.status!=='synced'||current.conflict)throw new CloudError('sync-required','同期済みの店舗管理者として操作してください。',409);
       if(expectedRevision!==current.revision||!Number.isSafeInteger(expectedRevision)||typeof reason!=='string'||!reason.trim()||reason.length>300||typeof operationId!=='string'||!/^[a-f0-9-]{36}$/i.test(operationId))throw new CloudError('revision-conflict','保存方式の最新確認と切替理由が必要です。',409);
-      const completed=()=>kind==='entities'?current.storage?.entityNormalized===true:kind==='media'?current.storage?.mediaNormalized===true:current.storage?.normalizedHistory===true;
+      const completed=()=>kind==='entities'?current.storage?.entityNormalized===true:kind==='media'?current.storage?.mediaNormalized===true:kind==='inventory'?current.storage?.inventoryNormalized===true:current.storage?.normalizedHistory===true;
       const roleSerial=scope.roleSerial;stopRevisionWait();takingOrder=true;
       const verify=()=>{assertScope(scope);assertWorkspaceUnlocked();if(scope.roleSerial!==roleSerial||current.store?.role!=='admin')throw new CloudError('forbidden','店舗管理者の権限が必要です。',403);};
       try{
@@ -1333,6 +1334,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     compactClosedHistory(input){return compactStorage(input,'history');},
     compactCustomerMedia(input){return compactStorage(input,'media');},
     compactStateEntities(input){return compactStorage(input,'entities');},
+    compactInventoryLedger(input){return compactStorage(input,'inventory');},
     async listInventoryLedger({stockId,start,end,before,revision,limit=30}={}){
       const scope=activeScope;assertScope(scope);const roleSerial=scope.roleSerial;
       const assertAdmin=()=>{assertWorkspaceUnlocked();if(current.store?.role!=='admin'||current.restricted||scope.cold||roleSerial!==scope.roleSerial)throw new CloudError('forbidden','在庫履歴の分割表示には店舗管理者の権限が必要です。',403);};
@@ -1342,6 +1344,18 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       if(result?.source==='unavailable')return result;
       if(result?.source!=='indexed'||!Number.isSafeInteger(result.revision)||revision!=null&&result.revision!==revision||!Array.isArray(result.records)||result.records.length>limit||result.records.some((row,index)=>!Number.isSafeInteger(row.ordinal)||!row.movement||index>0&&row.ordinal>=result.records[index-1].ordinal))throw new CloudError('invalid-response','在庫履歴の取得結果を確認できませんでした。');
       return result;
+    },
+    async readInventoryRangeSummary(range,revision){
+      const scope=activeScope;assertScope(scope);const roleSerial=scope.roleSerial;
+      const check=()=>{assertWorkspaceUnlocked();assertScope(scope);
+        if(current.store?.role!=='admin'||current.restricted||scope.cold||scope.roleSerial!==roleSerial)throw new CloudError('forbidden','在庫原価の集計には店舗管理者の権限が必要です。',403);
+        if(current.status!=='synced'||current.pending)throw new CloudError('sync-required','最新の店舗データを取得してください。',409);
+      };
+      check();if(!validInventorySummaryRange(range)||!Number.isSafeInteger(revision)||revision<=0)throw new CloudError('invalid-inventory-summary','366日以内の営業日と在庫履歴版を指定してください。');
+      const query=new URLSearchParams({start:range.start,end:range.end,revision:String(revision)});
+      if(range.stockId)query.set('stock',range.stockId);
+      const result=await request(`${storePath(scope)}/inventory-ledger/summary?${query}`);check();
+      try{return verifyInventorySummary(result,range,revision);}catch(error){throw new CloudError('invalid-response',error.message);}
     },
     async listScopedAccountingRange(range){
       const scope=activeScope;assertScope(scope);const roleSerial=scope.roleSerial,revision=current.revision;

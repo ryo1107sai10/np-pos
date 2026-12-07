@@ -1,3 +1,4 @@
+import {validInventorySummaryRange,localInventorySummary} from './inventory-range-summary.mjs';
 import {scopedCastPayrollAvailable,scopedCastPayrollActions,scopedCastPayrollReads} from './scoped-cast-payroll.mjs';
 import {scopedStaffPayrollAvailable,scopedStaffPayrollActions,scopedStaffPayrollReadActions} from './scoped-staff-payroll.mjs';
 import {archivedTenderView} from './scoped-tender.mjs';
@@ -1321,8 +1322,8 @@ function render({ preserveFocus = false } = {}) {
   const size=value=>`${(value/1_048_576).toFixed(1)} MiB`;
   const splitUsage=storage?.normalizedHistory&&Number.isSafeInteger(storage.liveBytes);
   const capacityBanner = cloudState.store && storage?.warning === true
-    ? `<p class="notice" role="status">保存容量が上限に近づいています（全データ ${size(storage.bytes)} / ${size(storage.maxBytes)}${splitUsage?`、営業・設定 ${size(storage.liveBytes)} / ${size(storage.liveMaxBytes)}、締め済み履歴 ${size(storage.normalizedHistoryBytes)} / ${size(storage.historyMaxBytes)}${storage.mediaNormalized?`、顧客写真 ${size(storage.mediaBytes)} / ${size(storage.mediaMaxBytes)}`:''}`:''}）。営業データを消さずに管理者へご相談ください。</p>` : '';
-  const scopeBanner=cloudState.liveScope?`<section class="panel" aria-label="営業限定モード"><h3>営業限定モード（履歴は分割取得）</h3><p>営業に必要な最新データを取得しています。対応操作はオンラインで確定できます。締め済み履歴は保持されています。</p>
+    ? `<p class="notice" role="status">保存容量が上限に近づいています（全データ ${size(storage.bytes)} / ${size(storage.maxBytes)}${splitUsage?`、営業・設定 ${size(storage.liveBytes)} / ${size(storage.liveMaxBytes)}、締め済み履歴 ${size(storage.normalizedHistoryBytes)} / ${size(storage.historyMaxBytes)} ${storage.mediaNormalized?`、顧客写真 ${size(storage.mediaBytes)} / ${size(storage.mediaMaxBytes)}`:''}${storage.inventoryNormalized?`、在庫履歴 ${size(storage.inventoryBytes)} / ${size(storage.inventoryMaxBytes)}`:''}`:''}）。営業データを消さずに管理者へご相談ください。</p>` : '';
+  const scopeBanner=cloudState.liveScope?`<section class="panel" aria-label="営業限定モード"><h3>営業限定モード（履歴は分割取得）</h3><p>営業に必要な最新データを取得しています。対応操作はオンラインで確定できます。締め済み履歴は保持されています。${cloudState.liveScope.omittedFields?.includes('movements')?' 入出庫履歴も独立台帳に保存し、必要なページだけ取得します。':''}</p>
     ${cloudState.status==='synced'?'<p class="form-hint">端末PINを設定すると、通信断の際に通常注文を送信待ちとして保持できます。</p>':`<p class="notice" role="status">表示は最後に取得した保存版です。${cloudState.scopedOfflineReady&&navigator.onLine===false?'通常注文のみ送信待ちに保存できます。売上・在庫・会計の確定は再接続後です。':'同期が完了するまで営業操作はできません。'}</p>`}
     ${cloudState.coldOffline?'':`<div class="actions">${page==='floor'&&canOpenPage('reports')?button('本営業日の日報','navigate',{id:'reports',glyph:'chart',tone:'primary'}):''}${button('締め済み履歴を分割表示','archive-open',{glyph:'history'})}${page==='floor'?button('締め済み期間集計','archive-open-period',{glyph:'calendar',tone:'primary'}):''}${currentRole()==='admin'&&cloudState.status==='synced'?button('日付指定の給与集計','archive-payroll-range-open',{glyph:'calendar'}):''}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'})}</div>`}</section>`:'';
   const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + scopeBanner + offlineRestartNotice();
@@ -2443,17 +2444,17 @@ async function inspectArchiveCapacity(){
 }
 
 async function compactStorageFromArchive(kind){
-  const media=kind==='media',entities=kind==='entities';
-  const active=modal;if(active?.type!=='archive-history'||active.loading||!cloudState.store||cloudState.status!=='synced'||cloudState.pending||!(entities?active.capacity?.entityEligible:media?active.capacity?.mediaEligible:active.capacity?.eligible)||!permittedAction('archive-search'))return;
-  const reason=dialog.querySelector(entities?'[name=entityCompactionReason]':media?'[name=mediaCompactionReason]':'[name=historyCompactionReason]')?.value.trim()??'';
+  const media=kind==='media',entities=kind==='entities',inventory=kind==='inventory';
+  const active=modal;if(active?.type!=='archive-history'||active.loading||!cloudState.store||cloudState.status!=='synced'||cloudState.pending||!(entities?active.capacity?.entityEligible:media?active.capacity?.mediaEligible:inventory?active.capacity?.inventoryEligible:active.capacity?.eligible)||!permittedAction('archive-search'))return;
+  const reason=dialog.querySelector(entities?'[name=entityCompactionReason]':media?'[name=mediaCompactionReason]':inventory?'[name=inventoryCompactionReason]':'[name=historyCompactionReason]')?.value.trim()??'';
   if(!reason||reason.length>300){active.capacityError='切替理由を300文字以内で入力してください。';paintDialog();return;}
   const revision=active.capacity.revision;
   if(revision!==cloudState.revision){active.capacityError='保存番号が更新されました。保存方式の事前確認を再実行してください。';paintDialog();return;}
-  const title=entities?'個別レコード':media?'顧客写真':'締め済み履歴';
+  const title=entities?'個別レコード':media?'顧客写真':inventory?'在庫台帳':'締め済み履歴';
   if(!window.confirm(`全端末を最新版に更新し、独立バックアップを確認しましたか？ ${title}の保存方式を切り替えます。`))return;
   const attempt=active.mediaAttempt?.kind===kind&&active.mediaAttempt.revision===revision&&active.mediaAttempt.reason===reason?active.mediaAttempt:{kind,revision,reason,operationId:crypto.randomUUID()};
   active.mediaAttempt=attempt;active.loading=true;active.capacityError='';paintDialog();
-  try{await (entities?cloud.compactStateEntities:media?cloud.compactCustomerMedia:cloud.compactClosedHistory)({expectedRevision:revision,reason,operationId:attempt.operationId});
+  try{await (entities?cloud.compactStateEntities:media?cloud.compactCustomerMedia:inventory?cloud.compactInventoryLedger:cloud.compactClosedHistory)({expectedRevision:revision,reason,operationId:attempt.operationId});
     if(modal===active&&dialog.open){active.capacity=await cloud.inspectClosedHistory();active.mediaAttempt=null;toast(`${title}の保存方式を切り替えました。`);}}
   catch(error){if(modal===active&&dialog.open)active.capacityError=`${error.message}　保存方式の事前確認から現在の状態を確認してください。`;}
   finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
@@ -2483,7 +2484,7 @@ async function loadArchiveLedger({date,kind='tickets',selected=null,after=null,r
 
 async function loadInventoryPage({before=null,reset=false}={}){
   const active=modal;if(active?.type!=='stock-ledger'||active.loading||!permittedAction('stock-ledger-search'))return;
-  if(reset){active.result=null;active.local=null;active.before=null;}
+  if(reset){active.result=null;active.local=null;active.before=null;active.summary=null;active.summaryError='';}
   const filters={...active.filters,before,limit:30};if(!validInventoryHistoryFilters(filters)){active.failed='開始営業日と終了営業日を確認してください。';paintDialog();return;}
   active.loading=true;active.failed='';paintDialog();
   const valid=()=>modal===active&&dialog.open&&permittedAction('stock-ledger-search');
@@ -2494,12 +2495,20 @@ async function loadInventoryPage({before=null,reset=false}={}){
       result=await cloud.listInventoryLedger({...filters,revision:before!=null?active.result?.revision:undefined});
       if(!valid())return;
       if(result.source==='unavailable'){
-        if(!cloudState.state||cloudState.historyReadOnly)throw new Error('在庫履歴の分割保存が準備されていません。');
+        if(!cloudState.state||cloudState.historyReadOnly||cloudState.liveScope?.omittedFields?.includes('movements'))throw new Error('在庫履歴の分割保存が準備されていません。');
         if(before!=null)throw new Error('在庫履歴が変更されました。最初から確認してください。');
         active.local=state.movements??[];active.localSource='canonical-fallback';active.localRevision=cloudState.revision;result=localInventoryPage(active.local,filters,active.localSource,active.localRevision);
       }
     }else{active.local=state.movements??[];active.localSource='demo';active.localRevision=0;result=localInventoryPage(active.local,filters,'demo',0);}
     if(!valid())return;active.result=result;active.before=before;
+    if(before===null&&filters.start&&filters.end){
+      active.summary=null;active.summaryError='';
+      if(!validInventorySummaryRange(filters))active.summaryError='原価集計は366日以内の範囲を指定してください。';
+      else try{
+        const summary=active.local?localInventorySummary(active.local,filters,active.localSource,active.localRevision):await cloud.readInventoryRangeSummary(filters,result.revision);
+        if(valid())active.summary=summary;
+      }catch(error){if(valid())active.summaryError=error.message;}
+    }
   }catch(error){if(valid()){active.result=null;active.failed=error.message;}}
   finally{active.loading=false;if(valid())paintDialog();}
 }
@@ -5046,7 +5055,7 @@ function clickAction(target) {
   if(action.startsWith('archive-')&&modal?.type==='archive-history'&&!modal.loading){
     const result=modal.result;
     if(action==='archive-storage-check'){void inspectArchiveCapacity();return;}
-    if(['archive-media-compact','archive-history-compact','archive-entities-compact'].includes(action)){void compactStorageFromArchive(action==='archive-entities-compact'?'entities':action==='archive-media-compact'?'media':'history');return;}
+    if(['archive-media-compact','archive-history-compact','archive-entities-compact','archive-inventory-compact'].includes(action)){void compactStorageFromArchive(action==='archive-entities-compact'?'entities':action==='archive-media-compact'?'media':action==='archive-inventory-compact'?'inventory':'history');return;}
     if(action==='archive-period'){
       const start=dialog.querySelector('[name="archiveStart"]')?.value||'',end=dialog.querySelector('[name="archiveEnd"]')?.value||'';
       void loadArchivePeriod(start,end);return;

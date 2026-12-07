@@ -6,19 +6,20 @@ const natural=value=>Number.isSafeInteger(value)&&value>=0;
 const omittedForRole={admin:'closedDays',manager:'closedDays',staff:'floorMonthSales'};
 
 export function storageUsageModel(value){
-  if(!natural(value?.bytes)||!natural(value.maxBytes)||value.maxBytes===0||value.entityNormalized===true&&value.normalizedHistory!==true)return null;
+  if(!natural(value?.bytes)||!natural(value.maxBytes)||value.maxBytes===0||(value.entityNormalized===true||value.inventoryNormalized===true)&&value.normalizedHistory!==true)return null;
   const result={bytes:value.bytes,maxBytes:value.maxBytes,warning:value.warning===true};
   if(value.normalizedHistory===true&&natural(value.normalizedHistoryBytes)&&value.normalizedHistoryBytes<=value.bytes){
     result.normalizedHistory=true;result.normalizedHistoryBytes=value.normalizedHistoryBytes;
     const {liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable}=value;
-    const media=value.mediaNormalized===true,entities=value.entityNormalized===true;
+    const media=value.mediaNormalized===true,entities=value.entityNormalized===true,inventory=value.inventoryNormalized===true;
+    if(inventory&&(!entities||!natural(value.inventoryBytes)||value.inventoryBytes<2||!natural(value.inventoryCount)||!natural(value.inventoryMaxBytes)||value.inventoryMaxBytes===0||value.inventoryBytes>value.inventoryMaxBytes||(value.inventoryCount===0)!==(value.inventoryBytes===2)))return null;
     if(entities&&(!media||!natural(value.entityRowsCount)))return null;
     if(media&&(!natural(value.mediaBytes)||!natural(value.mediaCount)||!natural(value.mediaMaxBytes)||value.mediaMaxBytes===0||(value.mediaCount===0)!==(value.mediaBytes===0)))return null;
-    const mediaBytes=media?value.mediaBytes:0;
+    const mediaBytes=media?value.mediaBytes:0,inventoryBytes=inventory?value.inventoryBytes:0;
     if(natural(liveBytes)&&natural(liveMaxBytes)&&liveMaxBytes>0&&natural(historyMaxBytes)&&historyMaxBytes>0
       &&natural(fullStateMaxBytes)&&fullStateMaxBytes>0&&typeof fullStateAvailable==='boolean'
-      &&liveBytes+value.normalizedHistoryBytes+mediaBytes===value.bytes){
-      Object.assign(result,{liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable,...(media&&{mediaNormalized:true,mediaBytes,mediaCount:value.mediaCount,mediaMaxBytes:value.mediaMaxBytes}),...(entities&&{entityNormalized:true,entityRowsCount:value.entityRowsCount})});
+      &&liveBytes+value.normalizedHistoryBytes+mediaBytes+inventoryBytes===value.bytes){
+      Object.assign(result,{liveBytes,liveMaxBytes,historyMaxBytes,fullStateMaxBytes,fullStateAvailable,...(media&&{mediaNormalized:true,mediaBytes,mediaCount:value.mediaCount,mediaMaxBytes:value.mediaMaxBytes}),...(entities&&{entityNormalized:true,entityRowsCount:value.entityRowsCount}),...(inventory&&{inventoryNormalized:true,inventoryBytes,inventoryCount:value.inventoryCount,inventoryMaxBytes:value.inventoryMaxBytes})});
     }else if(media)return null;
   }
   return result;
