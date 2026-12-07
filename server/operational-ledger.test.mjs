@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {databaseAdapter} from './restore-drill.mjs';
 import {apply,businessDate,createDemo,quote,summary} from '../docs/engine.mjs';
-import {applyCommand,compactClosedHistory,compactCustomerMedia,compactStateEntities,compactInventoryLedger,compactOperationalLedger,compactOperationalRelations,compactAttendanceLedger,readOperationalRecords,readScopedStaffPayrollMonth,inspectClosedHistory,createStore,migrateState,readState,listStores,inviteMember,readScopedCastPayrollMonth} from './database.mjs';
+import {applyCommand,compactClosedHistory,compactCustomerMedia,compactStateEntities,compactInventoryLedger,compactOperationalLedger,compactOperationalRelations,compactAttendanceLedger,compactWorkSchedule,readOperationalRecords,readScopedStaffPayrollMonth,inspectClosedHistory,createStore,migrateState,readState,listStores,inviteMember,readScopedCastPayrollMonth} from './database.mjs';
 import {runDailyBackup} from './daily-backup.mjs';
 import {restoreArchives} from './restore-backup.mjs';
 import {backupPrefix} from './backup-format.mjs';
@@ -219,4 +219,45 @@ test('V9 index migration repopulates existing V8 sections and maintains counters
  assert.deepEqual({...read()},{record_count:1,cell_count:6,logical_bytes:50});
  sqlite.exec(readFileSync(new URL('./migrations/20261207-attendance-scope-v9.sql',import.meta.url),'utf8'));
  assert.deepEqual({...read()},{record_count:1,cell_count:6,logical_bytes:50});
+});
+
+test('V10 native daily and shift tables preserve exact V9 state, direct lookup, writes and encrypted restore',async t=>{
+ const {sqlite,db,id,r:base,oldDate,month}=await fixture(t);
+ let r=base;
+ for(const compact of [compactOperationalLedger,compactOperationalRelations,compactAttendanceLedger])
+  r=await compact(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,reason:'V10準備'});
+ r=await applyCommand(db,owner,id,{...args(r,{type:'saveShift',castId:'cast1',date:oldDate,startMinute:1080,endMinute:1560,status:'confirmed',note:'夜間勤務'}),liveScope:false});
+ let before=await readState(db,owner,id);
+ assert.equal((await inspectClosedHistory(db,owner,id)).scheduleEligible,true);
+ const input={operationId:crypto.randomUUID(),expectedRevision:before.revision,reason:'V10個別保存'};
+ await assert.rejects(compactWorkSchedule(db,manager,id,input),{code:'forbidden'});
+ r=await compactWorkSchedule(db,owner,id,input);
+ assert.equal(r.storage.scheduleNormalized,true);assert.equal(r.storage.maxBytes,976*1024*1024);
+ assert.deepEqual((await readState(db,owner,id)).state,before.state);
+ assert.equal((await compactWorkSchedule(db,owner,id,input)).revision,r.revision);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_operation_entities WHERE store_id=? AND section IN ('attendances','shifts')").get(id).n,0);
+ const shift=before.state.shifts[0];
+ const q={kind:'shift',person:'cast1',start:oldDate,end:oldDate,revision:r.revision};
+ const result=await readOperationalRecords(db,owner,id,q);
+ assert.deepEqual(JSON.parse(result.rows[0].record.at(-1)),shift);
+ const send=async command=>{r=await applyCommand(db,owner,id,args(r,command));assert.equal(r.storage.scheduleNormalized,true);};
+ await send({type:'saveShift',shiftId:shift.id,castId:'cast1',date:oldDate,startMinute:1140,endMinute:1560,status:'confirmed',note:'更新'});
+ await assert.rejects(readOperationalRecords(db,owner,id,q),{code:'revision-conflict'});
+ await assert.rejects(applyCommand(db,owner,id,args(r,{type:'saveShift',castId:'cast1',date:oldDate,startMinute:1200,endMinute:1380,status:'confirmed',note:''})),/重な/);
+ await send({type:'removeShift',shiftId:shift.id});
+ await send({type:'saveShift',castId:'cast1',date:oldDate,startMinute:1200,endMinute:1380,status:'confirmed',note:'再登録'});
+ assert.equal(sqlite.prepare('SELECT ordinal FROM np_shift_journal WHERE store_id=?').get(id).ordinal,1);
+ const final=await readState(db,owner,id);
+ assert.equal(final.state.shifts[0].note,'再登録');
+ const daily=await readOperationalRecords(db,owner,id,{kind:'cast-daily-attendance',person:'cast1',start:oldDate,end:oldDate,revision:r.revision});
+ assert.deepEqual(JSON.parse(daily.rows[0].record.at(-1)),final.state.attendances[0]);
+ const objects=new Map(),bucket={async head(key){return objects.has(key)?{}:null;},async put(key,value){if(objects.has(key))return null;objects.set(key,Uint8Array.from(value));return {};},async get(key){return objects.has(key)?{arrayBuffer:async()=>objects.get(key).slice().buffer}:null;}};
+ const secret='d3'.repeat(32),day='2026-12-01',startAt=Date.parse(day+'T06:15:00+09:00'),marker=`${backupPrefix}/${day}/complete.npb`;
+ for(let i=0;i<180&&!objects.has(marker);i++)await runDailyBackup({DB:db,NP_POS_BACKUPS:bucket,NP_POS_BACKUP_KEY:secret,NP_POS_BACKUP_RUN:'1'},{now:startAt+i*60000});
+ assert.ok(objects.has(marker));const restored=new DatabaseSync(':memory:');t.after(()=>restored.close());
+ await restoreArchives(restored,secret,day,[id],key=>objects.get(key));assert.deepEqual((await readState(databaseAdapter(restored),owner,id)).state,final.state);
+ // A missing historical row must not silently become an empty result.
+ sqlite.prepare('DELETE FROM np_shift_journal WHERE store_id=?').run(id);
+ await assert.rejects(readOperationalRecords(db,owner,id,{...q,revision:r.revision}),{code:'work-schedule-incomplete'});
+ await assert.rejects(readState(db,owner,id,undefined,{liveScope:true}),{code:'work-schedule-incomplete'});
 });

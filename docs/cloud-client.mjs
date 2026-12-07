@@ -1048,7 +1048,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       const scope=activeScope;assertScope(scope);assertWorkspaceUnlocked();requireActor();assertNoPending();
       if(current.store?.role!=='admin'||current.restricted||scope.cold||!isOnline()||current.status!=='synced'||current.conflict)throw new CloudError('sync-required','同期済みの店舗管理者として操作してください。',409);
       if(expectedRevision!==current.revision||!Number.isSafeInteger(expectedRevision)||typeof reason!=='string'||!reason.trim()||reason.length>300||typeof operationId!=='string'||!/^[a-f0-9-]{36}$/i.test(operationId))throw new CloudError('revision-conflict','保存方式の最新確認と切替理由が必要です。',409);
-      const completed=()=>kind==='attendance'?current.storage?.attendanceNormalized===true:kind==='relations'?current.storage?.relationalNormalized===true:kind==='entities'?current.storage?.entityNormalized===true:kind==='media'?current.storage?.mediaNormalized===true:kind==='inventory'?current.storage?.inventoryNormalized===true:kind==='operational'?current.storage?.typedNormalized===true:current.storage?.normalizedHistory===true;
+      const completed=()=>kind==='schedule'?current.storage?.scheduleNormalized===true:kind==='attendance'?current.storage?.attendanceNormalized===true:kind==='relations'?current.storage?.relationalNormalized===true:kind==='entities'?current.storage?.entityNormalized===true:kind==='media'?current.storage?.mediaNormalized===true:kind==='inventory'?current.storage?.inventoryNormalized===true:kind==='operational'?current.storage?.typedNormalized===true:current.storage?.normalizedHistory===true;
       const roleSerial=scope.roleSerial;stopRevisionWait();takingOrder=true;
       const verify=()=>{assertScope(scope);assertWorkspaceUnlocked();if(scope.roleSerial!==roleSerial||current.store?.role!=='admin')throw new CloudError('forbidden','店舗管理者の権限が必要です。',403);};
       try{
@@ -1337,6 +1337,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     compactInventoryLedger(input){return compactStorage(input,'inventory');},
     compactOperationalLedger(input){return compactStorage(input,'operational');},
     compactOperationalRelations(input){return compactStorage(input,'relations');},
+    compactWorkSchedule(input){return compactStorage(input,'schedule');},
     compactAttendanceLedger(input){return compactStorage(input,'attendance');},
     async readScopedStaffPayrollMonth({month,personId}){
       const scope=activeScope;assertScope(scope);assertWorkspaceUnlocked();const revision=current.revision,roleSerial=scope.roleSerial;

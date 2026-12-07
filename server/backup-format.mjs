@@ -1,3 +1,4 @@
+import {dailyWorkTable,shiftJournalTable} from './work-schedule.mjs';
 import {rootTable,cellTable} from './operational-relations.mjs';
 import {operationalKeysTable,operationalTable,cashTable} from './operational-ledger.mjs';
 import {closedLedgerTables} from './closed-ledger.mjs';
@@ -33,6 +34,8 @@ export const backupColumns = Object.freeze({
   [operationalTable.name]:['store_id',...operationalTable.columns],
   [rootTable.name]:['store_id',...rootTable.columns],
   [cellTable.name]:['store_id',...cellTable.columns],
+  [dailyWorkTable.name]:['store_id',...dailyWorkTable.columns],
+  [shiftJournalTable.name]:['store_id',...shiftJournalTable.columns],
   [cashTable.name]:['store_id',...cashTable.columns],
   np_security_events:['id','scope_kind','scope_id','recorded_at','actor_uid','actor_email','action','request_id','target_table','before_json','after_json'],
   np_operations:['store_id','operation_id','actor_uid','operation','fingerprint','revision','recorded_at'],

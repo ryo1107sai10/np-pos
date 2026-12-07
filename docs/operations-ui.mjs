@@ -35,7 +35,7 @@ const auditLabels = {
   savePrintSettings: '印刷設定の変更', issuePrintDocument: '伝票・領収書の発行', recordPrintResult:'印刷結果の記録',
   saveAutoExtensionSettings: '自動延長設定の変更', setTableAutoExtension: '卓別の自動延長設定', syncAutoExtensions: '自動延長',
   pauseVisitAutoExtension: '来店単位の自動延長停止', resumeVisitAutoExtension: '来店単位の自動延長再開', saveCardFeeSettings: 'カード会計加算設定の変更',
-  importLayout: '卓レイアウトの読み込み', saveControls: '運用設定の変更', migrate: '営業データの移行', compactClosedHistory: '締め済み履歴の保存方式切替',
+  importLayout: '卓レイアウトの読み込み', saveControls: '運用設定の変更', migrate: '営業データの移行', compactClosedHistory: '締め済み履歴の保存方式切替', compactWorkSchedule: '日別勤務・シフト台帳の保存方式切替',
   savePayrollDraft: '給与の下書き保存', finalizePayroll: '給与の確定', savePayrollRate: '時給の変更', saveHelpRate:'ヘルプ手当の時給版の追加', reviewHelpInterval:'ヘルプ手当の承認・訂正', savePayrollSettings: '給与設定の変更',
   savePayrollTemplate: '給与テンプレートの保存', assignPayrollTemplate: '給与テンプレートの割り当て', removePayrollTemplate: '給与テンプレートの削除',
   savePayrollVariables:'給与の個人別変数の更新',

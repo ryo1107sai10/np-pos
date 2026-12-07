@@ -1,0 +1,22 @@
+import {test,expect} from '@playwright/test';
+import {createDemo,apply,businessDate} from '../../docs/engine.mjs';
+for(const width of [390,1440])test(`V10 archived shift search, register, edit, delete and daily work read (${width}px)`,async({page,baseURL})=>{
+ await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());
+ const now=Date.now(),date=businessDate(now-3*86400000),start=Date.parse(date+'T18:00:00+09:00');
+ let s=createDemo('closed',now);
+ s=apply(s,{type:'saveManagedAttendance',castId:'cast1',date,classification:'worked',clockInAt:start,clockOutAt:start+2*3600000,breaks:[],reason:'元勤務'},now);
+ await page.addInitScript(snapshot=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',snapshot);},JSON.stringify(s));
+ await page.setViewportSize({width,height:900});await page.goto('/#tickets');
+ const modal=page.locator('#dialog'),panel=()=>modal.getByRole('region',{name:'業務台帳の個別閲覧'}),editor=modal.getByRole('region',{name:'対象シフトの登録・変更'});
+ const open=async()=>{await page.getByRole('button',{name:'締め済み履歴を分割表示'}).click();await expect(panel()).toBeVisible();};
+ const search=async(kind='shift')=>{await panel().locator('[name=operationalKind]').selectOption(kind);await panel().locator('[name=operationalTarget]').fill('cast1');await panel().locator('[name=operationalStart]').fill(date);await panel().locator('[name=operationalEnd]').fill(date);await panel().getByRole('button',{name:'業務記録を検索'}).click();};
+ await open();await search('cast-daily-attendance');await expect(panel()).toContainText('勤務 120分');
+ await search();await panel().getByRole('button',{name:'この対象者のシフトを登録'}).click();await expect(editor).toBeVisible();
+ await editor.locator('[name=operationalShiftIn]').fill('18:00');await editor.locator('[name=operationalShiftOut]').fill('26:00');
+ await editor.locator('[name=operationalShiftNote]').fill('夜間シフト登録');await editor.getByRole('button',{name:'対象シフトを保存'}).click();await expect(modal).not.toBeVisible();
+ await open();await search();await expect(panel()).toContainText('18:00 〜 26:00');await expect(panel()).toContainText('夜間シフト登録');
+ await panel().getByRole('button',{name:'シフトを変更'}).click();await editor.locator('[name=operationalShiftOut]').fill('25:30');await editor.locator('[name=operationalShiftNote]').fill('夜間シフト訂正');await editor.getByRole('button',{name:'対象シフトを保存'}).click();await expect(modal).not.toBeVisible();
+ await open();await search();await expect(panel()).toContainText('18:00 〜 25:30');await expect(panel()).toContainText('夜間シフト訂正');
+ await panel().getByRole('button',{name:'シフトを変更'}).click();page.once('dialog',d=>d.accept());await editor.getByRole('button',{name:'このシフトを削除'}).click();await expect(modal).not.toBeVisible();
+ await open();await search();await expect(panel()).toContainText('キャストシフト ／ 0件');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+});

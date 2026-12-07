@@ -1,3 +1,4 @@
+import {isScheduleManifest,scheduleSqliteRows} from './work-schedule.mjs';
 import {isRelationalManifest,relationalSqliteRows} from './operational-relations.mjs';
 import {isOperationalManifest,operationalKeysTable,operationalTable,cashTable,typedSqliteRows,validateOperationalKeys} from './operational-ledger.mjs';
 import assert from 'node:assert/strict';
@@ -121,11 +122,13 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     if(relational?oldRows.length:relationRows.length)throw new Error('Backup relational ledger format mismatch');
     const operationalRows=relational?relationRows:oldRows,cashRows=typedSqliteRows(sqlite,storeId,cashTable);
     if(!typed&&(operationalRows.length||cashRows.length||sqlite.prepare('SELECT COUNT(*) AS n FROM np_operational_ticket_keys WHERE store_id=?').get(storeId).n))throw new Error('Backup operational ledger format mismatch');
+    const scheduleRows=scheduleSqliteRows(sqlite,storeId);
+    if(scheduleRows.length&&!isScheduleManifest(chunks[0]?.payload))throw new Error('Backup work-schedule format mismatch');
     const inventoryExternalized=isInventoryExternalizedManifest(chunks[0]?.payload);
     if((inventoryBackupRows>0)!==inventoryExternalized)throw new Error('Backup inventory-ledger format mismatch');
     const ledger=normalized?sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(storeId):null;
     const {state,storage:restoredStorage} = decodeStoreSections(chunks,sections,manifest.revision,normalized?{historyRows:normalizedHistorySqliteRows(sqlite,storeId),
-      ...(mediaNormalized&&{mediaRows:customerMediaSqliteRows(sqlite,storeId)}),...(inventoryExternalized&&{inventoryRows:inventoryLedgerSqliteRows(sqlite,storeId)}),...(typed&&{operationalRows,cashRows}),ledgerSourceRevision:ledger?.source_revision,ledgerFormat:ledger?.format_version,ledgerOmittedDays:ledger?.omitted_days,allowLargeRestore:true}:undefined);
+      ...(mediaNormalized&&{mediaRows:customerMediaSqliteRows(sqlite,storeId)}),...(inventoryExternalized&&{inventoryRows:inventoryLedgerSqliteRows(sqlite,storeId)}),...(typed&&{operationalRows,cashRows}),scheduleRows,ledgerSourceRevision:ledger?.source_revision,ledgerFormat:ledger?.format_version,ledgerOmittedDays:ledger?.omitted_days,allowLargeRestore:true}:undefined);
     if (!state?.day?.date || !['tables','tickets','closedDays','stock'].every((key)=>Array.isArray(state[key]))) {
       throw new Error('The restored business snapshot is invalid');
     }

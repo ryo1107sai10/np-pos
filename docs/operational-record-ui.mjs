@@ -52,13 +52,14 @@ export function operationalLookupResponse(result,query){
  if(result.next!==null&&(!rows.length||result.next!==prior))throw new Error('次の表示位置を確認してください。');
  return {...result,rows};
 }
-export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=false,canWrite=false,canAttendanceWrite=false}){
+export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=false,canWrite=false,canAttendanceWrite=false,canShiftWrite=false}){
  const model=modal.operational??{},kind=model.kind??'ticket',target=model.target??'',start=model.start??(state?.day?.date?state.day.date.slice(0,7)+'-01':''),end=model.end??state?.day?.date??'';
  const tickets=(state?.tickets??[]).map(row=>({id:row.id,label:`伝票 ${row.number}`}));
  const cast=[...(state?.cast??[]),...(state?.archivedCast??[])].map(row=>({id:row.id,label:row.name}));
  const staff=(state?.staffLabor?.people??[]).map(row=>({id:row.id,label:row.name}));
  const options=[...tickets,...cast,...staff].filter((item,i,arr)=>arr.findIndex(other=>other.id===item.id)===i);
  const renderMoney=amount=>Number.isSafeInteger(amount)?yen(amount):'—';
+ const shiftTime=value=>Number.isInteger(value)?String(Math.floor(value/60)).padStart(2,'0')+':'+String(value%60).padStart(2,'0'):'—';
  const rows=(model.result?.rows??[]).map(({value})=>{
   // The user's store deliberately hides receivables everywhere in this view.
   if(['payment','deposit'].includes(kind)&&value.method==='receivable')return '';
@@ -66,8 +67,9 @@ export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=fal
   const caption=kind==='ticket'?value.status:kind==='line'?`${value.quantity??0}点`:kind==='payment'||kind==='deposit'?value.id:payrollKinds.has(kind)?`${value.month} ／ ${value.status==='final'?'確定':'下書き'}`:(dateOf(value)??'—');
   const amount=kind==='ticket'?value.settlement?.total:kind==='line'?value.total??value.price:kind==='payment'||kind==='deposit'?value.amount:payrollKinds.has(kind)?value.snapshot?.net:null;
   const attendanceDetail=kind==='cast-daily-attendance'?'<p class="form-hint">'+escape('勤務 '+(value.minutes??0)+'分')+'</p>':attendanceKinds.has(kind)&&value.id?'<p class="form-hint">'+escape(value.voidedAt?'取消済':value.status==='pending'?'確認待ち':value.status==='absent'?'欠勤':value.clockOutAt===null?'未退勤':'勤務 '+(value.minutes??0)+'分')+'</p>'+ (canAttendanceWrite&&!value.voidedAt?button('勤怠を訂正','archive-attendance-edit',{tone:'quiet',id:value.id}):''):'';
+  const shiftDetail=kind==='shift'?`<p class="form-hint">${escape(shiftTime(value.startMinute)+' 〜 '+shiftTime(value.endMinute)+(value.status==='confirmed'?' ／ 確定':' ／ 希望'))}<br>${escape(value.note??'')}</p>${canShiftWrite?button('シフトを変更','archive-shift-edit',{tone:'quiet',id:value.id}):''}`:'';
   const detail=payrollKinds.has(kind)&&value.snapshot?'<details><summary>支給明細</summary>'+[['勤務時間',Math.round((value.snapshot.minutes??0))+'分'],['時給分',renderMoney(value.snapshot.hourlyPay)],['手当',renderMoney(value.snapshot.allowanceTotal)],['控除',renderMoney(value.snapshot.deductionTotal)],['支給合計',renderMoney(value.snapshot.net)]].map(([label,v])=>`<p class="form-hint">${escape(label)}：${escape(v)}</p>`).join('')+'</details>':'';
-  return `<div class="panel" style="padding:12px;margin-top:8px"><div class="lr-money-list"><div><dt>${escape(name??'—')}<br><small>${escape(caption??'—')}</small></dt><dd>${escape(renderMoney(amount))}</dd></div></div>${detail}${attendanceDetail}<p class="form-hint">ID：${escape(value.id??personOf(value)??'—')}</p></div>`;
+  return `<div class="panel" style="padding:12px;margin-top:8px"><div class="lr-money-list"><div><dt>${escape(name??'—')}<br><small>${escape(caption??'—')}</small></dt><dd>${escape(renderMoney(amount))}</dd></div></div>${detail}${attendanceDetail}${shiftDetail}<p class="form-hint">ID：${escape(value.id??personOf(value)??'—')}</p></div>`;
  }).join('');
  const monthly=payrollKinds.has(kind)&&target&&iso(start)&&iso(end)&&start.endsWith('-01')&&start.slice(0,7)===end.slice(0,7)&&model.result&&model.after==null&&model.result.rows.length<=1;
  const record=monthly?model.result.rows[0]?.value:null;
@@ -96,6 +98,15 @@ export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=fal
  ${!staffAttendance&&['pending','open'].includes(attendanceRow?.status)?button('勤怠を却下','archive-attendance-reject',{tone:'quiet'}):''}</div></section>`:'';
  const newAttendanceButton=canAttendanceWrite&&attendanceKinds.has(kind)&&target&&iso(start)&&start===end&&model.result&&model.after==null?
  `<div class="actions">${button('この対象者の勤怠を登録','archive-attendance-new',{tone:'quiet'})}</div>`:'';
+ const shiftRow=model.result?.rows.find(({value})=>value.id===model.shiftEdit)?.value,newShift=model.shiftEdit==='new';
+ const canNewShift=canShiftWrite&&kind==='shift'&&target&&iso(start)&&start===end&&model.result&&model.after==null;
+ const shiftForm=canShiftWrite&&kind==='shift'&&(shiftRow||newShift&&canNewShift)?`<section class="panel" aria-label="対象シフトの登録・変更" style="margin-top:12px"><h4>${newShift?'シフトを登録':'対象シフトを変更'}</h4><p class="form-hint">時刻は24時間表記。翌日02:00は26:00と入力してください（勤務は24時間以内）。保存前に重複を確認します。</p>
+ <div class="form-grid"><label class="field"><span>営業日</span><input name="operationalShiftDate" type="date" value="${escape(shiftRow?.date??start)}"></label>
+ <label class="field"><span>開始時刻</span><input name="operationalShiftIn" inputmode="numeric" placeholder="18:00" value="${escape(shiftTime(shiftRow?.startMinute??1080))}"></label>
+ <label class="field"><span>終了時刻</span><input name="operationalShiftOut" inputmode="numeric" placeholder="26:00" value="${escape(shiftTime(shiftRow?.endMinute??1560))}"></label>
+ <label class="field"><span>状態</span><select name="operationalShiftStatus"><option value="requested"${shiftRow?.status==='requested'?' selected':''}>希望</option><option value="confirmed"${shiftRow?.status!=='requested'?' selected':''}>確定</option></select></label></div>
+ <label class="field"><span>メモ（120文字以内）</span><input name="operationalShiftNote" maxlength="120" value="${escape(shiftRow?.note??'')}"></label><div class="actions">${button('対象シフトを保存','archive-shift-save',{tone:'primary'})}${shiftRow?button('このシフトを削除','archive-shift-remove',{tone:'quiet'}):''}</div></section>`:'';
+ const newShiftButton=canNewShift?`<div class="actions">${button('この対象者のシフトを登録','archive-shift-new',{tone:'quiet'})}</div>`:'';
  return `<section class="panel" aria-label="業務台帳の個別閲覧" style="margin-top:12px">
  <h3>業務台帳の個別閲覧</h3><p class="form-hint">${cloud?'対象ID・期間だけを取得します。V8以降の保存方式の店舗管理者用です。':'デモの保存済み営業データから同じ条件で検索できます。'}</p>
  <div class="form-grid"><label class="field"><span>記録の種類</span><select name="operationalKind">${Object.entries(operationRecordKinds).map(([key,label])=>`<option value="${escape(key)}"${key===kind?' selected':''}>${escape(label)}</option>`).join('')}</select></label>
@@ -105,6 +116,6 @@ export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=fal
  ${!cloud&&tickets.length?`<div class="actions">${button('最新伝票IDを選ぶ','archive-operational-example',{tone:'quiet',id:tickets.at(-1).id})}</div>`:''}
  <div class="actions">${button('業務記録を検索','archive-operational-search',{tone:'primary',disabled:modal.loading})}${model.result?.next!=null?button('次の業務記録','archive-operational-next',{tone:'quiet',disabled:modal.loading}):''}</div>
  ${model.error?`<p class="notice" role="alert">${escape(model.error)}</p>`:''}
- ${model.result?`<p role="status">${escape(kindName(kind))} ／ ${model.result.rows.length}件（取得範囲）</p>${rows||'<p class="form-hint">表示対象の記録はありません。</p>'}`:''}${newAttendanceButton}${attendanceForm}${management}
+ ${model.result?`<p role="status">${escape(kindName(kind))} ／ ${model.result.rows.length}件（取得範囲）</p>${rows||'<p class="form-hint">表示対象の記録はありません。</p>'}`:''}${newAttendanceButton}${attendanceForm}${newShiftButton}${shiftForm}${management}
  </section>`;
 }

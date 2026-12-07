@@ -53,4 +53,8 @@ test('V8 usage isolates dated payroll documents from the remaining live allowanc
 test('V9 usage keeps attendance records independent of payroll and live bytes',()=>{
  const mib=1048576,usage={bytes:110*mib,maxBytes:720*mib,warning:false,normalizedHistory:true,normalizedHistoryBytes:30*mib,liveBytes:2*mib,liveMaxBytes:16*mib,historyMaxBytes:128*mib,fullStateMaxBytes:24*mib,fullStateAvailable:false,mediaNormalized:true,mediaBytes:10*mib,mediaCount:1000,mediaMaxBytes:64*mib,entityNormalized:true,entityRowsCount:2000,inventoryNormalized:true,inventoryBytes:5*mib,inventoryCount:5000,inventoryMaxBytes:128*mib,typedNormalized:true,typedRowCount:1900,cashNormalized:true,cashBytes:10*mib,cashCount:5000,cashMaxBytes:128*mib,relationalNormalized:true,relationCellCount:480000,relationRecordBytes:26*mib,payrollBytes:25*mib,payrollCount:1840,payrollMaxBytes:128*mib,attendanceNormalized:true,attendanceBytes:28*mib,attendanceCount:36003,attendanceMaxBytes:128*mib};
  assert.deepEqual(storageUsageModel(usage),usage);assert.equal(storageUsageModel({...usage,attendanceBytes:0}),null);assert.equal(storageUsageModel({...usage,attendanceCount:-1}),null);
+ const schedule={...usage,bytes:153*mib,maxBytes:976*mib,scheduleNormalized:true,dailyWorkBytes:13*mib,dailyWorkCount:140000,dailyWorkMaxBytes:128*mib,shiftJournalBytes:30*mib,shiftJournalCount:59522,shiftJournalMaxBytes:128*mib};
+ assert.deepEqual(storageUsageModel(schedule),schedule);
+ assert.equal(storageUsageModel({...schedule,dailyWorkCount:-1}),null);
+ assert.equal(storageUsageModel({...schedule,shiftJournalBytes:0}),null);
 });

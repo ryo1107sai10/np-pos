@@ -1,15 +1,16 @@
+import {isScheduleManifest} from './work-schedule.mjs';
 import {ApiError,requireCondition} from './policy.mjs';
 import {prepared,readRows} from './db-queries.mjs';
 import {isReportDate} from '../docs/report-period.mjs';
 
 export const relationalManifestPrefix='NP-POS-SECTIONS-V8\n';
 export const attendanceManifestPrefix='NP-POS-SECTIONS-V9\n';
-export const isAttendanceManifest=value=>typeof value==='string'&&value.startsWith(attendanceManifestPrefix);
+export const isAttendanceManifest=value=>typeof value==='string'&&(value.startsWith(attendanceManifestPrefix)||isScheduleManifest(value));
 export const isRelationalManifest=value=>typeof value==='string'&&(value.startsWith(relationalManifestPrefix)||isAttendanceManifest(value));
 export const rootTable={name:'np_operation_entities',columns:['section','entity_key','position','record_kind','record_id','parent_id','business_date','person_id','status','amount_yen','method','quantity','minutes','envelope','cell_count','logical_bytes']};
 export const cellTable={name:'np_operation_cells',columns:['section','entity_key','ordinal','parent_ordinal','field_name','value_kind','value_text']};
-export const relationalBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${relationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10)))`;
-const markerSql=alias=>`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=${alias}.id AND marker.position=0 AND substr(marker.payload,1,${relationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10)))`;
+export const relationalBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${relationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10)))`;
+const markerSql=alias=>`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=${alias}.id AND marker.position=0 AND substr(marker.payload,1,${relationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10)))`;
 const encoder=new TextEncoder(), bytes=value=>encoder.encode(value).byteLength;
 const invalid=()=>new ApiError(503,'operational-relations-incomplete','業務の関連レコードに欠損または不一致があります。データを変更せず管理者に確認してください。');
 const unsupported=()=>new ApiError(422,'operational-relations-unavailable','関連レコードに変換できない項目があります。元データは保持されています。');
@@ -220,7 +221,7 @@ export function payrollPartsMatch(a,b){
 export function payrollPartsFromFields(fields){
  return payrollRecordSections.filter(section=>fields.has(section)).map(section=>payrollPart(section,fields.get(section)));
 }
-export const payrollOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${relationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10)) AND json_valid(${metadata}) THEN
+export const payrollOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${relationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10)) AND json_valid(${metadata}) THEN
  COALESCE((SELECT SUM(json_extract(value,'$.bytes')) FROM json_each(${metadata},'$.payrollParts')),0)>=${payrollOmissionThreshold} ELSE 0 END`;
 export function verifyOmittedPayrollParts(db,storeId,revision,parts){
  return readRows(db,`SELECT h.section,COUNT(*) AS count,SUM(h.cell_count) AS cells,SUM(h.logical_bytes) AS recordBytes,MIN(h.position) AS minpos,MAX(h.position) AS maxpos
@@ -267,7 +268,7 @@ export function validAttendanceParts(parts){
 }
 export const attendancePartBytes=parts=>(parts??[]).reduce((sum,p)=>sum+p.bytes,0);
 export const attendancePartsFromFields=fields=>attendanceRecordSections.filter(section=>fields.has(section)).map(section=>attendancePart(section,fields.get(section)));
-export const attendanceOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${attendanceManifestPrefix.length})='NP-POS-SECTIONS-V9'||char(10) AND json_valid(${metadata}) THEN
+export const attendanceOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${attendanceManifestPrefix.length}) IN ('NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10)) AND json_valid(${metadata}) THEN
  COALESCE((SELECT SUM(json_extract(value,'$.bytes')) FROM json_each(${metadata},'$.attendanceParts')),0)>=${attendanceOmissionThreshold} ELSE 0 END`;
 
 export async function verifyOmittedAttendanceParts(db,storeId,revision,parts){
