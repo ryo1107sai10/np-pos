@@ -1,10 +1,12 @@
+import {writeNativeTicketRows,nativeTicketSqliteRows} from './live-ticket-ledger.mjs';
+import {closeFinancialValues} from '../docs/close-evidence.mjs';
 import {writeScheduleRows,scheduleSqliteRows,decodeScheduleRow} from './work-schedule.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
-import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
+import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
 import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, maxMediaNormalizedStoreBytes, maxEntityNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
@@ -507,9 +509,10 @@ function denseCapacityFixture(dayCount=250,{castPay=false}={}){
 // were executed over HTTP. The marker is assembled by the actual scoped
 // encoder; each entity is produced by the canonical normalizer. No production
 // data or deployed endpoint participates in this optional stress test.
-async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false}={}){
+async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false,nativeTickets=false}={}){
   const chronological=[...state.closedDays].reverse();
-  const noSchedule=schedule?{...state,attendances:[],shifts:[]}:state;
+  const noTickets=nativeTickets?{...state,tickets:[]}:state;
+  const noSchedule=schedule?{...noTickets,attendances:[],shifts:[]}:noTickets;
   const noAttendance=attendance?{...noSchedule,...(state.staffLabor&&{staffLabor:{...state.staffLabor,attendance:[]}}),...(state.castAttendance&&{castAttendance:[]})}:noSchedule;
   const small=relations?{...noAttendance,...(state.staffPayroll&&{staffPayroll:{...state.staffPayroll,records:[]}}),...(state.payroll&&{payroll:{...state.payroll,records:[]}})}:noAttendance;
   const seed={...small,customers:[],closedDays:[chronological[0]],...(inventory&&{movements:[]}),...(operational&&{cashMovements:[]})};
@@ -522,8 +525,12 @@ async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventor
     previous=encodeStoreSections(partial,{previousStorage:previous,preserveExternalHistory:true,allowLargeHistory:true,normalizeEntities:true});
   }
   const commands=[];
-  const execute=async()=>{if(commands.length){await db.batch(commands.splice(0));}};
-  const insertTuples=(table,columns,rows)=>{if(rows.length)commands.push(db.prepare(`INSERT INTO ${table}(store_id,${columns.join(',')}) SELECT ?,${columns.map((_,i)=>`json_extract(value,'$[${i}]')`).join(',')} FROM json_each(?)`).bind(storeId,JSON.stringify(rows)));};
+  const execute=async()=>{while(commands.length)await db.batch(commands.splice(0,nativeTickets?4:72));};
+  const insertTuples=(table,columns,rows)=>{
+    let batch=[],size=2;
+    const flush=()=>{if(batch.length)commands.push(db.prepare(`INSERT INTO ${table}(store_id,${columns.join(',')}) SELECT ?,${columns.map((_,i)=>`json_extract(value,'$[${i}]')`).join(',')} FROM json_each(?)`).bind(storeId,'['+batch.join(',')+']'));batch=[];size=2;};
+    for(const row of rows){const json=JSON.stringify(row),n=Buffer.byteLength(json)+1;if(batch.length&&(size+n>175000||batch.length>=400))flush();batch.push(json);size+=n;}flush();
+  };
   const index=buildArchiveProjection(state);assert.equal(index.unindexedDays,0);
   for(const [i,day] of chronological.entries()){
     if(i)previous=encodeStoreSections({...seed,day:{...seed.day,date:day.date},closedDays:[day]},{previousStorage:previous,preserveExternalHistory:true,appendExternalDay:true,allowLargeHistory:true});
@@ -545,7 +552,11 @@ async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventor
     storage=encodeStoreSections({...small,closedDays:[],...(relations&&{cashMovements:state.cashMovements})},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeOperational:true});
     if(relations)storage=encodeStoreSections({...noAttendance,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeRelations:true});
     if(attendance)storage=encodeStoreSections({...noSchedule,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeAttendance:true});
-    if(schedule){storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeSchedule:true});const writes=writeScheduleRows(db,storeId,storage,'1',[]);for(let i=0;i<writes.length;i+=3)await db.batch(writes.slice(i,i+3));}
+    if(schedule){storage=encodeStoreSections({...noTickets,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeSchedule:true});const writes=writeScheduleRows(db,storeId,storage,'1',[]);for(let i=0;i<writes.length;i+=3)await db.batch(writes.slice(i,i+3));}
+    if(nativeTickets){
+      storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeTickets:true});
+      const writes=writeNativeTicketRows(db,storeId,storage,null,'1',[]);for(let i=0;i<writes.length;i+=4)await db.batch(writes.slice(i,i+4));
+    }
     if(relations&&storage.cashNormalized)storage.cashChangedRows=storage.cashLoadedRows;
     const writes=writeOperationalRecords(db,storeId,storage,null,'1',[]),batchSize=attendance?2:relations?4:16;
     for(let i=0;i<writes.length;i+=batchSize)await db.batch(writes.slice(i,i+batchSize));
@@ -1435,4 +1446,114 @@ test('V10 >24MiB independently stored work schedules support selected date write
   const recovered=await readState(restored.db,owner,id,undefined,{liveScope:true});assert.deepEqual(recovered.state.shifts,[fixture.currentShift]);assert.equal(recovered.storage.dailyWorkCount,r.storage.dailyWorkCount);exactRestore=true;
  }
  t.diagnostic(JSON.stringify({bytes:usage.bytes,dailyWorkBytes:usage.dailyWorkBytes,shiftJournalBytes:usage.shiftJournalBytes,liveBytes:usage.liveBytes,shiftJournalCount:r.storage.shiftJournalCount,dailyWorkCount:r.storage.dailyWorkCount,timing,exactRestore}));
+});
+
+
+function denseNativeTicketFixture(count=240){
+ const state=denseCashFixture(2,0),day=state.closedDays[0],source=state.tickets[0],archived=day.ticketSnapshots[0];
+ state.cashMovements??=[];
+ // Synthetic legacy extension stress data: the actual receipt totals and line identities
+ // are unchanged, but each historical line carries a large independent audit note.
+ for(const ticket of [source,archived])for(const line of ticket.lines)line.legacyExtension={description:'合'.repeat(20000)};
+ const baseNumber=state.nextTicket;
+ const clone=(ticket,i)=>{
+  const row=structuredClone(ticket),suffix='-v11-'+i;
+  row.id+=suffix;row.number=baseNumber+i;
+  for(const line of row.lines)line.id+=suffix;
+  for(const tender of [...row.payments,...row.deposits])if(tender.id)tender.id+=suffix;
+  // Every cloned visit keeps the original set/orders/payment/frozen quote.
+  return row;
+ };
+ state.tickets=Array.from({length:count},(_,i)=>clone(source,i));
+ day.ticketSnapshots=Array.from({length:count},(_,i)=>clone(archived,i));
+ state.nextTicket=baseNumber+count;
+ for(const key of ['sales','guests','tickets','depositsApplied','receivableSales'])day[key]*=count;
+ for(const key of ['payments','tenderPayments','depositsReceived'])for(const method of Object.keys(day[key]))day[key][method]*=count;
+ day.expectedCash=day.openingCash+day.payments.cash+day.recoveries.cash+day.cashIn-day.cashOut;day.actualCash=day.expectedCash;day.discrepancy=0;state.day.closingCash=day.actualCash;
+ day.closeEvidence.original=closeFinancialValues(day);
+ return state;
+}
+test('V11 a native closed-day receipt cache above 24MiB has direct record reads and resumes business without loading it',{skip:process.env.NP_POS_TEST_V11_TICKETS_D1!=='1'},async t=>{
+ const fixture=denseNativeTicketFixture(),{proxy,db}=await capacityProxy(t),id=(await createStore(db,owner,'V11大容量伝票隔離試験')).store.id;
+ const seeded=await seedDenseV3(db,id,fixture,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true,schedule:true,nativeTickets:true}),usage=storeStorageUsage(seeded);
+ assert.ok(usage.ticketBytes>maxFullStateBytes,JSON.stringify(usage));assert.ok(usage.liveBytes<maxStoreSnapshotBytes);
+ const timing={},url='http://localhost/?'+new URLSearchParams({storeId:id,liveScope:'1'});
+ const call=async(target,options,key)=>{const start=performance.now(),res=await proxy.dispatchFetch(target,options),body=await res.text();assert.equal(res.ok,true,body.slice(0,1200));timing[key]=Math.round(performance.now()-start);return JSON.parse(body);};
+ let r=await call(url,{},'read');assert.ok(r.liveScope.omittedFields.includes('tickets.closed-cache'));assert.deepEqual(r.state.tickets,[]);
+ assert.equal(r.liveScope.todayReport.sales,fixture.closedDays[0].sales);
+ assert.equal(r.storage.ticketCount,fixture.tickets.length);
+ const target=fixture.tickets.at(-1),lookup=(kind,filters)=>url+'&'+new URLSearchParams({operationalRecords:'1',kind,revision:String(r.revision),...filters});
+ const header=await call(lookup('ticket',{record:target.id}),{},'ticketLookup');assert.equal(JSON.parse(header.rows[0].record.at(-1).slice(1))[0].id,target.id);
+ const lines=await call(lookup('line',{ticket:target.id}),{},'lineLookup');assert.deepEqual(lines.rows.map(row=>JSON.parse(row.record.at(-1))),target.lines.slice(0,20));
+ const payments=await call(lookup('payment',{ticket:target.id}),{},'paymentLookup');assert.deepEqual(payments.rows.map(row=>JSON.parse(row.record.at(-1))),target.payments);
+ assert.ok(r.liveScope.commands.includes('open'));assert.ok(!r.liveScope.commands.includes('seat'));
+ const options=command=>({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})});
+ const send=async command=>{r=await call(url,options(command),command.type);assert.ok(r.storage.nativeTickets);};
+ // Check exact restoration with the large native cache still present when requested.
+ let exactRestore=false;
+ if(process.env.NP_POS_TEST_V11_TICKETS_RESTORE==='1'){
+  const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:3000});
+  const rows=nativeTicketSqliteRows(restored.sqlite,id);
+  assert.equal(rows.filter(row=>row.kind==='ticket').length,fixture.tickets.length);
+  const restoredScope=await readState(restored.db,owner,id,undefined,{liveScope:true});assert.ok(restoredScope.liveScope.omittedFields.includes('tickets.closed-cache'));
+  const page=await readOperationalRecords(restored.db,owner,id,{kind:'line',parent:target.id,revision:restoredScope.revision});assert.deepEqual(page.rows,lines.rows);exactRestore=true;
+ }
+ // The old native cache is not discarded if even one corresponding archived line is missing.
+ const savedLine=await db.prepare('SELECT * FROM np_closed_ledger_lines WHERE store_id=? AND business_date=? AND record_ordinal=0 AND ordinal=0').bind(id,fixture.day.date).first();
+ await db.prepare('DELETE FROM np_closed_ledger_lines WHERE store_id=? AND business_date=? AND record_ordinal=0 AND ordinal=0').bind(id,fixture.day.date).run();
+ const denied=await proxy.dispatchFetch(url,options({type:'open',date:businessDate(),openingCash:10000}));
+ assert.equal(denied.ok,false);assert.equal((await denied.json()).code,'native-ticket-archive-incomplete');
+ assert.equal((await db.prepare('SELECT COUNT(*) n FROM np_live_visits WHERE store_id=?').bind(id).first()).n,fixture.tickets.length);
+ await db.prepare(`INSERT INTO np_closed_ledger_lines(${Object.keys(savedLine).join(',')}) VALUES(${Object.keys(savedLine).map(()=>'?').join(',')})`).bind(...Object.values(savedLine)).run();
+ await send({type:'open',date:businessDate(),openingCash:10000});
+ assert.deepEqual(r.state.tickets,[]);assert.equal(r.storage.ticketCount,0);assert.ok(!r.liveScope.omittedFields.includes('tickets.closed-cache'));
+ await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=r.state.tickets[0].id;
+ await send({type:'order',ticketId,items:[{menuId:'highball',quantity:1,castIds:[]}]});
+ await send({type:'deposit',ticketId,method:'cash',amount:1000});
+ await send({type:'settle',ticketId,payments:[{method:'cash',amount:quote(r.state,ticketId).remaining}]});
+ await send({type:'depart',ticketId});await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});
+ assert.equal((await db.prepare("SELECT COUNT(*) n FROM np_closed_ledger_tickets WHERE store_id=? AND business_date=? AND record_kind='visit'").bind(id,fixture.day.date).first()).n,fixture.tickets.length);
+ assert.equal(r.storage.ticketCount,1);
+ t.diagnostic(JSON.stringify({bytes:usage.bytes,ticketBytes:usage.ticketBytes,liveBytes:usage.liveBytes,ticketCount:usage.ticketCount,lineCount:usage.lineCount,fieldCount:usage.ticketFieldCount,timing,exactRestore}));
+});
+
+
+test('V11 independent active-day ticket budget crosses the previous 16 MiB live allowance',{skip:process.env.NP_POS_TEST_V11_ACTIVE_D1!=='1'},async t=>{
+ const fixture=denseNativeTicketFixture(150);fixture.closedDays.shift();
+ fixture.day={...fixture.day,status:'open',closedAt:null,closingCash:null};
+ const {proxy,db}=await capacityProxy(t),id=(await createStore(db,owner,'V11営業中容量隔離試験')).store.id;
+ const seeded=await seedDenseV3(db,id,fixture,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true,schedule:true,nativeTickets:true}),usage=storeStorageUsage(seeded);
+ assert.ok(usage.ticketBytes>maxStoreSnapshotBytes&&usage.ticketBytes<maxFullStateBytes);assert.ok(usage.liveBytes<maxStoreSnapshotBytes);
+ const timing={},url='http://localhost/?'+new URLSearchParams({storeId:id,liveScope:'1'});
+ const call=async(target,options,key)=>{const start=performance.now(),res=await proxy.dispatchFetch(target,options),body=await res.text();assert.equal(res.ok,true,body.slice(0,1200));timing[key]=Math.round(performance.now()-start);return JSON.parse(body);};
+ let r=await call(url,{},'read');assert.equal(r.state.tickets.length,150);
+ const send=async command=>{r=await call(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})},command.type);assert.ok(r.storage.nativeTickets);};
+ await send({type:'seat',tableIds:['a2'],guests:1,setId:'set60'});const ticketId=r.state.tickets.at(-1).id;
+ await send({type:'order',ticketId,items:[{menuId:'highball',quantity:1,castIds:[]}]});
+ await send({type:'settle',ticketId,payments:[{method:'cash',amount:quote(r.state,ticketId).remaining}]});
+ await send({type:'depart',ticketId});assert.equal(r.state.tickets.length,151);
+ assert.deepEqual(r.state.tickets[0],fixture.tickets[0]);
+ await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});
+ assert.equal(r.state.day.status,'closed');assert.ok(r.liveScope.omittedFields.includes('tickets.closed-cache'));assert.equal(r.storage.ticketCount,151);
+ assert.equal((await db.prepare("SELECT COUNT(*) n FROM np_closed_ledger_tickets WHERE store_id=? AND business_date=? AND record_kind='visit'").bind(id,fixture.day.date).first()).n,151);
+ t.diagnostic(JSON.stringify({bytes:usage.bytes,ticketBytes:usage.ticketBytes,liveBytes:usage.liveBytes,timing}));
+});
+
+
+test('V11 converts a V10 closed cache beyond the omission threshold and preserves the exact archive before clearing it',async t=>{
+ const {sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'V10からV11の大容量切替')).store.id;
+ const fixture=denseNativeTicketFixture(20);
+ const seeded=await seedDenseV3(db,id,fixture,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true,schedule:true});
+ assert.ok(storeStorageUsage(seeded).liveBytes>2*1024*1024);
+ const before=await readState(db,owner,id),check=await inspectClosedHistory(db,owner,id);
+ assert.equal(check.ticketEligible,true);
+ let r=await compactNativeTickets(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:before.revision,reason:'既存V10閉店伝票の切替'});
+ assert.ok(r.storage.nativeTickets);assert.ok(r.liveScope.omittedFields.includes('tickets.closed-cache'));assert.equal(r.state.tickets.length,0);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_operation_entities WHERE store_id=? AND (section='tickets' OR section LIKE '@np-v5/ticket/%')").get(id).n,0);
+ const target=fixture.tickets.at(-1);
+ const page=await readOperationalRecords(db,owner,id,{kind:'line',parent:target.id,revision:r.revision});
+ assert.deepEqual(page.rows.map(row=>JSON.parse(row.record.at(-1))),target.lines);
+ r=await applyCommand(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true,command:{type:'open',date:businessDate(),openingCash:10000}});
+ assert.equal(r.storage.ticketCount,0);
+ const full=await readState(db,owner,id);assert.deepEqual(full.state.closedDays,before.state.closedDays);
 });

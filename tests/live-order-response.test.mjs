@@ -57,4 +57,9 @@ test('V9 usage keeps attendance records independent of payroll and live bytes',(
  assert.deepEqual(storageUsageModel(schedule),schedule);
  assert.equal(storageUsageModel({...schedule,dailyWorkCount:-1}),null);
  assert.equal(storageUsageModel({...schedule,shiftJournalBytes:0}),null);
+ const native={...schedule,bytes:173*mib,maxBytes:1104*mib,nativeTickets:true,ticketBytes:20*mib,ticketCount:150,lineCount:4500,paymentCount:150,depositCount:35,ticketFieldCount:80000,ticketMaxBytes:128*mib,activeTicketMaxBytes:24*mib};
+ assert.deepEqual(storageUsageModel(native),native);
+ assert.equal(storageUsageModel({...native,ticketFieldCount:0}),null);
+ assert.equal(storageUsageModel({...native,ticketBytes:1}),null);
+
 });

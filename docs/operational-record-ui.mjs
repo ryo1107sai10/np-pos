@@ -13,16 +13,17 @@ const kindName=kind=>operationRecordKinds[kind]??'業務記録';
 const iso=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v))&&new Date(Date.parse(v)).toISOString().slice(0,10)===v;
 const staffKind=kind=>kind.startsWith('staff');
 const natural=v=>Number.isSafeInteger(v)&&v>=0;
-export function operationalLookupQuery({kind,target,start,end,revision,after=null}){
+export function operationalLookupQuery({kind,target,recordId='',start,end,revision,after=null}){
  if(!Object.hasOwn(operationRecordKinds,kind)||typeof target!=='string'||target.length>256||/[\u0000-\u001f]/.test(target)||!natural(revision)||!(after===null||natural(after)))throw new Error('対象と保存番号を確認してください。');
- target=target.trim();
- if(ticketKinds.has(kind)&&!target)throw new Error('本営業日の伝票IDを選択してください。');
+ if(typeof recordId!=='string'||recordId.length>256||/[\u0000-\u001f]/.test(recordId))throw new Error('明細IDを確認してください。');
+ target=target.trim();recordId=recordId.trim();
+ if(kind==='ticket'&&!target||ticketKinds.has(kind)&&kind!=='ticket'&&!target&&!recordId)throw new Error('本営業日の伝票IDを選択してください。');
  if(personKinds.has(kind)&&(!iso(start)||!iso(end)||start>end||Date.parse(end)-Date.parse(start)>366*86400000))throw new Error('対象期間を開始日・終了日で指定してください（366日以内）。');
- return {kind,revision,after,...(kind==='ticket'?{id:target}:ticketKinds.has(kind)?{parent:target}:{...(target&&{person:target}),start,end})};
+ return {kind,revision,after,...(kind==='ticket'?{id:target}:ticketKinds.has(kind)?{...(target&&{parent:target}),...(recordId&&{id:recordId})}:{...(target&&{person:target}),start,end})};
 }
 function demoKindRows(state,kind,target){
  if(kind==='ticket')return (state.tickets??[]).filter(row=>row.id===target);
- if(['line','payment','deposit'].includes(kind))return (state.tickets??[]).find(row=>row.id===target)?.[{line:'lines',payment:'payments',deposit:'deposits'}[kind]]??[];
+ if(['line','payment','deposit'].includes(kind)){const key={line:'lines',payment:'payments',deposit:'deposits'}[kind];return (state.tickets??[]).filter(row=>!target||row.id===target).flatMap(row=>row[key]??[]);}
  if(kind==='cast-attendance')return state.castAttendance??[];
  if(kind==='cast-daily-attendance')return state.attendances??[];
  if(kind==='shift')return state.shifts??[];
@@ -33,8 +34,8 @@ function demoKindRows(state,kind,target){
 const dateOf=row=>row.date??row.businessDate??row.effectiveDate??(row.month?row.month+'-01':null);
 const personOf=row=>row.castId??row.personId??null;
 export function demoOperationalLookup(state,query){
- const target=query.id??query.parent??query.person??'',rows=demoKindRows(state,query.kind,target).filter(row=>!personKinds.has(query.kind)||
-   (!target||personOf(row)===target)&&dateOf(row)>=query.start&&dateOf(row)<=query.end);
+ const target=(query.kind==='ticket'?query.id:ticketKinds.has(query.kind)?query.parent:query.person)??'',rows=demoKindRows(state,query.kind,target).filter(row=>(!query.id||row.id===query.id)&&(!personKinds.has(query.kind)||
+   (!target||personOf(row)===target)&&dateOf(row)>=query.start&&dateOf(row)<=query.end));
  const offset=(query.after??-1)+1,page=rows.slice(offset,offset+20);
  return {kind:query.kind,revision:query.revision,rows:page.map((value,i)=>({cursor:offset+i,value})),next:page.length&&offset+page.length<rows.length?offset+page.length-1:null};
 }
@@ -111,6 +112,7 @@ export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=fal
  <h3>業務台帳の個別閲覧</h3><p class="form-hint">${cloud?'対象ID・期間だけを取得します。V8以降の保存方式の店舗管理者用です。':'デモの保存済み営業データから同じ条件で検索できます。'}</p>
  <div class="form-grid"><label class="field"><span>記録の種類</span><select name="operationalKind">${Object.entries(operationRecordKinds).map(([key,label])=>`<option value="${escape(key)}"${key===kind?' selected':''}>${escape(label)}</option>`).join('')}</select></label>
  <label class="field"><span>伝票ID・従業員ID（勤怠・給与は任意）</span><input name="operationalTarget" list="operationalCandidates" maxlength="256" value="${escape(target)}" placeholder="IDで検索"><datalist id="operationalCandidates">${options.map(row=>`<option value="${escape(row.id)}">${escape(row.label??'')}</option>`).join('')}</datalist></label>
+ <label class="field"><span>明細ID（注文・決済・前受金、任意）</span><input name="operationalRecordId" maxlength="256" value="${escape(model.recordId??'')}" placeholder="明細IDで直接検索"></label>
  <label class="field"><span>開始日（勤怠・給与）</span><input type="date" name="operationalStart" value="${escape(start??'')}" /></label>
  <label class="field"><span>終了日（勤怠・給与）</span><input type="date" name="operationalEnd" value="${escape(end??'')}" /></label></div>
  ${!cloud&&tickets.length?`<div class="actions">${button('最新伝票IDを選ぶ','archive-operational-example',{tone:'quiet',id:tickets.at(-1).id})}</div>`:''}

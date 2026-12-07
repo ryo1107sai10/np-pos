@@ -164,7 +164,7 @@ export function verifyCashCoverage(storage,raw){
  if(!same(data,[count,count?0:null,count?count-1:null]))throw invalid();
 }
 const v7MarkerSql=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND substr(marker.payload,1,${operationalManifestPrefix.length})='NP-POS-SECTIONS-V7'||char(10))`;
-const bothMarkers=expr=>`substr(${expr},1,${operationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10))`;
+const bothMarkers=expr=>`substr(${expr},1,${operationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10))`;
 const markerSql=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND ${bothMarkers('marker.payload')})`;
 export const operationalBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND ${bothMarkers('marker.payload')})`;
 export function operationalEntityReadSql(condition='1'){
@@ -193,7 +193,7 @@ function batchRows(db,storeId,table,rows,condition,args,keys){
 export function writeOperationalRecords(db,storeId,storage,previous,condition,args){
  if(!storage.typedNormalized)return [];
  const before=previous?.typedFields??new Map(),after=storage.typedFields,statements=[],changed=[];
- const oldKeys=new Set((before.get('tickets')??[]).map(row=>row[3])),newKeys=new Set((after.get('tickets')??[]).map(row=>row[3]));
+ const oldKeys=new Set(storage.nativeTickets?[]:(before.get('tickets')??[]).map(row=>row[3])),newKeys=new Set(storage.nativeTickets?[]:(after.get('tickets')??[]).map(row=>row[3]));
  const added=[...newKeys].filter(key=>!oldKeys.has(key)),removed=[...oldKeys].filter(key=>!newKeys.has(key));
  for(let i=0;i<added.length;i+=400)statements.push(prepared(db,`INSERT INTO np_operational_ticket_keys(store_id,ticket_id)
  SELECT ?,value FROM json_each(?) WHERE ${condition} ON CONFLICT DO NOTHING`,storeId,JSON.stringify(added.slice(i,i+400)),...args));

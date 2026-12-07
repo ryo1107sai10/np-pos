@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {databaseAdapter} from './restore-drill.mjs';
 import {apply,businessDate,createDemo,quote,summary} from '../docs/engine.mjs';
-import {applyCommand,compactClosedHistory,compactCustomerMedia,compactStateEntities,compactInventoryLedger,compactOperationalLedger,compactOperationalRelations,compactAttendanceLedger,compactWorkSchedule,readOperationalRecords,readScopedStaffPayrollMonth,inspectClosedHistory,createStore,migrateState,readState,listStores,inviteMember,readScopedCastPayrollMonth} from './database.mjs';
+import {applyCommand,compactClosedHistory,compactCustomerMedia,compactStateEntities,compactInventoryLedger,compactOperationalLedger,compactOperationalRelations,compactAttendanceLedger,compactWorkSchedule,compactNativeTickets,readOperationalRecords,readScopedStaffPayrollMonth,inspectClosedHistory,createStore,migrateState,readState,listStores,inviteMember,readScopedCastPayrollMonth} from './database.mjs';
 import {runDailyBackup} from './daily-backup.mjs';
 import {restoreArchives} from './restore-backup.mjs';
 import {backupPrefix} from './backup-format.mjs';
@@ -260,4 +260,58 @@ test('V10 native daily and shift tables preserve exact V9 state, direct lookup, 
  sqlite.prepare('DELETE FROM np_shift_journal WHERE store_id=?').run(id);
  await assert.rejects(readOperationalRecords(db,owner,id,{...q,revision:r.revision}),{code:'work-schedule-incomplete'});
  await assert.rejects(readState(db,owner,id,undefined,{liveScope:true}),{code:'work-schedule-incomplete'});
+});
+
+
+test('V11 native visits preserve exact V10 data and independently indexed order, deposit and tender writes',async t=>{
+ const {sqlite,db,id,r:base}=await fixture(t);let r=base;
+ for(const compact of [compactOperationalLedger,compactOperationalRelations,compactAttendanceLedger,compactWorkSchedule])
+  r=await compact(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,reason:'V11準備'});
+ const before=await readState(db,owner,id),ticket=before.state.tickets[0];
+ assert.equal((await inspectClosedHistory(db,owner,id)).ticketEligible,true);
+ const input={operationId:crypto.randomUUID(),expectedRevision:r.revision,reason:'V11隔離変換'};
+ await assert.rejects(compactNativeTickets(db,manager,id,input),{code:'forbidden'});
+ r=await compactNativeTickets(db,owner,id,input);
+ assert.ok(r.storage.nativeTickets);assert.equal(r.storage.maxBytes,1104*1024*1024);
+ assert.deepEqual((await readState(db,owner,id)).state,before.state);
+ assert.equal((await compactNativeTickets(db,owner,id,input)).revision,r.revision);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_operation_entities WHERE store_id=? AND (section='tickets' OR section LIKE '@np-v5/ticket/%')").get(id).n,0);
+ assert.equal(sqlite.prepare('SELECT ticket_number FROM np_live_visits WHERE store_id=? AND ticket_id=?').get(id,ticket.id).ticket_number,ticket.number);
+ let page=await readOperationalRecords(db,owner,id,{kind:'ticket',id:ticket.id,revision:r.revision});
+ assert.equal(JSON.parse(page.rows[0].record.at(-1).slice(1))[0].id,ticket.id);
+ for(const [kind,key] of [['line','lines'],['payment','payments'],['deposit','deposits']]){
+  page=await readOperationalRecords(db,owner,id,{kind,parent:ticket.id,revision:r.revision});
+  assert.deepEqual(page.rows.map(row=>JSON.parse(row.record.at(-1))),ticket[key]);
+ }
+ const selectedLine=ticket.lines.at(-1);
+ page=await readOperationalRecords(db,owner,id,{kind:'line',id:selectedLine.id,revision:r.revision});
+ assert.deepEqual(page.rows.map(row=>JSON.parse(row.record.at(-1))),[selectedLine]);
+ assert.equal(page.next,null);
+
+ const send=async command=>{r=await applyCommand(db,owner,id,args(r,command));assert.ok(r.storage.nativeTickets);};
+ await send({type:'open',date:businessDate(),openingCash:10000});
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM np_live_visits WHERE store_id=?').get(id).n,0);
+ await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=r.state.tickets[0].id;
+ await send({type:'order',ticketId,items:[{menuId:'castDrink',quantity:1,castIds:['cast1']}]});
+ await send({type:'deposit',ticketId,method:'cash',amount:1000});
+ await send({type:'settle',ticketId,payments:[{method:'cash',amount:quote(r.state,ticketId).remaining}]});
+ const settledSale=summary(r.state).sales,settledCommission=summary(r.state).commission,stock=structuredClone(r.state.stock);
+ assert.ok(settledSale>0&&settledCommission.some(row=>row.castId==='cast1'&&row.amount>0));
+ await send({type:'cancelSettlement',ticketId,mode:'accountingCorrection',reason:'専用台帳会計取消'});
+ assert.equal(summary(r.state).sales,0);assert.deepEqual(summary(r.state).commission,[]);assert.ok(r.state.stock.find(row=>row.id==='soda').quantity>stock.find(row=>row.id==='soda').quantity);
+ const cancelled=structuredClone(r.state.cancelledSettlements[0]);
+ await send({type:'reopenTicket',ticketId,cancellationId:cancelled.id,tableIds:['a1'],reason:'専用台帳再オープン'});
+ assert.equal(r.state.tickets[0].status,'open');assert.deepEqual(r.state.cancelledSettlements[0].receipt,cancelled.receipt);
+ await send({type:'deposit',ticketId,method:'cash',amount:1000});
+ await send({type:'settle',ticketId,payments:[{method:'cash',amount:quote(r.state,ticketId).remaining}]});
+ assert.equal(summary(r.state).sales,settledSale);assert.deepEqual(summary(r.state).commission,settledCommission);assert.deepEqual(r.state.stock,stock);
+ await send({type:'depart',ticketId});
+ await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});
+ const final=await readState(db,owner,id);assert.equal(final.state.day.status,'closed');assert.equal(final.state.closedDays[0].ticketSnapshots[0].id,ticketId);
+ assert.equal(final.state.tickets[0].payments.length,1);assert.equal(final.state.tickets[0].deposits.length,1);
+ const objects=new Map(),bucket={async head(key){return objects.has(key)?{}:null;},async put(key,value){if(objects.has(key))return null;objects.set(key,Uint8Array.from(value));return {};},async get(key){return objects.has(key)?{arrayBuffer:async()=>objects.get(key).slice().buffer}:null;}};
+ const secret='e3'.repeat(32),day='2026-12-01',startAt=Date.parse(day+'T06:15:00+09:00'),marker=`${backupPrefix}/${day}/complete.npb`;
+ for(let i=0;i<180&&!objects.has(marker);i++)await runDailyBackup({DB:db,NP_POS_BACKUPS:bucket,NP_POS_BACKUP_KEY:secret,NP_POS_BACKUP_RUN:'1'},{now:startAt+i*60000});
+ assert.ok(objects.has(marker));const restored=new DatabaseSync(':memory:');t.after(()=>restored.close());
+ await restoreArchives(restored,secret,day,[id],key=>objects.get(key));assert.deepEqual((await readState(databaseAdapter(restored),owner,id)).state,final.state);
 });

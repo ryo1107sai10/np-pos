@@ -39,3 +39,11 @@ test('closed-period CSV is exact daily-only data with missing values blank, no c
   assert.deepEqual(closedPeriodSelection({mode:'month',month:'2024-02'},'2026-11-30'),{start:'2024-02-01',end:'2024-02-29',valid:true});
   assert.equal(closedPeriodSelection({mode:'range',start:'2024-01-01',end:'2026-01-01'},'2026-11-30').valid,false);
 });
+
+test('V11 closed-ticket cache omission is accepted only with an empty closed workspace and safe opening command',()=>{
+ const closed=structuredClone(response);closed.liveScope.commands=['open'];closed.liveScope.omittedFields=['closedDays','tickets.closed-cache'];
+ assert.ok(verifiedLiveScope(closed));
+ const active=structuredClone(closed);active.state.day.status='open';assert.equal(verifiedLiveScope(active),null);
+ const unsafe=structuredClone(closed);unsafe.liveScope.commands.push('order');assert.equal(verifiedLiveScope(unsafe),null);
+ const partial=structuredClone(closed);partial.state.tickets=[{id:'partial-receipt'}];assert.equal(verifiedLiveScope(partial),null);
+});

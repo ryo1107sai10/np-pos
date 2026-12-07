@@ -1,0 +1,24 @@
+import {test,expect} from '@playwright/test';
+import {createDemo,apply,businessDate,quote,summary} from '../../docs/engine.mjs';
+for(const width of [390,1440])test(`V11 demo current receipt, independent line/deposit/payment ID and capacity (${width}px)`,async({page,baseURL})=>{
+ await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());
+ const now=Date.now()-86400000,date=businessDate(now);let state=createDemo('closed',now);
+ const step=command=>state=apply(state,command,now);
+ step({type:'open',date,openingCash:10000});step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+ const id=state.tickets[0].id;step({type:'order',ticketId:id,items:[{menuId:'highball',quantity:2,castIds:[]}]});
+ step({type:'deposit',ticketId:id,method:'cash',amount:1000});
+ step({type:'settle',ticketId:id,payments:[{method:'cash',amount:quote(state,id).remaining}]});step({type:'depart',ticketId:id});step({type:'close',actualCash:summary(state).expectedCash});
+ const ticket=state.tickets[0],line=ticket.lines.at(-1),tender=ticket.payments[0],deposit=ticket.deposits[0];
+ await page.addInitScript(snapshot=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',snapshot);},JSON.stringify(state));
+ await page.setViewportSize({width,height:900});await page.goto('/#tickets');
+ await page.getByRole('button',{name:'締め済み履歴を分割表示'}).click();
+ const modal=page.locator('#dialog'),panel=modal.getByRole('region',{name:'業務台帳の個別閲覧'});
+ await modal.getByRole('button',{name:'保存方式の事前確認'}).click();await expect(modal).toContainText('合計1104 MiB');
+ const lookup=async(kind,target,recordId='')=>{await panel.locator('[name=operationalKind]').selectOption(kind);await panel.locator('[name=operationalTarget]').fill(target);await panel.locator('[name=operationalRecordId]').fill(recordId);await panel.getByRole('button',{name:'業務記録を検索'}).click();};
+ await lookup('ticket',id);await expect(panel).toContainText('本営業日の伝票 ／ 1件');
+ await lookup('line','',line.id);await expect(panel).toContainText('注文明細 ／ 1件');await expect(panel).toContainText('ハイボール');await expect(panel).toContainText(line.id);
+ await lookup('payment','',tender.id);await expect(panel).toContainText('決済明細 ／ 1件');await expect(panel).toContainText('現金');await expect(panel).toContainText(tender.id);
+ await lookup('deposit',id,deposit.id);await expect(panel).toContainText('前受金 ／ 1件');await expect(panel).toContainText(deposit.id);
+ await lookup('line',id,'nonexistent-line');await expect(panel).toContainText('注文明細 ／ 0件');
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+});
