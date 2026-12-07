@@ -1,3 +1,4 @@
+import {validInventorySummaryRange,verifyInventorySummary} from './inventory-range-summary.mjs';
 import {validCastPayrollSelection,verifyScopedCastPayrollPreview} from './scoped-cast-payroll.mjs';
 import {validAccountingRange,verifyScopedAccounting} from './scoped-accounting.mjs';
 import { getNextAutoExtensionAt } from './auto-extension.mjs';
@@ -1343,6 +1344,18 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       if(result?.source==='unavailable')return result;
       if(result?.source!=='indexed'||!Number.isSafeInteger(result.revision)||revision!=null&&result.revision!==revision||!Array.isArray(result.records)||result.records.length>limit||result.records.some((row,index)=>!Number.isSafeInteger(row.ordinal)||!row.movement||index>0&&row.ordinal>=result.records[index-1].ordinal))throw new CloudError('invalid-response','在庫履歴の取得結果を確認できませんでした。');
       return result;
+    },
+    async readInventoryRangeSummary(range,revision){
+      const scope=activeScope;assertScope(scope);const roleSerial=scope.roleSerial;
+      const check=()=>{assertWorkspaceUnlocked();assertScope(scope);
+        if(current.store?.role!=='admin'||current.restricted||scope.cold||scope.roleSerial!==roleSerial)throw new CloudError('forbidden','在庫原価の集計には店舗管理者の権限が必要です。',403);
+        if(current.status!=='synced'||current.pending)throw new CloudError('sync-required','最新の店舗データを取得してください。',409);
+      };
+      check();if(!validInventorySummaryRange(range)||!Number.isSafeInteger(revision)||revision<=0)throw new CloudError('invalid-inventory-summary','366日以内の営業日と在庫履歴版を指定してください。');
+      const query=new URLSearchParams({start:range.start,end:range.end,revision:String(revision)});
+      if(range.stockId)query.set('stock',range.stockId);
+      const result=await request(`${storePath(scope)}/inventory-ledger/summary?${query}`);check();
+      try{return verifyInventorySummary(result,range,revision);}catch(error){throw new CloudError('invalid-response',error.message);}
     },
     async listScopedAccountingRange(range){
       const scope=activeScope;assertScope(scope);const roleSerial=scope.roleSerial,revision=current.revision;

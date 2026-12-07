@@ -14,7 +14,7 @@ import { decodeStoreSections,isNormalizedManifest,isMediaNormalizedManifest,isIn
 import {customerMediaSqliteRows,customerMediaTable} from './customer-media.mjs';
 import { rebuildArchiveIndex } from './archive-history.mjs';
 import { rebuildClosedLedger } from './closed-ledger.mjs';
-import {rebuildInventoryLedger,inventoryLedgerSqliteRows} from './inventory-ledger.mjs';
+import {rebuildInventoryLedger,inventoryLedgerSqliteRows,validateRestoredInventoryLedger} from './inventory-ledger.mjs';
 
 const schemaPath = new URL('./schema.sql',import.meta.url);
 const groupTables = new Set(['np_groups','np_group_members','np_group_invites']);
@@ -129,12 +129,8 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     if(normalized)sqlite.prepare('UPDATE np_closed_ledger_projection SET ledger_revision=source_revision WHERE store_id=?').run(storeId);
     else rebuildClosedLedger(sqlite,storeId,state,manifest.revision);
     if(inventoryExternalized){
-      // V6 ledger rows are canonical backup content too: the decode above has
-      // already verified their bytes and count against the manifest entry.
-      // Only the projection fence remains to be checked before preserving them.
-      const projection=sqlite.prepare('SELECT * FROM np_inventory_projection WHERE store_id=?').get(storeId);
-      if(!projection||projection.source_revision!==manifest.revision||projection.supported!==1||projection.format_version!==1||projection.movement_count!==restoredStorage?.inventoryCount)
-        throw new Error('Backup inventory ledger does not match the completed manifest');
+      // Verify the typed rows and current stock as well as the manifest bytes.
+      validateRestoredInventoryLedger(sqlite,storeId,state,restoredStorage,manifest.revision);
     }else{
       sqlite.prepare('DELETE FROM np_inventory_movements WHERE store_id=?').run(storeId);
       sqlite.prepare('DELETE FROM np_inventory_items WHERE store_id=?').run(storeId);

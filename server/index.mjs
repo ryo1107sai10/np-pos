@@ -1,5 +1,5 @@
 import {readClosedPeriod} from './closed-period.mjs';
-import {readInventoryLedger} from './inventory-ledger.mjs';
+import {readInventoryLedger,readInventoryRangeSummary} from './inventory-ledger.mjs';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, inspectClosedHistory, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,readScopedPayrollRange,readScopedCastPayrollMonth,readScopedAccountingRange,listAudit, listMembers, listStores, migrateState, readState, readScopedCustomerProfile, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
 import { changeGroupMember, createStoreGroup, inviteGroupMember, listStoreGroups, renameStoreGroup, revokeGroupInvite, setGroupStore } from './store-groups.mjs';
@@ -263,6 +263,10 @@ async function route(request, env, url) {
   if (section === 'settlement-facts' && method === 'GET' && !id) return readSettlementFacts(db,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')});
   if(section==='customer-profile'&&method==='GET'&&!id)return readScopedCustomerProfile(db,actor,storeId,url.searchParams.get('customer'),sinceRevision(new URLSearchParams({since:url.searchParams.get('revision')??''})));
   if (section === 'archive' && method === 'GET') return listArchiveHistory(db,actor,storeId,archiveQuery(url.searchParams,id));
+  if(section==='inventory-ledger'&&method==='GET'&&id==='summary'){
+    const q=url.searchParams,rev=q.has('revision')&&/^\d+$/.test(q.get('revision'))?Number(q.get('revision')):NaN;
+    return readInventoryRangeSummary(db,actor,storeId,{stockId:q.get('stock'),start:q.get('start'),end:q.get('end')},rev);
+  }
   if(section==='inventory-ledger'&&method==='GET'&&!id){
     const q=url.searchParams,number=key=>q.has(key)&&/^\d+$/.test(q.get(key))?Number(q.get(key)):q.has(key)?NaN:undefined;
     return readInventoryLedger(db,actor,storeId,{stockId:q.get('stock'),start:q.get('start'),end:q.get('end'),before:number('before')??null,revision:number('revision')??null,limit:number('limit')??30});

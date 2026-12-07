@@ -305,7 +305,7 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
       totalBytes+=sectionCost(entry,entries.length);entries.push(entry);
       // Comparison pieces keep the stored (oldest-first) order, as in V5.
       if(!appendInv)compareFields.set(name,chunks(JSON.stringify([...value].reverse())));
-      inventoryResult={entry};continue;
+      inventoryResult={entry,omitted:appendInv};continue;
     }
     if(preserve&&name==='closedDays'){
       const entry={...previousStorage.externalEntry,dates:[...previousStorage.externalEntry.dates]};

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
-import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
+import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
 import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, maxMediaNormalizedStoreBytes, maxEntityNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
@@ -12,6 +12,7 @@ import { backupPrefix } from './backup-format.mjs';
 import {closedLedgerTables,normalizeClosedLedgerDay,reconstructClosedHistory} from './closed-ledger.mjs';
 import {buildArchiveProjection} from '../docs/archive-history.mjs';
 import {customerMediaManifestPrefix,customerMediaSqliteRows,writeCustomerMediaStatements} from './customer-media.mjs';
+import {movementLedgerStatements,inventoryLedgerSqliteRows,readInventoryLedger} from './inventory-ledger.mjs';
 
 const schema = readFileSync(new URL('./schema.sql',import.meta.url),'utf8');
 const migration = readFileSync(new URL('./migrations/20261130-state-sections.sql',import.meta.url),'utf8');
@@ -289,15 +290,17 @@ async function capacityProxy(t,syntheticActors=[owner]){
   // route or bundle of the deployable application Worker.
   const {Miniflare}=await import('miniflare'),{build}=await import('esbuild'),{fileURLToPath}=await import('node:url');
   const {outputFiles}=await build({stdin:{contents:`
-    import {readState,applyCommand,compactCustomerMedia,compactStateEntities,readScopedCustomerProfile,readScopedPayrollRange,readScopedAccountingRange,readScopedCastPayrollMonth} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
+    import {readState,applyCommand,compactCustomerMedia,compactStateEntities,compactInventoryLedger,readScopedCustomerProfile,readScopedPayrollRange,readScopedAccountingRange,readScopedCastPayrollMonth} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
+    import {readInventoryRangeSummary} from ${JSON.stringify(fileURLToPath(new URL('./inventory-ledger.mjs',import.meta.url)))};
     export default {async fetch(request,env){
       try{const url=new URL(request.url),storeId=url.searchParams.get('storeId'),actor=${JSON.stringify(syntheticActors)}[Number(url.searchParams.get('actor')??0)];
       if(!actor)return new Response('Unknown synthetic actor',{status:403});
+      if(url.searchParams.has('inventorySummary'))return Response.json(await readInventoryRangeSummary(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')},Number(url.searchParams.get('revision'))));
       if(url.searchParams.has('customer'))return Response.json(await readScopedCustomerProfile(env.DB,actor,storeId,url.searchParams.get('customer'),Number(url.searchParams.get('revision'))));
       if(url.searchParams.has('accountingRange'))return Response.json(await readScopedAccountingRange(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end'),format:url.searchParams.get('format')},Number(url.searchParams.get('revision'))));
       if(url.searchParams.has('castPayroll'))return Response.json(await readScopedCastPayrollMonth(env.DB,actor,storeId,{month:url.searchParams.get('month'),castId:url.searchParams.get('castId')}));
       if(url.searchParams.has('payrollRange'))return Response.json(await readScopedPayrollRange(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end'),kind:url.searchParams.get('kind')??'all'}));
-      return Response.json(request.method==='POST'?url.searchParams.get('compactEntities')==='1'?await compactStateEntities(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactMedia')==='1'?await compactCustomerMedia(env.DB,actor,storeId,await request.json()):await applyCommand(env.DB,actor,storeId,await request.json()):await readState(env.DB,actor,storeId,undefined,{liveScope:url.searchParams.get('liveScope')==='1'}));}
+      return Response.json(request.method==='POST'?url.searchParams.get('compactInventory')==='1'?await compactInventoryLedger(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactEntities')==='1'?await compactStateEntities(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactMedia')==='1'?await compactCustomerMedia(env.DB,actor,storeId,await request.json()):await applyCommand(env.DB,actor,storeId,await request.json()):await readState(env.DB,actor,storeId,undefined,{liveScope:url.searchParams.get('liveScope')==='1'}));}
       catch(error){return Response.json({name:error.name,code:error.code,message:error.message},{status:500});}
     }};`,resolveDir:fileURLToPath(new URL('.',import.meta.url)),sourcefile:'capacity-local-fixture.mjs'},bundle:true,format:'esm',platform:'browser',target:'es2022',write:false});
   const proxy=new Miniflare({host:'127.0.0.1',workers:[{config:{name:'np-pos-capacity-synthetic',compatibilityDate:'2026-11-16',
@@ -499,9 +502,9 @@ function denseCapacityFixture(dayCount=250,{castPay=false}={}){
 // were executed over HTTP. The marker is assembled by the actual scoped
 // encoder; each entity is produced by the canonical normalizer. No production
 // data or deployed endpoint participates in this optional stress test.
-async function seedDenseV3(db,storeId,state,{media=false,entities=false}={}){
+async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false}={}){
   const chronological=[...state.closedDays].reverse();
-  const seed={...state,customers:[],closedDays:[chronological[0]]};
+  const seed={...state,customers:[],closedDays:[chronological[0]],...(inventory&&{movements:[]})};
   const encoded=encodeStoreSections(seed,{compact:true});
   const sectionRows=storage=>[...storage.fields].flatMap(([section,pieces])=>pieces.map((payload,position)=>({section,position,payload})));
   let previous=decodeStoreSections([{position:0,payload:encoded.manifest}],sectionRows(encoded),1,{ledgerSourceRevision:1,ledgerFormat:1,ledgerOmittedDays:0,omitExternalHistory:true}).storage;
@@ -524,7 +527,12 @@ async function seedDenseV3(db,storeId,state,{media=false,entities=false}={}){
     if(commands.length>=72)await execute();
   }
   await execute();
-  const storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:previous,preserveExternalHistory:true,allowLargeHistory:true,normalizeMedia:media&&!entities});
+  let storage=encodeStoreSections({...state,closedDays:[],...(inventory&&{movements:[]})},{previousStorage:previous,preserveExternalHistory:true,allowLargeHistory:true,normalizeMedia:media&&!entities});
+  if(inventory){
+    storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeInventory:true});
+    const writes=movementLedgerStatements(db,storeId,state,null,storage,null,1,'1',[]);
+    for(let i=0;i<writes.length;i+=16)await db.batch(writes.slice(i,i+16));
+  }
   assert.equal(storage.totalBytes,Buffer.byteLength(JSON.stringify(state)));assert.equal(storage.externalEntry.bytes,Buffer.byteLength(JSON.stringify(state.closedDays)));assert.deepEqual(storage.externalEntry.dates,state.closedDays.map(row=>row.date));
   const sections=sectionRows(storage);
   for(let i=0;i<sections.length;i+=16)await db.batch(sections.slice(i,i+16).map(row=>db.prepare('INSERT INTO np_state_sections(store_id,section,position,payload) VALUES(?,?,?,?)').bind(storeId,row.section,row.position,row.payload)));
@@ -997,4 +1005,69 @@ test('V5 closed archive beyond 24MiB supports cast monthly preview, version-fenc
  assert.deepEqual(exact.state.closedDays,fixture.closedDays);assert.deepEqual(exact.state.customers,fixture.customers);assert.deepEqual(exact.state.payroll.records.find(row=>row.month===month&&row.castId===castId),frozen);
  const {previewPayroll}=await import('../docs/payroll.mjs');assert.deepEqual(previewPayroll(exact.state,draft),preview.pay);
  t.diagnostic(JSON.stringify({bytes:usage.bytes,days:360,photos:1200,rawCommission:preview.pay.rawCommission,net:preview.pay.net,timing,exactRestore:true}));
+});
+
+// Real, isolated Workerd/D1 and an inventory stream larger than the former
+// entire live-state allowance. Synthetic records use the business engine's
+// actual stock adjustment shape and balanced increments/decrements.
+test('V6 over 24MiB inventory-only history serves bounded sales, concurrent orders and exact independent restore',{skip:process.env.NP_POS_TEST_V6_INVENTORY_D1!=='1'},async t=>{
+ const {proxy,db}=await capacityProxy(t),storeId=(await createStore(db,owner,'大容量在庫台帳隔離試験')).store.id;
+ const fixture=denseCapacityFixture(35),at=Date.now()-86400000;
+ let scratch=apply(createDemo('closed',at),{type:'open',date:businessDate(at),openingCash:1000},at);
+ for(const quantity of [0.25,-0.25])scratch=apply(scratch,{type:'stockAdjust',stockId:'soda',quantity,reason:'合成在庫履歴'.repeat(12)},at);
+ // The synthetic rows are ordered oldest first in SQL; each pair nets zero.
+ const count=52000;
+ fixture.movements=Array.from({length:count},(_,i)=>({...scratch.movements[i%2],id:'synthetic-inventory-'+(count-i),at:at-i*1000,date:businessDate(at-i*1000)}));
+ fixture.menu.find(row=>row.id==='highball').recipe=structuredClone(createDemo().menu.find(row=>row.id==='highball').recipe);
+ const seeded=await seedDenseV3(db,storeId,fixture,{media:true,entities:true,inventory:true}),usage=storeStorageUsage(seeded);
+ assert.ok(usage.inventoryBytes>maxFullStateBytes);assert.ok(usage.bytes>maxFullStateBytes);
+ assert.ok(usage.liveBytes<maxStoreSnapshotBytes);assert.equal(usage.inventoryCount,count);
+ const url='http://localhost/?'+new URLSearchParams({storeId,liveScope:'1'});
+ const start=performance.now(),initialResponse=await proxy.dispatchFetch(url),initial=await initialResponse.json();
+ assert.equal(initialResponse.ok,true,JSON.stringify(initial).slice(0,700));assert.ok(initial.liveScope.omittedFields.includes('movements'));assert.deepEqual(initial.state.movements,[]);
+ let r=initial;const timing={read:Math.round(performance.now()-start)};
+ const send=async command=>{
+  const began=performance.now(),response=await proxy.dispatchFetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})});
+  const text=await response.text();assert.equal(response.ok,true,text.slice(0,700));r=JSON.parse(text);assert.deepEqual(r.state.movements,[]);assert.ok(r.liveScope.omittedFields.includes('movements'));
+  timing[command.type]=Math.round(performance.now()-began);
+ };
+ const date=businessDate(Date.now());
+ await send({type:'open',date,openingCash:10000});await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+ const ticketId=r.state.tickets[0].id,expectedRevision=r.revision,historyRevision=r.historyRevision;
+ const orders=await Promise.all(Array.from({length:5},async()=>{const began=performance.now(),response=await proxy.dispatchFetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command:{type:'order',ticketId,items:[{menuId:'highball',quantity:1,castIds:[]}]},operationId:crypto.randomUUID(),expectedRevision,historyRevision,liveScope:true,allowConcurrentOrder:true})});const text=await response.text();assert.equal(response.ok,true,text.slice(0,700));return Math.round(performance.now()-began);}));
+ r=await readState(db,owner,storeId,undefined,{liveScope:true});assert.equal(r.storage.inventoryCount,count+10);
+ assert.equal(r.state.tickets[0].lines.length,6);timing.concurrentOrders=orders;
+ await send({type:'settle',ticketId,payments:[{method:'cash',amount:quote(r.state,ticketId).remaining}]});await send({type:'depart',ticketId});await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});
+ const page=await readInventoryLedger(db,owner,storeId,{limit:30});assert.equal(page.movementCount,count+10);assert.equal(page.records.length,30);assert.equal(page.records[0].ordinal,count+9);
+ const range={start:fixture.closedDays.at(-1).date,end:date};
+ const summaryStarted=performance.now(),summaryResponse=await proxy.dispatchFetch('http://localhost/?'+new URLSearchParams({storeId,inventorySummary:'1',revision:String(page.revision),...range})),costSummary=await summaryResponse.json();
+ assert.equal(summaryResponse.ok,true,JSON.stringify(costSummary).slice(0,600));assert.equal(costSummary.recordCount,count+10);timing.inventorySummary=Math.round(performance.now()-summaryStarted);
+ const restored=await restoreFixture(t,db,storeId,{withSqlite:true,maxTicks:1200});
+ const inventory=inventoryLedgerSqliteRows(restored.sqlite,storeId);
+ assert.deepEqual(inventory.slice(0,count).map(row=>JSON.parse(row.payload)).reverse(),fixture.movements);
+ assert.equal(inventory.length,count+10);
+ const chunks=restored.sqlite.prepare('SELECT position,payload FROM np_state_chunks WHERE store_id=? ORDER BY position').all(storeId),sections=restored.sqlite.prepare('SELECT section,position,payload FROM np_state_sections WHERE store_id=? ORDER BY section,position').all(storeId),ledger=restored.sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(storeId);
+ const exact=decodeStoreSections(chunks,sections,r.revision,{historyRows:normalizedHistorySqliteRows(restored.sqlite,storeId),mediaRows:customerMediaSqliteRows(restored.sqlite,storeId),inventoryRows:inventory,ledgerSourceRevision:ledger.source_revision,ledgerFormat:ledger.format_version,ledgerOmittedDays:ledger.omitted_days,allowLargeRestore:true});
+ assert.deepEqual(exact.state.closedDays.slice(1),fixture.closedDays);assert.equal(exact.storage.totalBytes,r.storage.bytes);assert.deepEqual(exact.state.stock,r.state.stock);
+ assert.deepEqual(exact.state.movements.slice(-count),fixture.movements);
+ const {localInventorySummary}=await import('../docs/inventory-range-summary.mjs');assert.deepEqual(costSummary,localInventorySummary(exact.state.movements,range,'indexed',page.revision));
+ t.diagnostic(JSON.stringify({bytes:usage.bytes,inventoryBytes:usage.inventoryBytes,liveBytes:usage.liveBytes,inventoryRows:count+10,days:36,timing,exactRestore:true}));
+});
+
+test('real D1 V5 store above 24MiB can promote inventory to V6 without full history transfer',{skip:process.env.NP_POS_TEST_V6_INVENTORY_D1!=='1'},async t=>{
+ const {proxy,db}=await capacityProxy(t),storeId=(await createStore(db,owner,'V5大容量在庫移行隔離')).store.id;
+ const fixture=denseCapacityFixture(340);fixture.customers=syntheticCustomers(fixture,1200);
+ const at=Date.now()-86400000;let stock=apply(createDemo('closed',at),{type:'open',date:businessDate(at),openingCash:1000},at);
+ for(const quantity of [0.25,-0.25])stock=apply(stock,{type:'stockAdjust',stockId:'soda',quantity,reason:'V5移行の実在庫形状'},at);
+ fixture.movements=stock.movements;
+ const seeded=await seedDenseV3(db,storeId,fixture,{media:true,entities:true}),usage=storeStorageUsage(seeded);
+ assert.ok(usage.bytes>maxFullStateBytes);
+ const check=await inspectClosedHistory(db,owner,storeId);assert.equal(check.inventoryEligible,true);
+ const request={operationId:crypto.randomUUID(),expectedRevision:1,reason:'大容量の在庫台帳移行検証'};
+ const url='http://localhost/?'+new URLSearchParams({storeId,compactInventory:'1'});
+ const call=async()=>{const start=performance.now(),response=await proxy.dispatchFetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(request)}),text=await response.text();assert.equal(response.ok,true,text.slice(0,700));return {result:JSON.parse(text),ms:Math.round(performance.now()-start)};};
+ const {result,ms}=await call();assert.equal(result.revision,2);assert.equal(result.storage.inventoryNormalized,true);assert.equal(result.storage.bytes,usage.bytes);
+ assert.ok(result.liveScope.omittedFields.includes('movements'));assert.equal((await call()).result.revision,2);
+ const read=await readState(db,owner,storeId,undefined,{liveScope:true});assert.deepEqual(read.state.movements,[]);assert.equal(read.storage.inventoryCount,fixture.movements.length);
+ t.diagnostic(JSON.stringify({bytes:usage.bytes,days:340,media:1200,migrationMs:ms,inventoryCount:read.storage.inventoryCount,replay:true}));
 });

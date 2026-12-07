@@ -683,7 +683,7 @@ CREATE TABLE IF NOT EXISTS np_customer_media (
   PRIMARY KEY(store_id,customer_id,slot)
 );
 CREATE INDEX IF NOT EXISTS np_customer_media_size ON np_customer_media(store_id,byte_count);
--- Read projection for exact inventory entities. The current state remains the write authority.
+-- Typed inventory entities. V6 makes movements the canonical append-only ledger; the current stock state remains the item write authority.
 CREATE TABLE IF NOT EXISTS np_inventory_items (
   store_id TEXT NOT NULL REFERENCES np_stores(id) ON DELETE CASCADE,
   stock_id TEXT NOT NULL CHECK(length(stock_id) BETWEEN 1 AND 128),
@@ -724,6 +724,8 @@ CREATE TABLE IF NOT EXISTS np_inventory_movements (
 CREATE INDEX IF NOT EXISTS np_inventory_movements_stock ON np_inventory_movements(store_id,stock_id,ordinal DESC);
 CREATE INDEX IF NOT EXISTS np_inventory_movements_date ON np_inventory_movements(store_id,business_date,ordinal DESC);
 CREATE INDEX IF NOT EXISTS np_inventory_movements_ticket ON np_inventory_movements(store_id,ticket_id);
+-- Linked purchase cash lookup used by bounded archive correction.
+CREATE INDEX IF NOT EXISTS np_inventory_movements_cash_link ON np_inventory_movements(store_id,json_extract(payload,'$.cashMovementId')) WHERE json_type(payload,'$.cashMovementId')='text';
 CREATE TABLE IF NOT EXISTS np_inventory_projection (
   store_id TEXT PRIMARY KEY REFERENCES np_stores(id) ON DELETE CASCADE,
   source_revision INTEGER NOT NULL CHECK(source_revision>0),
