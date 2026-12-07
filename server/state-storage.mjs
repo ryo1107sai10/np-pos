@@ -1,4 +1,4 @@
-import {nativeTicketManifestPrefix,isNativeTicketManifest,maxNativeTicketBytes,maxActiveTicketBytes,closedTicketOmissionThreshold,validNativeTicketEntry,encodeNativeTickets,decodeNativeTickets} from './live-ticket-ledger.mjs';
+import {nativeTicketManifestPrefix,activeTicketManifestPrefix,isNativeTicketManifest,isActiveTicketManifest,maxNativeTicketBytes,maxActiveTicketBytes,activeTicketBytes,closedTicketOmissionThreshold,activeTicketOmissionThreshold,validNativeTicketEntry,encodeNativeTickets,decodeNativeTickets} from './live-ticket-ledger.mjs';
 import {scheduleManifestPrefix,isScheduleManifest,scheduleSections,maxDailyWorkBytes,maxShiftJournalBytes,scheduleOmissionThreshold,validScheduleEntry,scheduleBytes,encodeScheduleSection,decodeScheduleSections} from './work-schedule.mjs';
 import {relationalManifestPrefix,isRelationalManifest,attendanceManifestPrefix,isAttendanceManifest,attendanceRecordSections,attendancePartsFromFields,validAttendanceParts,attendancePartBytes,maxAttendanceRecordBytes,attendanceOmissionThreshold,validateRelationalFields,payrollRecordSections,payrollPartsFromFields,payrollPartsMatch,validPayrollParts,payrollPartBytes,maxPayrollRecordBytes,payrollOmissionThreshold,splitOperationalRecord} from './operational-relations.mjs';
 import {operationalManifestPrefix,isOperationalManifest,maxCashLedgerBytes,operationalRowsFromFields,mergeOperationalFields,encodeCashJournal,decodeCashJournal,validCashEntry} from './operational-ledger.mjs';
@@ -39,7 +39,7 @@ const encoder = new TextEncoder();
 export const sectionManifestPrefix = 'NP-POS-SECTIONS-V2\n';
 export const normalizedSectionManifestPrefix = 'NP-POS-SECTIONS-V3\n';
 // Fixed source tables/columns only; these SQL clauses never interpolate a caller-supplied identifier.
-export const normalizedMarkerMatchSql=payload=>`substr(${payload},1,${normalizedSectionManifestPrefix.length}) IN ('NP-POS-SECTIONS-V3'||char(10),'NP-POS-SECTIONS-V4'||char(10),'NP-POS-SECTIONS-V5'||char(10),'NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10))`;
+export const normalizedMarkerMatchSql=payload=>`substr(${payload},1,${normalizedSectionManifestPrefix.length}) IN ('NP-POS-SECTIONS-V3'||char(10),'NP-POS-SECTIONS-V4'||char(10),'NP-POS-SECTIONS-V5'||char(10),'NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10))`;
 const normalizedMarkerSql = alias=>`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=${alias}.id AND marker.position=0 AND ${normalizedMarkerMatchSql('marker.payload')})`;
 export function normalizedHistoryReadSql(columns,condition='1'){
   // D1 limits the number of terms in a compound SELECT. Keep the four
@@ -274,7 +274,7 @@ function inventoryEntryFor(value,{append=false,previous=null}={}){
   return entry;
 }
 
-export function encodeStoreSections(state,{previousStorage,compact=false,preserveExternalHistory=false,appendExternalDay=false,replaceExternalHeader=null,replaceExternalTender=null,allowLargeHistory=false,normalizeMedia=false,normalizeEntities=false,preserveCustomerMedia=false,editCustomerMediaId=null,scopedCancellation=null,normalizeInventory=false,appendInventory=false,normalizeOperational=false,normalizeRelations=false,normalizeAttendance=false,normalizeSchedule=false,normalizeTickets=false,ticketReset=false,payrollRecordPatch=null,attendanceRecordPatches=[],schedulePatches=[],cashMutation=null}={}) {
+export function encodeStoreSections(state,{previousStorage,compact=false,preserveExternalHistory=false,appendExternalDay=false,replaceExternalHeader=null,replaceExternalTender=null,allowLargeHistory=false,normalizeMedia=false,normalizeEntities=false,preserveCustomerMedia=false,editCustomerMediaId=null,scopedCancellation=null,normalizeInventory=false,appendInventory=false,normalizeOperational=false,normalizeRelations=false,normalizeAttendance=false,normalizeSchedule=false,normalizeTickets=false,normalizeActiveTickets=false,activeArchiveClose=null,ticketReset=false,payrollRecordPatch=null,attendanceRecordPatches=[],schedulePatches=[],cashMutation=null}={}) {
   const preserve=preserveExternalHistory===true;
   const append=appendExternalDay===true,replace=replaceExternalHeader!==null||replaceExternalTender!==null;
   if(replaceExternalHeader!==null&&replaceExternalTender!==null)throw new ApiError(409,'history-scope','訂正する履歴を確認してください。');
@@ -288,6 +288,11 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
   const useAttendance=normalizeAttendance===true||previousStorage?.attendanceNormalized===true;
   const useSchedule=normalizeSchedule===true||previousStorage?.scheduleNormalized===true;
   const useNativeTickets=normalizeTickets===true||previousStorage?.nativeTickets===true;
+  const activeTicketMode=normalizeActiveTickets===true||previousStorage?.activeTicketMode===true;
+  if(normalizeActiveTickets&&(!previousStorage?.nativeTickets||previousStorage.activeTicketMode||normalizeTickets||state.day?.status!=='closed'))throw new ApiError(409,'active-ticket-compaction-unavailable','V11の閉店店舗のみ対象伝票処理へ切り替えできます。');
+  if(state.npActiveTicketRollup!==undefined)invalidState();
+  if(activeArchiveClose!==null&&(!append||!previousStorage?.activeTicketsOmitted||state.day?.status!=='closed'||state.closedDays?.[0]?.ticketSnapshots?.length!==0||!Number.isSafeInteger(activeArchiveClose.visitCount)||activeArchiveClose.visitCount<0||!Number.isSafeInteger(activeArchiveClose.snapshotBytes)||activeArchiveClose.snapshotBytes<0))invalidState();
+  if(previousStorage?.activeTicketsOmitted&&append!==Boolean(activeArchiveClose))invalidState();
   if(normalizeTickets&&(!previousStorage?.scheduleNormalized||previousStorage.nativeTickets||normalizeSchedule))throw new ApiError(409,'native-ticket-compaction-unavailable','V10保存方式の店舗のみ営業伝票専用台帳に変更できます。');
   if(normalizeSchedule&&(!previousStorage?.attendanceNormalized||previousStorage.scheduleNormalized||normalizeAttendance))throw new ApiError(409,'schedule-compaction-unavailable','V9勤怠台帳を使用している店舗のみ日別勤務・シフト台帳へ変更できます。');
   if(previousStorage?.scheduleOmitted&&(!useSchedule||!preserve||!allowLargeHistory))throw new ApiError(409,'work-schedule-scope','日別勤務・シフトの全量が必要な操作です。');
@@ -352,7 +357,7 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
   const scheduleEntries=[],scheduleRows={},scheduleChanges=[];let ticketResult=null;
   for (const [name,value] of Object.entries(state)) {
     if(useNativeTickets&&name==='tickets'){
-      ticketResult=encodeNativeTickets(value,state.day,previousStorage,{reset:ticketReset});
+      ticketResult=encodeNativeTickets(value,state.day,previousStorage,{reset:ticketReset,activeMode:activeTicketMode,activate:normalizeActiveTickets});
       totalBytes+=sectionCost(ticketResult.entry,entries.length);entries.push(ticketResult.entry);continue;
     }
     if(useSchedule&&scheduleSections.includes(name)){
@@ -382,7 +387,7 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
       const entry={...previousStorage.externalEntry,dates:[...previousStorage.externalEntry.dates]};
       // The on-disk array is oldest first. A new day's JSON and exactly one
       // separator are appended, while the canonical date list is newest first.
-      if(append){entry.bytes+=bytes(JSON.stringify(state.closedDays[0]))+1;entry.dates.unshift(state.closedDays[0].date);}
+      if(append){entry.bytes+=bytes(JSON.stringify(state.closedDays[0]))+1+(activeArchiveClose?activeArchiveClose.snapshotBytes+Math.max(0,activeArchiveClose.visitCount-1):0);entry.dates.unshift(state.closedDays[0].date);}
       if(replacement){entry.bytes+=replacement.byteDelta;if(!validExternalEntry(entry))invalidState();}
       totalBytes+=sectionCost(entry,entries.length);entries.push(entry);continue;
     }
@@ -457,9 +462,9 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
   }
   if(useNativeTickets&&!ticketResult)invalidState();
   const typed=useTyped?{typedNormalized:true,typedRowCount:typedCount,typedFields,...(useRelations&&{relationalNormalized:true,...relationStats,payrollParts,...(payrollOmittedParts.length&&{payrollOmittedParts}),...(payrollRecordPatch&&{payrollRecordPatch}),...(useAttendance&&{attendanceNormalized:true,attendanceParts,...(attendanceOmittedParts.length&&{attendanceOmittedParts}),...(attendanceRecordPatches.length&&{attendanceRecordPatches})}),...(useSchedule&&{scheduleNormalized:true,scheduleEntries,scheduleRows,scheduleChanges,...(previousStorage?.scheduleOmitted&&{scheduleOmitted:true})})}),
-    ...(ticketResult&&{nativeTickets:true,ticketEntry:ticketResult.entry,ticketRows:ticketResult.rows,ticketChanges:ticketResult.changes,ticketRemoved:ticketResult.removed,...(ticketResult.reset&&{ticketReset:true})}),...(cashResult&&{cashNormalized:true,cashEntry:cashResult.entry,cashBytes:cashResult.entry.bytes,cashCount:cashResult.entry.cashCount,cashLoadedRows:cashResult.rows,cashChangedRows:cashResult.changed,...(cashResult.omitted&&{cashOmitted:true})})}:null;
+    ...(ticketResult&&{nativeTickets:true,...(activeTicketMode&&{activeTicketMode:true}),...(ticketResult.closedOmitted&&{ticketsOmitted:true}),...(ticketResult.activeOmitted&&{activeTicketsOmitted:true}),...(activeArchiveClose&&{activeArchiveClose}),ticketEntry:ticketResult.entry,ticketRows:ticketResult.rows,ticketChanges:ticketResult.changes,ticketRemoved:ticketResult.removed,...(ticketResult.reset&&{ticketReset:true})}),...(cashResult&&{cashNormalized:true,cashEntry:cashResult.entry,cashBytes:cashResult.entry.bytes,cashCount:cashResult.entry.cashCount,cashLoadedRows:cashResult.rows,cashChangedRows:cashResult.changed,...(cashResult.omitted&&{cashOmitted:true})})}:null;
   limits(totalBytes,externalEntry?.bytes??0,normalized,allowLargeHistory&&preserve,media,useEntities,inventoryResult?.entry.bytes??0,cashResult?.entry.bytes??0,useTyped,payrollPartBytes(payrollParts),useRelations,attendancePartBytes(attendanceParts),useAttendance,scheduleBytes(scheduleEntries),useSchedule,ticketResult?.entry.bytes??0,useNativeTickets);
-  const manifest = (useNativeTickets?nativeTicketManifestPrefix:useSchedule?scheduleManifestPrefix:useAttendance?attendanceManifestPrefix:useRelations?relationalManifestPrefix:useTyped?operationalManifestPrefix:useEntities?entitySectionManifestPrefix:useMedia?customerMediaManifestPrefix:normalized?normalizedSectionManifestPrefix:sectionManifestPrefix) + JSON.stringify({entries,totalBytes,...(useTyped&&{typedCount}),...(relationStats??{}),...(useRelations&&{payrollParts}),...(useAttendance&&{attendanceParts})});
+  const manifest = (activeTicketMode?activeTicketManifestPrefix:useNativeTickets?nativeTicketManifestPrefix:useSchedule?scheduleManifestPrefix:useAttendance?attendanceManifestPrefix:useRelations?relationalManifestPrefix:useTyped?operationalManifestPrefix:useEntities?entitySectionManifestPrefix:useMedia?customerMediaManifestPrefix:normalized?normalizedSectionManifestPrefix:sectionManifestPrefix) + JSON.stringify({entries,totalBytes,...(useTyped&&{typedCount}),...(relationStats??{}),...(useRelations&&{payrollParts}),...(useAttendance&&{attendanceParts})});
   // The table row limit is 2 MB; cap metadata independently even for unusual imported keys.
   if (bytes(manifest) > 600_000) throw new ApiError(413,'store-size','店舗データの項目数が保存容量を超えています。');
   return normalized?{...normalizedStorage(manifest,fields,totalBytes,compareFields,externalEntry,preserve,media,useEntities?entityMetrics(entries):null,inventoryResult,typed),...(append&&{appendedExternalDate:state.closedDays[0].date}),...(appendInv&&inventoryResult?{appendedInventoryCount:state.movements?.length??0}:{}),...(replacement&&(replaceExternalTender?{replacedExternalTender:replacement}:{replacedExternalHeader:replacement}))}:{manifest,fields,totalBytes,format:2};
@@ -478,7 +483,7 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
   if(typeof manifest!=='string'||bytes(manifest)>600_000)invalidState();
   const normalized=isNormalizedManifest(manifest);
   const mediaNormalized=isMediaNormalizedManifest(manifest);
-  const entityNormalized=isEntityNormalizedManifest(manifest),typedNormalized=isOperationalManifest(manifest),relationalNormalized=isRelationalManifest(manifest),attendanceNormalized=isAttendanceManifest(manifest),scheduleNormalized=isScheduleManifest(manifest),nativeTickets=isNativeTicketManifest(manifest);
+  const entityNormalized=isEntityNormalizedManifest(manifest),typedNormalized=isOperationalManifest(manifest),relationalNormalized=isRelationalManifest(manifest),attendanceNormalized=isAttendanceManifest(manifest),scheduleNormalized=isScheduleManifest(manifest),nativeTickets=isNativeTicketManifest(manifest),activeTicketMode=isActiveTicketManifest(manifest);
   if(!normalized&&!manifest.startsWith(sectionManifestPrefix))invalidState();
   const {entries,totalBytes,typedCount,relationCellCount,relationRecordBytes,payrollParts,attendanceParts}=JSON.parse(manifest.slice((normalized?normalizedSectionManifestPrefix:sectionManifestPrefix).length));
   if(attendanceNormalized&&!validAttendanceParts(attendanceParts)||!attendanceNormalized&&attendanceParts!==undefined)invalidState();
@@ -520,11 +525,11 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
     if(!Number.isSafeInteger(measured))invalidState();
   }
   const scheduleEntries=external.filter(entry=>entry.external==='work-schedule'),ticketEntry=external.find(entry=>entry.external==='live-ticket-ledger');
-  if(nativeTickets!==Boolean(ticketEntry))invalidState();
+  if(nativeTickets!==Boolean(ticketEntry)||activeTicketMode!==Boolean(ticketEntry?.active))invalidState();
   const closedExternal=external.filter(entry=>entry.name==='closedDays'),inventoryExternal=external.filter(entry=>entry.name==='movements'),cashExternal=external.filter(entry=>entry.name==='cashMovements');
   if(measured!==totalBytes||!names.has('day')||!names.has('tickets')||
     (normalized?(closedExternal.length!==1||inventoryExternal.length>1||!Number.isSafeInteger(revision)||revision<1||ledgerSourceRevision!==revision||ledgerFormat!==1||ledgerOmittedDays!==0):external.length!==0)||mediaNormalized&&!mediaEntry||typedNormalized&&inventoryExternal.length!==1||cashExternal.length>1)invalidState();
-  return {entries,totalBytes,normalized,externalEntry:closedExternal[0],inventoryEntry:inventoryExternal[0],cashEntry:cashExternal[0],mediaEntry,entities:entityNormalized?entityMetrics(entries):null,typedNormalized,typedCount,relationalNormalized,relationCellCount,relationRecordBytes,payrollParts,attendanceNormalized,attendanceParts,scheduleNormalized,scheduleEntries,nativeTickets,ticketEntry};
+  return {entries,totalBytes,normalized,externalEntry:closedExternal[0],inventoryEntry:inventoryExternal[0],cashEntry:cashExternal[0],mediaEntry,entities:entityNormalized?entityMetrics(entries):null,typedNormalized,typedCount,relationalNormalized,relationCellCount,relationRecordBytes,payrollParts,attendanceNormalized,attendanceParts,scheduleNormalized,scheduleEntries,nativeTickets,ticketEntry,activeTicketMode};
 }
 
 // Read-only guard metadata from the manifest. It makes no assertion that the
@@ -532,14 +537,14 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
 // continue validating their own payloads.
 export function storageUsageFromManifest(manifest,metadata){
   try{
-    const {totalBytes,normalized,externalEntry,mediaEntry,entities,inventoryEntry,cashEntry,typedNormalized,typedCount,relationalNormalized,relationCellCount,relationRecordBytes,payrollParts,attendanceNormalized,attendanceParts,scheduleNormalized,scheduleEntries,nativeTickets,ticketEntry}=parseManifest(manifest,metadata);
-    return storeStorageUsage({totalBytes,format:normalized?3:2,normalizedHistoryBytes:externalEntry?.bytes,...(entities??{}),...(mediaEntry&&{mediaNormalized:true,mediaBytes:mediaEntry.mediaBytes,mediaCount:mediaEntry.mediaCount}),...(inventoryEntry&&{inventoryNormalized:true,inventoryBytes:inventoryEntry.bytes,inventoryCount:inventoryEntry.movementCount}),...(typedNormalized&&{typedNormalized:true,typedRowCount:typedCount,...(relationalNormalized&&{relationalNormalized,relationCellCount,relationRecordBytes,payrollParts,...(attendanceNormalized&&{attendanceNormalized,attendanceParts}),...(scheduleNormalized&&{scheduleNormalized,scheduleEntries}),...(nativeTickets&&{nativeTickets,ticketEntry})})}),...(cashEntry&&{cashNormalized:true,cashBytes:cashEntry.bytes,cashCount:cashEntry.cashCount})});
+    const {totalBytes,normalized,externalEntry,mediaEntry,entities,inventoryEntry,cashEntry,typedNormalized,typedCount,relationalNormalized,relationCellCount,relationRecordBytes,payrollParts,attendanceNormalized,attendanceParts,scheduleNormalized,scheduleEntries,nativeTickets,ticketEntry,activeTicketMode}=parseManifest(manifest,metadata);
+    return storeStorageUsage({totalBytes,format:normalized?3:2,normalizedHistoryBytes:externalEntry?.bytes,...(entities??{}),...(mediaEntry&&{mediaNormalized:true,mediaBytes:mediaEntry.mediaBytes,mediaCount:mediaEntry.mediaCount}),...(inventoryEntry&&{inventoryNormalized:true,inventoryBytes:inventoryEntry.bytes,inventoryCount:inventoryEntry.movementCount}),...(typedNormalized&&{typedNormalized:true,typedRowCount:typedCount,...(relationalNormalized&&{relationalNormalized,relationCellCount,relationRecordBytes,payrollParts,...(attendanceNormalized&&{attendanceNormalized,attendanceParts}),...(scheduleNormalized&&{scheduleNormalized,scheduleEntries}),...(nativeTickets&&{nativeTickets,ticketEntry,activeTicketMode})})}),...(cashEntry&&{cashNormalized:true,cashBytes:cashEntry.bytes,cashCount:cashEntry.cashCount})});
   }catch(error){if(error instanceof ApiError)throw error;invalidState();}
 }
 
 // rows from both tables must originate in the same database snapshot. The legacy marker
 // deliberately is NOT JSON: an older Worker fails closed rather than opening an empty demo.
-export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows=[],mediaRows=[],inventoryRows=[],operationalRows=[],cashRows=[],ledgerSourceRevision,ledgerFormat,ledgerOmittedDays,omitExternalHistory=false,omitCustomerMedia=false,omitInventory=false,omitCashHistory=false,omitPayrollRecords=false,omitAttendanceRecords=false,scheduleRows=[],omitSchedule=false,ticketRows=[],omitTickets=false,allowLargeRestore=false}={}) {
+export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows=[],mediaRows=[],inventoryRows=[],operationalRows=[],cashRows=[],ledgerSourceRevision,ledgerFormat,ledgerOmittedDays,omitExternalHistory=false,omitCustomerMedia=false,omitInventory=false,omitCashHistory=false,omitPayrollRecords=false,omitAttendanceRecords=false,scheduleRows=[],omitSchedule=false,ticketRows=[],omitTickets=false,omitActiveTickets=false,allowLargeRestore=false}={}) {
   try {
     const legacy = contiguous(legacyRows);
     if (!legacy.length && !sectionRows.length && revision === 0) return null;
@@ -554,14 +559,15 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
     }
     if (legacy.length !== 1) invalidState();
     const manifest = legacy[0];
-    const {entries,totalBytes,externalEntry,mediaEntry,entities,inventoryEntry,cashEntry,typedNormalized,typedCount,relationalNormalized,relationCellCount,relationRecordBytes,payrollParts,attendanceNormalized,attendanceParts,scheduleNormalized,scheduleEntries,nativeTickets,ticketEntry}=parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledgerOmittedDays});
+    const {entries,totalBytes,externalEntry,mediaEntry,entities,inventoryEntry,cashEntry,typedNormalized,typedCount,relationalNormalized,relationCellCount,relationRecordBytes,payrollParts,attendanceNormalized,attendanceParts,scheduleNormalized,scheduleEntries,nativeTickets,ticketEntry,activeTicketMode}=parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledgerOmittedDays});
     const partial=normalized&&omitExternalHistory===true;
     const schedulePartial=scheduleNormalized&&partial&&omitSchedule&&scheduleBytes(scheduleEntries)>=scheduleOmissionThreshold;
     if(!scheduleNormalized&&scheduleRows.length)invalidState();
     const scheduleData=scheduleNormalized?decodeScheduleSections(scheduleEntries,scheduleRows,{omitted:schedulePartial}):null;
     const ticketPartial=nativeTickets&&partial&&omitTickets&&ticketEntry.dayStatus==='closed'&&ticketEntry.bytes>=closedTicketOmissionThreshold;
+    const activeTicketPartial=activeTicketMode&&partial&&omitActiveTickets&&ticketEntry.dayStatus==='open'&&ticketEntry.bytes>=activeTicketOmissionThreshold&&ticketEntry.ticketCount>ticketEntry.active.ticketCount;
     if(!nativeTickets&&ticketRows.length)invalidState();
-    const ticketData=nativeTickets?decodeNativeTickets(ticketEntry,ticketRows,{omitted:ticketPartial}):null;
+    const ticketData=nativeTickets?decodeNativeTickets(ticketEntry,ticketRows,{omitted:ticketPartial,activeOnly:activeTicketPartial}):null;
     const payrollOmittedParts=relationalNormalized&&partial&&omitPayrollRecords&&payrollPartBytes(payrollParts)>=payrollOmissionThreshold?payrollParts:[];
     const attendanceOmittedParts=attendanceNormalized&&partial&&omitAttendanceRecords&&attendancePartBytes(attendanceParts)>=attendanceOmissionThreshold?attendanceParts:[];
     const omittedParts=[...payrollOmittedParts,...attendanceOmittedParts];
@@ -660,7 +666,7 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
         if(stats.relationCellCount!==relationCellCount||stats.relationRecordBytes!==relationRecordBytes||!payrollPartsMatch([...payrollPartsFromFields(typedFields),...payrollOmittedParts],payrollParts)||attendanceNormalized&&!payrollPartsMatch([...attendancePartsFromFields(typedFields),...attendanceOmittedParts],attendanceParts))invalidState();
         Object.assign(typed,{relationalNormalized:true,...stats,payrollParts,...(payrollOmittedParts.length&&{payrollOmittedParts}),...(attendanceNormalized&&{attendanceNormalized:true,attendanceParts,...(attendanceOmittedParts.length&&{attendanceOmittedParts})})});
       }
-      if(nativeTickets)Object.assign(typed,{nativeTickets:true,ticketEntry,ticketRows:ticketData,...(ticketPartial&&{ticketsOmitted:true})});
+      if(nativeTickets)Object.assign(typed,{nativeTickets:true,ticketEntry,ticketRows:ticketData,...(activeTicketMode&&{activeTicketMode:true}),...(ticketPartial&&{ticketsOmitted:true}),...(activeTicketPartial&&{activeTicketsOmitted:true})});
       if(scheduleNormalized)Object.assign(typed,{scheduleNormalized:true,scheduleEntries,scheduleRows:scheduleData,...(schedulePartial&&{scheduleOmitted:true})});
       if(cashEntry){
         const cash=decodeCashJournal(cashEntry,cashRows,{dates:cashPartial?[state.day.date]:null});
@@ -690,10 +696,10 @@ export function storeStorageUsage(storage) {
   const ticketBytes=storage.nativeTickets?storage.ticketEntry.bytes:0;
   const liveBytes=storage.totalBytes-historyBytes-mediaBytes-inventoryBytes-cashBytes-payrollBytes-attendanceBytes-workScheduleBytes-ticketBytes;
   return {bytes:storage.totalBytes,maxBytes:normalized?storeLimit(storage.entityNormalized,storage.mediaNormalized)+(storage.inventoryNormalized?maxInventoryLedgerBytes:0)+(storage.typedNormalized?maxCashLedgerBytes:0)+(storage.relationalNormalized?maxPayrollRecordBytes:0)+(storage.attendanceNormalized?maxAttendanceRecordBytes:0)+(storage.scheduleNormalized?maxDailyWorkBytes+maxShiftJournalBytes:0)+(storage.nativeTickets?maxNativeTicketBytes:0):maxStoreSnapshotBytes,
-    warning:normalized?(storage.entityNormalized?(liveBytes>=warningBytes||historyBytes>=maxEntityNormalizedHistoryBytes*0.75||mediaBytes>=maxEntityCustomerMediaBytes*0.75||inventoryBytes>=maxInventoryLedgerBytes*0.75||cashBytes>=maxCashLedgerBytes*0.75||payrollBytes>=maxPayrollRecordBytes*0.75||attendanceBytes>=maxAttendanceRecordBytes*0.75||(dailyWork?.bytes??0)>=maxDailyWorkBytes*0.75||(shiftJournal?.bytes??0)>=maxShiftJournalBytes*0.75||ticketBytes>=maxNativeTicketBytes*0.75||(storage.nativeTickets&&storage.ticketEntry.dayStatus==='open'&&ticketBytes>=maxActiveTicketBytes*0.75)):(liveBytes>=warningBytes||historyBytes>=warningBytes||mediaBytes>=warningBytes||storage.totalBytes>=maxFullStateBytes*0.75)):storage.totalBytes>=warningBytes,
+    warning:normalized?(storage.entityNormalized?(liveBytes>=warningBytes||historyBytes>=maxEntityNormalizedHistoryBytes*0.75||mediaBytes>=maxEntityCustomerMediaBytes*0.75||inventoryBytes>=maxInventoryLedgerBytes*0.75||cashBytes>=maxCashLedgerBytes*0.75||payrollBytes>=maxPayrollRecordBytes*0.75||attendanceBytes>=maxAttendanceRecordBytes*0.75||(dailyWork?.bytes??0)>=maxDailyWorkBytes*0.75||(shiftJournal?.bytes??0)>=maxShiftJournalBytes*0.75||ticketBytes>=maxNativeTicketBytes*0.75||(storage.nativeTickets&&storage.ticketEntry.dayStatus==='open'&&activeTicketBytes(storage.ticketEntry)>=maxActiveTicketBytes*0.75)):(liveBytes>=warningBytes||historyBytes>=warningBytes||mediaBytes>=warningBytes||storage.totalBytes>=maxFullStateBytes*0.75)):storage.totalBytes>=warningBytes,
     ...(normalized&&{normalizedHistory:true,normalizedHistoryBytes:historyBytes,liveBytes,liveMaxBytes:maxStoreSnapshotBytes,historyMaxBytes:historyLimit(storage.entityNormalized),
-      fullStateMaxBytes:maxFullStateBytes,fullStateAvailable:storage.totalBytes<=maxFullStateBytes&&(!storage.relationalNormalized||payrollBytes<payrollOmissionThreshold)&&(!storage.attendanceNormalized||attendanceBytes<attendanceOmissionThreshold)&&(!storage.scheduleNormalized||workScheduleBytes<scheduleOmissionThreshold)&&(!storage.nativeTickets||storage.ticketEntry.dayStatus!=='closed'||ticketBytes<closedTicketOmissionThreshold)}),
-    ...(storage.nativeTickets&&{nativeTickets:true,ticketBytes,ticketCount:storage.ticketEntry.ticketCount,lineCount:storage.ticketEntry.lineCount,paymentCount:storage.ticketEntry.paymentCount,depositCount:storage.ticketEntry.depositCount,ticketFieldCount:storage.ticketEntry.fieldCount,ticketMaxBytes:maxNativeTicketBytes,activeTicketMaxBytes:maxActiveTicketBytes}),
+      fullStateMaxBytes:maxFullStateBytes,fullStateAvailable:storage.totalBytes<=maxFullStateBytes&&(!storage.relationalNormalized||payrollBytes<payrollOmissionThreshold)&&(!storage.attendanceNormalized||attendanceBytes<attendanceOmissionThreshold)&&(!storage.scheduleNormalized||workScheduleBytes<scheduleOmissionThreshold)&&(!storage.nativeTickets||storage.ticketEntry.dayStatus!=='closed'||ticketBytes<closedTicketOmissionThreshold)&&(!storage.activeTicketMode||storage.ticketEntry.dayStatus!=='open'||ticketBytes<activeTicketOmissionThreshold||storage.ticketEntry.ticketCount===storage.ticketEntry.active.ticketCount)}),
+    ...(storage.nativeTickets&&{nativeTickets:true,ticketBytes,ticketCount:storage.ticketEntry.ticketCount,lineCount:storage.ticketEntry.lineCount,paymentCount:storage.ticketEntry.paymentCount,depositCount:storage.ticketEntry.depositCount,ticketFieldCount:storage.ticketEntry.fieldCount,ticketMaxBytes:maxNativeTicketBytes,activeTicketMaxBytes:maxActiveTicketBytes,...(storage.activeTicketMode&&{activeTicketMode:true,activeTicketBytes:activeTicketBytes(storage.ticketEntry),activeTicketCount:storage.ticketEntry.active.ticketCount})}),
     ...(storage.mediaNormalized&&{mediaNormalized:true,mediaBytes,mediaCount:storage.mediaCount,mediaMaxBytes:mediaLimit(storage.entityNormalized)}),
     ...(storage.entityNormalized&&{entityNormalized:true,entityRowsCount:storage.entityRowsCount}),
     ...(storage.inventoryNormalized&&{inventoryNormalized:true,inventoryBytes,inventoryCount:storage.inventoryCount,inventoryMaxBytes:maxInventoryLedgerBytes}),

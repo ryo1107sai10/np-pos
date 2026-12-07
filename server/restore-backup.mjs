@@ -1,3 +1,4 @@
+import {validateActiveArchiveRestore} from './active-ticket-scope.mjs';
 import {isNativeTicketManifest,nativeTicketSqliteRows} from './live-ticket-ledger.mjs';
 import {isScheduleManifest,scheduleSqliteRows} from './work-schedule.mjs';
 import {isRelationalManifest,relationalSqliteRows} from './operational-relations.mjs';
@@ -136,6 +137,7 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
       throw new Error('The restored business snapshot is invalid');
     }
     if(typed)validateOperationalKeys(sqlite,storeId,state);
+    validateActiveArchiveRestore(sqlite,storeId,state,restoredStorage);
     rebuildArchiveIndex(sqlite,storeId,state,manifest.revision);
     // V3 normalized rows are part of the encrypted canonical snapshot, not a
     // rebuildable projection. They were validated and reassembled above.

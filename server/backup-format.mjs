@@ -1,3 +1,4 @@
+import {openArchiveTables} from './active-ticket-scope.mjs';
 import {liveTicketTables} from './live-ticket-ledger.mjs';
 import {dailyWorkTable,shiftJournalTable} from './work-schedule.mjs';
 import {rootTable,cellTable} from './operational-relations.mjs';
@@ -35,6 +36,7 @@ export const backupColumns = Object.freeze({
   [operationalTable.name]:['store_id',...operationalTable.columns],
   [rootTable.name]:['store_id',...rootTable.columns],
   [cellTable.name]:['store_id',...cellTable.columns],
+  ...Object.fromEntries(Object.values(openArchiveTables).map(({name,columns})=>[name,['store_id',...columns]])),
   ...Object.fromEntries(liveTicketTables.map(({name,columns})=>[name,['store_id',...columns]])),
   [dailyWorkTable.name]:['store_id',...dailyWorkTable.columns],
   [shiftJournalTable.name]:['store_id',...shiftJournalTable.columns],

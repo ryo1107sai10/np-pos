@@ -1083,6 +1083,7 @@ export function validateSnapshot(state) {
   delete migrated.castRotationDutyProjection;
   delete migrated.dailyPayByDate;
   delete migrated.auditLog;
+  delete migrated.npActiveTicketRollup;
   delete migrated.floorMonthSales;
   delete migrated.recoveryTotalsForDay;
   delete migrated.recoveryRowsForDay;

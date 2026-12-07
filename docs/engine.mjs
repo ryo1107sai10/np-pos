@@ -961,6 +961,9 @@ function snapshotSettledTicket(state, ticket, people) {
   return snapshot;
 }
 
+// The operational archive freezes the same receipt structure at departure.
+export function archiveTicketSnapshot(state,ticket){return snapshotSettledTicket(state,ticket,castNamesById(state));}
+
 function snapshotClosedTickets(state) {
   const people = castNamesById(state);
   return state.tickets.filter(({status}) => status === 'paid' || status === 'departed' || status === 'void')
@@ -2602,6 +2605,14 @@ export function summary(state) {
   let occupied = 0;
   let openTickets = 0;
   let paidTickets = 0;
+  // The server attaches this revision-fenced financial projection only to
+  // a bounded live workspace. It is never stored as user-authored state.
+  const scoped=state.npActiveTicketRollup;
+  if(scoped){
+    sales+=scoped.sales;guests+=scoped.guests;tickets+=scoped.tickets;receivableSales+=scoped.receivableSales;depositsApplied+=scoped.depositsApplied;
+    for(const method of methods){tenderPayments[method]+=scoped.tenderPayments[method];depositsReceived[method]+=scoped.depositsReceived[method];}
+    for(const entry of scoped.commission)addCommission(earned,entry.castId,entry.sales,entry.amount,entry.pointsUnits);
+  }
   for (const ticket of state.tickets) {
     if (ticket.status === 'void' || ticket.status === 'cancelled') continue;
     if (occupiedStatuses.has(ticket.status)) occupied += ticket.tableIds.length;

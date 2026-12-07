@@ -164,7 +164,7 @@ export function verifyCashCoverage(storage,raw){
  if(!same(data,[count,count?0:null,count?count-1:null]))throw invalid();
 }
 const v7MarkerSql=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND substr(marker.payload,1,${operationalManifestPrefix.length})='NP-POS-SECTIONS-V7'||char(10))`;
-const bothMarkers=expr=>`substr(${expr},1,${operationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10))`;
+const bothMarkers=expr=>`substr(${expr},1,${operationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10))`;
 const markerSql=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND ${bothMarkers('marker.payload')})`;
 export const operationalBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND ${bothMarkers('marker.payload')})`;
 export function operationalEntityReadSql(condition='1'){

@@ -1,3 +1,6 @@
+import {verifiedLiveScope} from '../docs/live-scope.mjs';
+import {storageUsageModel} from '../docs/live-order-response.mjs';
+import {writeActiveArchiveRows,openArchiveTables} from './active-ticket-scope.mjs';
 import {writeNativeTicketRows,nativeTicketSqliteRows} from './live-ticket-ledger.mjs';
 import {closeFinancialValues} from '../docs/close-evidence.mjs';
 import {writeScheduleRows,scheduleSqliteRows,decodeScheduleRow} from './work-schedule.mjs';
@@ -6,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
-import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
+import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, compactActiveTicketScope, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
 import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, maxMediaNormalizedStoreBytes, maxEntityNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
@@ -92,10 +95,9 @@ function encryptedFixtureBucket() {
   read:key=>objects.get(key)};
 }
 
-async function restoreFixture(t,db,storeId,{withSqlite=false,maxTicks=160}={}) {
+async function restoreFixture(t,db,storeId,{withSqlite=false,maxTicks=160,day='2026-11-30'}={}) {
   const bucket=encryptedFixtureBucket();
   const secret='39'.repeat(32);
-  const day='2026-11-30';
   const start=Date.parse(`${day}T06:15:00+09:00`);
   const marker=`${backupPrefix}/${day}/complete.npb`;
   for(let tick=0;tick<maxTicks&&!bucket.objects.has(marker);tick++)await runDailyBackup({DB:db,NP_POS_BACKUPS:bucket,
@@ -300,7 +302,7 @@ async function capacityProxy(t,syntheticActors=[owner]){
     export default {async fetch(request,env){
       try{const url=new URL(request.url),storeId=url.searchParams.get('storeId'),actor=${JSON.stringify(syntheticActors)}[Number(url.searchParams.get('actor')??0)];
       if(!actor)return new Response('Unknown synthetic actor',{status:403});
-      if(url.searchParams.has('operationalRecords'))return Response.json(await readOperationalRecords(env.DB,actor,storeId,{kind:url.searchParams.get('kind'),id:url.searchParams.get('record'),parent:url.searchParams.get('ticket'),person:url.searchParams.get('person'),start:url.searchParams.get('start'),end:url.searchParams.get('end'),revision:Number(url.searchParams.get('revision')),limit:20}));
+      if(url.searchParams.has('operationalRecords'))return Response.json(await readOperationalRecords(env.DB,actor,storeId,{kind:url.searchParams.get('kind'),id:url.searchParams.get('record'),parent:url.searchParams.get('ticket'),person:url.searchParams.get('person'),start:url.searchParams.get('start'),end:url.searchParams.get('end'),revision:Number(url.searchParams.get('revision')),after:url.searchParams.has('after')?Number(url.searchParams.get('after')):null,limit:20}));
       if(url.searchParams.has('inventorySummary'))return Response.json(await readInventoryRangeSummary(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')},Number(url.searchParams.get('revision'))));
       if(url.searchParams.has('customer'))return Response.json(await readScopedCustomerProfile(env.DB,actor,storeId,url.searchParams.get('customer'),Number(url.searchParams.get('revision'))));
       if(url.searchParams.has('accountingRange'))return Response.json(await readScopedAccountingRange(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end'),format:url.searchParams.get('format')},Number(url.searchParams.get('revision'))));
@@ -509,7 +511,7 @@ function denseCapacityFixture(dayCount=250,{castPay=false}={}){
 // were executed over HTTP. The marker is assembled by the actual scoped
 // encoder; each entity is produced by the canonical normalizer. No production
 // data or deployed endpoint participates in this optional stress test.
-async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false,nativeTickets=false}={}){
+async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false,nativeTickets=false,activeTicketMode=false}={}){
   const chronological=[...state.closedDays].reverse();
   const noTickets=nativeTickets?{...state,tickets:[]}:state;
   const noSchedule=schedule?{...noTickets,attendances:[],shifts:[]}:noTickets;
@@ -554,8 +556,17 @@ async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventor
     if(attendance)storage=encodeStoreSections({...noSchedule,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeAttendance:true});
     if(schedule){storage=encodeStoreSections({...noTickets,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeSchedule:true});const writes=writeScheduleRows(db,storeId,storage,'1',[]);for(let i=0;i<writes.length;i+=3)await db.batch(writes.slice(i,i+3));}
     if(nativeTickets){
-      storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeTickets:true});
+      if(activeTicketMode){
+        const closedEmpty={...noTickets,day:{...state.day,status:'closed'},closedDays:[]};
+        storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeTickets:true});
+        storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeActiveTickets:true});
+        storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true});
+      }else storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeTickets:true});
       const writes=writeNativeTicketRows(db,storeId,storage,null,'1',[]);for(let i=0;i<writes.length;i+=4)await db.batch(writes.slice(i,i+4));
+      if(activeTicketMode){
+        const stage=writeActiveArchiveRows(db,storeId,state,{...state,tickets:[]},storage,null,'1',[]);
+        for(let i=0;i<stage.length;i+=4)await db.batch(stage.slice(i,i+4));
+      }
     }
     if(relations&&storage.cashNormalized)storage.cashChangedRows=storage.cashLoadedRows;
     const writes=writeOperationalRecords(db,storeId,storage,null,'1',[]),batchSize=attendance?2:relations?4:16;
@@ -1556,4 +1567,127 @@ test('V11 converts a V10 closed cache beyond the omission threshold and preserve
  r=await applyCommand(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true,command:{type:'open',date:businessDate(),openingCash:10000}});
  assert.equal(r.storage.ticketCount,0);
  const full=await readState(db,owner,id);assert.deepEqual(full.state.closedDays,before.state.closedDays);
+});
+
+
+test('V12 open-day receipt history above 24MiB omits departed data and closes by in-database archival transfer',{skip:process.env.NP_POS_TEST_V12_ACTIVE_D1!=='1'},async t=>{
+ const fixture=denseNativeTicketFixture(240);fixture.closedDays.shift();
+ fixture.day={...fixture.day,status:'open',closedAt:null,closingCash:null};
+ const initialTotals=summary(fixture),{proxy,db}=await capacityProxy(t),id=(await createStore(db,owner,'V12営業中の大容量分割')).store.id;
+ const seeded=await seedDenseV3(db,id,fixture,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true,schedule:true,nativeTickets:true,activeTicketMode:true}),usage=storeStorageUsage(seeded);
+ assert.ok(usage.ticketBytes>maxFullStateBytes,JSON.stringify(usage));assert.equal(usage.activeTicketCount,0);
+ const timing={},url='http://localhost/?'+new URLSearchParams({storeId:id,liveScope:'1'});
+ const call=async(target,options,key)=>{const start=performance.now(),res=await proxy.dispatchFetch(target,options),body=await res.text();assert.equal(res.ok,true,body.slice(0,1200));timing[key]=Math.round(performance.now()-start);return JSON.parse(body);};
+ let r=await call(url,{},'read');assert.ok(verifiedLiveScope(r));assert.equal(storageUsageModel(r.storage)?.activeTicketMode,true);assert.ok(r.liveScope.omittedFields.includes('tickets.completed-history'));assert.deepEqual(r.state.tickets,[]);assert.equal(r.liveScope.todayReport.sales,initialTotals.sales);assert.equal(r.liveScope.todayReport.expectedCash,initialTotals.expectedCash);
+ assert.equal(r.state.npActiveTicketRollup,undefined);
+ const target=fixture.tickets.at(-1),lookup=url+'&'+new URLSearchParams({operationalRecords:'1',kind:'line',ticket:target.id,revision:String(r.revision)});
+ const line=await call(lookup,{},'lineLookup');assert.deepEqual(line.rows.map(row=>JSON.parse(row.record.at(-1))),target.lines);
+ const listURL=url+'&'+new URLSearchParams({operationalRecords:'1',kind:'completed-ticket',revision:String(r.revision)});
+ const page=await call(listURL,{},'list');assert.equal(page.rows.length,20);assert.equal(page.next,19);
+ assert.equal(JSON.parse(page.rows[0].record.at(-1).slice(1))[0].id,fixture.tickets[0].id);
+ const secondPage=await call(listURL+'&after='+page.next,{},'listNext');assert.equal(JSON.parse(secondPage.rows[0].record.at(-1).slice(1))[0].id,fixture.tickets[20].id);
+ const options=command=>({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})});
+ const send=async command=>{r=await call(url,options(command),command.type);assert.ok(r.storage.activeTicketMode);assert.ok(verifiedLiveScope(r),JSON.stringify(r.liveScope));};
+ // A missing archived line must prevent a new operation instead of silently producing
+ // a lower sum or archiving an incomplete receipt.
+ const saved=await db.prepare('SELECT * FROM np_open_archive_lines WHERE store_id=? AND business_date=? AND record_ordinal=0 AND ordinal=0').bind(id,fixture.day.date).first();
+ await db.prepare('DELETE FROM np_open_archive_lines WHERE store_id=? AND business_date=? AND record_ordinal=0 AND ordinal=0').bind(id,fixture.day.date).run();
+ const denied=await proxy.dispatchFetch(url,options({type:'seat',tableIds:['a2'],guests:1,setId:'set60'}));assert.equal(denied.ok,false);assert.equal((await denied.json()).code,'active-archive-incomplete');
+ await db.prepare(`INSERT INTO np_open_archive_lines(${Object.keys(saved).join(',')}) VALUES(${Object.keys(saved).map(()=>'?').join(',')})`).bind(...Object.values(saved)).run();
+ await send({type:'seat',tableIds:['a2'],guests:1,setId:'set60'});const ticketId=r.state.tickets[0].id;
+ const priorStock=r.state.stock.find(row=>row.id==='soda').quantity;
+ await send({type:'order',ticketId,items:[{menuId:'castDrink',quantity:1,castIds:['cast1']}]});
+ assert.equal(r.state.stock.find(row=>row.id==='soda').quantity,priorStock-0.25);
+ await send({type:'deposit',ticketId,method:'cash',amount:1000});
+ const remaining=quote(r.state,ticketId).remaining;
+ await send({type:'settle',ticketId,payments:[{method:'cash',amount:remaining}]});
+ assert.equal(r.state.tickets.length,1);const addedSale=r.state.tickets[0].settlement.total;
+ assert.equal(r.liveScope.todayReport.sales,initialTotals.sales+addedSale);
+ const addedCommission=r.state.tickets[0].settlement.commission;
+ await send({type:'depart',ticketId});assert.deepEqual(r.state.tickets,[]);assert.equal(r.liveScope.todayReport.sales,initialTotals.sales+addedSale);
+ assert.equal(r.storage.ticketCount,241);
+ const facts=await db.prepare('SELECT COUNT(*) n FROM np_open_archive_facts WHERE store_id=?').bind(id).first();assert.equal(facts.n,241);
+ let exactRestore=false;
+ if(process.env.NP_POS_TEST_V12_ACTIVE_RESTORE==='1'){
+  const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:3000});
+  const recovered=await readState(restored.db,owner,id,undefined,{liveScope:true});assert.deepEqual(recovered.state.tickets,[]);assert.deepEqual(recovered.liveScope.todayReport,r.liveScope.todayReport);
+  exactRestore=true;
+ }
+ await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});
+ assert.equal(r.state.day.status,'closed');assert.ok(r.liveScope.omittedFields.includes('tickets.closed-cache'));
+ const archived=await db.prepare('SELECT day_payload,visit_count FROM np_closed_ledger_days WHERE store_id=? AND business_date=?').bind(id,fixture.day.date).first();
+ const day=JSON.parse(archived.day_payload);assert.equal(archived.visit_count,241);assert.equal(day.sales,initialTotals.sales+addedSale);
+ assert.deepEqual(day.commission,addedCommission);assert.equal(day.expectedCash,initialTotals.expectedCash+addedSale);
+ const header=await db.prepare('SELECT summary FROM np_archive_days WHERE store_id=? AND business_date=?').bind(id,fixture.day.date).first();assert.equal(JSON.parse(header.summary).detailsComplete,true);
+ assert.equal((await db.prepare('SELECT COUNT(*) n FROM np_open_archive_tickets WHERE store_id=?').bind(id).first()).n,0);
+ let exactClosedRestore=false;
+ if(process.env.NP_POS_TEST_V12_ACTIVE_RESTORE==='1'){
+  const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:3000,day:'2026-12-01'});
+  const recovered=await readState(restored.db,owner,id,undefined,{liveScope:true});
+  assert.ok(recovered.liveScope.omittedFields.includes('tickets.closed-cache'));
+  assert.deepEqual(recovered.liveScope.todayReport,r.liveScope.todayReport);
+  assert.equal(restored.sqlite.prepare("SELECT COUNT(*) n FROM np_closed_ledger_tickets WHERE store_id=? AND business_date=? AND record_kind='visit'").get(id,fixture.day.date).n,241);
+  exactClosedRestore=true;
+ }
+ // Independent closed ledger retains all old lines after clearing native cache.
+ await send({type:'open',date:businessDate(),openingCash:10000});
+ assert.equal(r.storage.ticketCount,0);
+ assert.equal((await db.prepare("SELECT COUNT(*) n FROM np_closed_ledger_tickets WHERE store_id=? AND business_date=? AND record_kind='visit'").bind(id,fixture.day.date).first()).n,241);
+ const savedLine=await db.prepare('SELECT line_payload FROM np_closed_ledger_lines WHERE store_id=? AND business_date=? AND record_ordinal=? AND ordinal=?').bind(id,fixture.day.date,fixture.tickets.length-1,1).first();assert.equal(JSON.parse(savedLine.line_payload).id,target.lines[1].id);
+ t.diagnostic(JSON.stringify({bytes:usage.bytes,ticketBytes:usage.ticketBytes,activeTicketBytes:usage.activeTicketBytes,baseTickets:usage.ticketCount,totalClosed:241,timing,exactRestore,exactClosedRestore}));
+});
+
+
+test('V12 upgrades an omitted V11 closed cache without loading the full history',async t=>{
+ const {sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'V11からV12の分割切替')).store.id;
+ const fixture=denseNativeTicketFixture(20);
+ await seedDenseV3(db,id,fixture,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true,schedule:true,nativeTickets:true});
+ const before=await readState(db,owner,id,undefined,{liveScope:true});
+ assert.ok(before.liveScope.omittedFields.includes('tickets.closed-cache'));
+ const check=await inspectClosedHistory(db,owner,id);assert.equal(check.activeTicketEligible,true);
+ let r=await compactActiveTicketScope(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:before.revision,reason:'V11営業台帳の分割切替'});
+ assert.equal(r.storage.activeTicketMode,true);assert.ok(r.liveScope.omittedFields.includes('tickets.closed-cache'));
+ const target=fixture.tickets.at(-1),page=await readOperationalRecords(db,owner,id,{kind:'line',parent:target.id,revision:r.revision});
+ assert.deepEqual(page.rows.map(row=>JSON.parse(row.record.at(-1))),target.lines);
+ r=await applyCommand(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true,command:{type:'open',date:businessDate(),openingCash:10000}});
+ assert.equal(r.storage.ticketCount,0);assert.equal(r.storage.activeTicketCount,0);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_closed_ledger_tickets WHERE store_id=? AND business_date=? AND record_kind='visit'").get(id,fixture.day.date).n,20);
+});
+
+test('V12 hot transition to bounded live scope keeps the new visit and zero-loss void stock restoration',async t=>{
+ const {sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'V12営業中の境界切替')).store.id;
+ const fixture=denseNativeTicketFixture(17);fixture.closedDays.shift();fixture.day={...fixture.day,status:'open',closedAt:null,closingCash:null};
+ const targetBytes=2*1024*1024-100,extra=targetBytes-Buffer.byteLength(JSON.stringify(fixture.tickets));
+ assert.ok(extra>0&&extra<70000);fixture.tickets[0].lines[0].legacyExtension.description+='a'.repeat(extra);
+ const storage=await seedDenseV3(db,id,fixture,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true,schedule:true,nativeTickets:true,activeTicketMode:true});
+ assert.equal(storage.ticketEntry.bytes,targetBytes);
+ let r=await readState(db,owner,id,undefined,{liveScope:true});assert.equal(r.state.tickets.length,17);
+ const total=summary(fixture),send=async command=>{
+  r=await applyCommand(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:r.liveScope!=null,command});
+  assert.ok(verifiedLiveScope(r));assert.ok(r.liveScope.omittedFields.includes('tickets.completed-history'));
+ };
+ await send({type:'seat',tableIds:['a2'],guests:1,setId:'set60'});assert.equal(r.state.tickets.length,1);
+ const ticketId=r.state.tickets[0].id,soda=r.state.stock.find(row=>row.id==='soda').quantity;
+ await send({type:'order',ticketId,items:[{menuId:'castDrink',quantity:1,castIds:['cast1']}]});assert.equal(r.state.stock.find(row=>row.id==='soda').quantity,soda-0.25);
+ await send({type:'void',ticketId,returnStock:true,reason:'隔離された取消試験'});assert.equal(r.state.stock.find(row=>row.id==='soda').quantity,soda);
+ assert.equal(r.state.tickets.length,0);assert.equal(r.liveScope.todayReport.sales,total.sales);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_live_visits WHERE store_id=? AND status='void'").get(id).n,1);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_open_archive_tickets WHERE store_id=? AND status='void'").get(id).n,1);
+ const wrong=sqlite.prepare('UPDATE np_open_archive_facts SET sales=sales+1 WHERE store_id=? AND ordinal=0');wrong.run(id);
+ await assert.rejects(readState(db,owner,id,undefined,{liveScope:true}),{code:'active-archive-incomplete'});
+ sqlite.prepare('UPDATE np_open_archive_facts SET sales=sales-1 WHERE store_id=? AND ordinal=0').run(id);
+ sqlite.prepare('UPDATE np_open_archive_facts SET cash_tender=cash_tender+1 WHERE store_id=? AND ordinal=0').run(id);
+ await assert.rejects(readState(db,owner,id,undefined,{liveScope:true}),{code:'active-archive-incomplete'});
+ sqlite.prepare('UPDATE np_open_archive_facts SET cash_tender=cash_tender-1 WHERE store_id=? AND ordinal=0').run(id);
+ await send({type:'seat',tableIds:['a2'],guests:1,setId:'set60'});assert.equal(r.state.tickets.length,1);
+ const newId=r.state.tickets[0].id;await send({type:'deposit',ticketId:newId,method:'cash',amount:1000});
+ const remaining=quote(r.state,newId).remaining;
+ await send({type:'settle',ticketId:newId,payments:[{method:'card',amount:remaining}]});
+ const added=r.state.tickets[0].settlement.total;await send({type:'depart',ticketId:newId});
+ assert.equal(r.liveScope.todayReport.sales,total.sales+added);assert.equal(r.liveScope.todayReport.cash,total.payments.cash+1000);assert.equal(r.liveScope.todayReport.card,total.payments.card+remaining);
+ r=await applyCommand(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true,command:{type:'close',actualCash:r.liveScope.todayReport.expectedCash}});
+ assert.ok(r.liveScope.omittedFields.includes('tickets.closed-cache'));
+ const day=JSON.parse(sqlite.prepare('SELECT day_payload FROM np_closed_ledger_days WHERE store_id=? AND business_date=?').get(id,fixture.day.date).day_payload);
+ assert.equal(day.sales,total.sales+added);assert.equal(day.tickets,18);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_closed_ledger_tickets WHERE store_id=? AND status='void'").get(id).n,1);
 });

@@ -1,4 +1,4 @@
-import {maxNativeTicketBytes,maxActiveTicketBytes,validNativeTicketEntry} from './live-ticket-ledger.mjs';
+import {maxNativeTicketBytes,maxActiveTicketBytes,activeTicketBytes,validNativeTicketEntry} from './live-ticket-ledger.mjs';
 import {maxDailyWorkBytes,maxShiftJournalBytes,scheduleBytes,validScheduleEntry} from './work-schedule.mjs';
 import {maxPayrollRecordBytes,payrollPartBytes,validPayrollParts,maxAttendanceRecordBytes,attendancePartBytes,validAttendanceParts} from './operational-relations.mjs';
 import {maxCashLedgerBytes,cashCoverageSql,verifyCashCoverage} from './operational-ledger.mjs';
@@ -32,9 +32,12 @@ const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCa
 // operations that require full frozen payroll evidence must not run blind.
 const omittedPayrollCommands=new Set(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','savePayrollDraft','finalizePayroll','savePayrollRate','assignPayrollTemplate',...scopedStaffPayrollCommands,'saveManagedAttendance','reviewCastAttendance','saveShift','removeShift']);
 const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands,'saveManagedAttendance','reviewCastAttendance','saveShift','removeShift']);
+// Operations that use only occupying/open/paid visits and the verified financial
+// projection. Corrections to omitted completed receipts remain ID-level reads.
+const activeTicketCommands=new Set(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion']);
 export function scopedCommandsFor(current){
  const {state,role,profileId}=current;
- return scopedCommands.filter(type=>(!current.storage?.ticketsOmitted||type==='open')&&(!current.storage?.payrollOmittedParts?.length&&!current.storage?.attendanceOmittedParts?.length&&!current.storage?.scheduleOmitted||omittedPayrollCommands.has(type))&&(!['saveManagedAttendance','reviewCastAttendance'].includes(type)||current.storage?.attendanceNormalized===true)&&(!['saveShift','removeShift'].includes(type)||current.storage?.scheduleNormalized===true)&&(type!=='saveCustomer'||current.storage?.mediaNormalized===true&&role!=='staff'&&roleGroupAllowed(state,role,'customers',profileId))&&(!reportOperations.has(type)||role!=='staff'&&roleGroupAllowed(state,role,'reports',profileId))&&
+ return scopedCommands.filter(type=>(!current.storage?.ticketsOmitted||type==='open')&&(!current.storage?.activeTicketsOmitted||activeTicketCommands.has(type))&&(!current.storage?.payrollOmittedParts?.length&&!current.storage?.attendanceOmittedParts?.length&&!current.storage?.scheduleOmitted||omittedPayrollCommands.has(type))&&(!['saveManagedAttendance','reviewCastAttendance'].includes(type)||current.storage?.attendanceNormalized===true)&&(!['saveShift','removeShift'].includes(type)||current.storage?.scheduleNormalized===true)&&(type!=='saveCustomer'||current.storage?.mediaNormalized===true&&role!=='staff'&&roleGroupAllowed(state,role,'customers',profileId))&&(!reportOperations.has(type)||role!=='staff'&&roleGroupAllowed(state,role,'reports',profileId))&&
    (!managerOperations.has(type)||role!=='staff')&&(!adminOperations.has(type)||role==='admin')&&roleAllowsCommand(state,role,{type},profileId));
 }
 export function canUseLiveScope(current){
@@ -46,7 +49,7 @@ export function canUseLiveScope(current){
    storage.totalBytes-storage.normalizedHistoryBytes-(storage.mediaBytes??0)-(storage.inventoryBytes??0)-(storage.cashBytes??0)-(storage.relationalNormalized?payrollPartBytes(storage.payrollParts):0)-(storage.attendanceNormalized?attendancePartBytes(storage.attendanceParts):0)-(storage.scheduleNormalized?scheduleBytes(storage.scheduleEntries):0)-(storage.nativeTickets?storage.ticketEntry.bytes:0)<=maxStoreSnapshotBytes&&
    (!storage.relationalNormalized||validPayrollParts(storage.payrollParts))&&(!storage.attendanceNormalized||validAttendanceParts(storage.attendanceParts))&&
    (!storage.scheduleNormalized||Array.isArray(storage.scheduleEntries)&&storage.scheduleEntries.every(validScheduleEntry))&&
-   (!storage.nativeTickets||validNativeTicketEntry(storage.ticketEntry)&&(storage.ticketEntry.dayStatus==='closed'||storage.ticketEntry.bytes<=maxActiveTicketBytes))&&
+   (!storage.nativeTickets||validNativeTicketEntry(storage.ticketEntry)&&(storage.ticketEntry.dayStatus==='closed'||activeTicketBytes(storage.ticketEntry)<=maxActiveTicketBytes))&&
    (!storage.cashNormalized||storage.typedNormalized&&Number.isSafeInteger(storage.cashBytes)&&storage.cashBytes>=2&&storage.cashBytes<=maxCashLedgerBytes)&&
    Array.isArray(storage.externalEntry?.dates)&&isReportDate(state.day?.date)&&
    (state.day.status==='open'?!storage.externalEntry.dates.some(date=>date>=state.day.date):state.day.status==='closed'&&storage.externalEntry.dates.includes(state.day.date)&&!storage.externalEntry.dates.some(date=>date>state.day.date))&&
@@ -88,7 +91,7 @@ export function verifyScopedCommand(current,command,historyRevision){
 // single target independently. Canonical rows and backups keep every image.
 export const scopedOmissions=Object.freeze(['closedDays','customers.photo','customers.bottleKeeps.photo']);
 export function projectScopedState(source,floorMonthSales){
- const state={...source,floorMonthSales};delete state.auditLog;
+ const state={...source,floorMonthSales};delete state.auditLog;delete state.npActiveTicketRollup;
  if(Array.isArray(source.customers))state.customers=source.customers.map(({photo,...customer})=>{
    if(customer.bottleKeeps)customer.bottleKeeps=customer.bottleKeeps.map(({photo,...bottle})=>bottle);
    return customer;

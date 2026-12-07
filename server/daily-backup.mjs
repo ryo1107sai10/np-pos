@@ -1,4 +1,5 @@
-import {liveTicketTables,nativeTicketManifestPrefix,nativeTicketBackupCondition} from './live-ticket-ledger.mjs';
+import {openArchiveTables,activeArchiveBackupCondition} from './active-ticket-scope.mjs';
+import {liveTicketTables,nativeTicketManifestPrefix,activeTicketManifestPrefix,nativeTicketBackupCondition} from './live-ticket-ledger.mjs';
 import {dailyWorkTable,shiftJournalTable,scheduleBackupCondition,scheduleManifestPrefix} from './work-schedule.mjs';
 import {rootTable,cellTable,relationalManifestPrefix,attendanceManifestPrefix,relationalBackupCondition} from './operational-relations.mjs';
 import {operationalKeysTable,operationalTable,cashTable,operationalBackupCondition,operationalManifestPrefix} from './operational-ledger.mjs';
@@ -28,7 +29,7 @@ async function backupPageProfile(db,job) {
     ORDER BY sequence LIMIT 1`,entitySectionManifestPrefix.length,job.backup_day,job.store_id);
   // The marker is read from the *captured* stage, never the current live
   // store. A concurrent V4->V5 migration cannot affect part boundaries.
-  return [entitySectionManifestPrefix,operationalManifestPrefix,relationalManifestPrefix,attendanceManifestPrefix,scheduleManifestPrefix,nativeTicketManifestPrefix].includes(marker?.marker)?entityPageProfile:legacyPageProfile;
+  return [entitySectionManifestPrefix,operationalManifestPrefix,relationalManifestPrefix,attendanceManifestPrefix,scheduleManifestPrefix,nativeTicketManifestPrefix,activeTicketManifestPrefix].includes(marker?.marker)?entityPageProfile:legacyPageProfile;
 }
 const sourceScopes = {
   np_stores:'id = ?',
@@ -53,6 +54,7 @@ const sourceScopes = {
   [operationalTable.name]:`store_id = ? AND ${operationalBackupCondition}`,
   [rootTable.name]:`store_id = ? AND ${relationalBackupCondition}`,
   [cellTable.name]:`store_id = ? AND ${relationalBackupCondition}`,
+  ...Object.fromEntries(Object.values(openArchiveTables).map(({name})=>[name,`store_id = ? AND ${activeArchiveBackupCondition}`])),
   ...Object.fromEntries(liveTicketTables.map(({name})=>[name,`store_id = ? AND ${nativeTicketBackupCondition}`])),
   [dailyWorkTable.name]:`store_id = ? AND ${scheduleBackupCondition}`,
   [shiftJournalTable.name]:`store_id = ? AND ${scheduleBackupCondition}`,
@@ -104,7 +106,7 @@ async function captureSnapshot(db,job,now) {
     return prepared(db,`INSERT INTO np_backup_stage (backup_day,store_id,source_table,ordinal,payload)
       SELECT ?,?,?,${hasPosition ? 'position' : 'NULL'},${payload} FROM ${table}
       WHERE (${scope}) AND ${ownsJob} ORDER BY ${table===cellTable.name?'store_id,section,entity_key,ordinal':table===rootTable.name?'store_id,section,entity_key':columns.slice(0,2).join(',')}`,
-    day,storeId,table,storeId,...(table.startsWith('np_closed_ledger_')||table.startsWith('np_inventory_')||table===customerMediaTable||table===operationalKeysTable.name||table===operationalTable.name||table===cashTable.name||table===rootTable.name||table===cellTable.name||table===dailyWorkTable.name||table===shiftJournalTable.name||liveTicketTables.some(row=>row.name===table)?[storeId]:[]),...jobArgs(job));
+    day,storeId,table,storeId,...(table.startsWith('np_closed_ledger_')||table.startsWith('np_inventory_')||table===customerMediaTable||table===operationalKeysTable.name||table===operationalTable.name||table===cashTable.name||table===rootTable.name||table===cellTable.name||table===dailyWorkTable.name||table===shiftJournalTable.name||liveTicketTables.some(row=>row.name===table)||Object.values(openArchiveTables).some(row=>row.name===table)?[storeId]:[]),...jobArgs(job));
   });
   await db.batch([
     ...stage,

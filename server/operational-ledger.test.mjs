@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {databaseAdapter} from './restore-drill.mjs';
 import {apply,businessDate,createDemo,quote,summary} from '../docs/engine.mjs';
-import {applyCommand,compactClosedHistory,compactCustomerMedia,compactStateEntities,compactInventoryLedger,compactOperationalLedger,compactOperationalRelations,compactAttendanceLedger,compactWorkSchedule,compactNativeTickets,readOperationalRecords,readScopedStaffPayrollMonth,inspectClosedHistory,createStore,migrateState,readState,listStores,inviteMember,readScopedCastPayrollMonth} from './database.mjs';
+import {applyCommand,compactClosedHistory,compactCustomerMedia,compactStateEntities,compactInventoryLedger,compactOperationalLedger,compactOperationalRelations,compactAttendanceLedger,compactWorkSchedule,compactNativeTickets,compactActiveTicketScope,readOperationalRecords,readScopedStaffPayrollMonth,inspectClosedHistory,createStore,migrateState,readState,listStores,inviteMember,readScopedCastPayrollMonth} from './database.mjs';
 import {runDailyBackup} from './daily-backup.mjs';
 import {restoreArchives} from './restore-backup.mjs';
 import {backupPrefix} from './backup-format.mjs';
@@ -314,4 +314,38 @@ test('V11 native visits preserve exact V10 data and independently indexed order,
  for(let i=0;i<180&&!objects.has(marker);i++)await runDailyBackup({DB:db,NP_POS_BACKUPS:bucket,NP_POS_BACKUP_KEY:secret,NP_POS_BACKUP_RUN:'1'},{now:startAt+i*60000});
  assert.ok(objects.has(marker));const restored=new DatabaseSync(':memory:');t.after(()=>restored.close());
  await restoreArchives(restored,secret,day,[id],key=>objects.get(key));assert.deepEqual((await readState(databaseAdapter(restored),owner,id)).state,final.state);
+});
+
+
+test('V12 closed owner migration stages each completed visit atomically and preserves exact open backup',async t=>{
+ const {sqlite,db,id,r:base}=await fixture(t);let r=base;
+ for(const compact of [compactOperationalLedger,compactOperationalRelations,compactAttendanceLedger,compactWorkSchedule,compactNativeTickets])
+  r=await compact(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,reason:'V12準備'});
+ const before=await readState(db,owner,id),input={operationId:crypto.randomUUID(),expectedRevision:r.revision,reason:'営業中の対象別処理'};
+ assert.ok((await inspectClosedHistory(db,owner,id)).activeTicketEligible);
+ await assert.rejects(compactActiveTicketScope(db,manager,id,input),{code:'forbidden'});
+ r=await compactActiveTicketScope(db,owner,id,input);assert.ok(r.storage.activeTicketMode);
+ assert.deepEqual((await readState(db,owner,id)).state,before.state);
+ assert.equal((await compactActiveTicketScope(db,owner,id,input)).revision,r.revision);
+ const send=async command=>{r=await applyCommand(db,owner,id,args(r,command));assert.ok(r.storage.activeTicketMode);};
+ await send({type:'open',date:businessDate(),openingCash:10000});
+ await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=r.state.tickets[0].id;
+ await send({type:'order',ticketId,items:[{menuId:'castDrink',quantity:1,castIds:['cast1']}]});
+ await send({type:'deposit',ticketId,method:'cash',amount:1000});
+ await send({type:'settle',ticketId,payments:[{method:'cash',amount:quote(r.state,ticketId).remaining}]});
+ const totals=summary(r.state);
+ await send({type:'depart',ticketId});
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM np_open_archive_tickets WHERE store_id=?').get(id).n,1);
+ const fact=sqlite.prepare('SELECT sales,cash_tender,cash_deposit FROM np_open_archive_facts WHERE store_id=?').get(id);
+ assert.deepEqual({...fact},{sales:totals.sales,cash_tender:totals.tenderPayments.cash,cash_deposit:1000});
+ assert.ok(sqlite.prepare('SELECT COUNT(*) n FROM np_open_archive_commission WHERE store_id=?').get(id).n>0);
+ const openState=await readState(db,owner,id);
+ const objects=new Map(),bucket={async head(key){return objects.has(key)?{}:null;},async put(key,value){if(objects.has(key))return null;objects.set(key,Uint8Array.from(value));return {};},async get(key){return objects.has(key)?{arrayBuffer:async()=>objects.get(key).slice().buffer}:null;}};
+ const secret='f3'.repeat(32),day='2026-12-01',startAt=Date.parse(day+'T06:15:00+09:00'),marker=`${backupPrefix}/${day}/complete.npb`;
+ for(let i=0;i<180&&!objects.has(marker);i++)await runDailyBackup({DB:db,NP_POS_BACKUPS:bucket,NP_POS_BACKUP_KEY:secret,NP_POS_BACKUP_RUN:'1'},{now:startAt+i*60000});
+ assert.ok(objects.has(marker));const restored=new DatabaseSync(':memory:');t.after(()=>restored.close());
+ await restoreArchives(restored,secret,day,[id],key=>objects.get(key));assert.deepEqual((await readState(databaseAdapter(restored),owner,id)).state,openState.state);
+ await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});assert.equal(r.state.day.status,'closed');
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM np_open_archive_tickets WHERE store_id=?').get(id).n,0);
+ const final=await readState(db,owner,id);assert.equal(final.state.closedDays[0].ticketSnapshots[0].id,ticketId);
 });

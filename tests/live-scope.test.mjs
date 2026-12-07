@@ -47,3 +47,11 @@ test('V11 closed-ticket cache omission is accepted only with an empty closed wor
  const unsafe=structuredClone(closed);unsafe.liveScope.commands.push('order');assert.equal(verifiedLiveScope(unsafe),null);
  const partial=structuredClone(closed);partial.state.tickets=[{id:'partial-receipt'}];assert.equal(verifiedLiveScope(partial),null);
 });
+
+test('V12 completed-history omission accepts solely occupying visits and active-day operations',()=>{
+ const active=structuredClone(response);active.state.day.status='open';active.state.tickets=[{id:'open',status:'open'},{id:'paid',status:'paid'}];active.liveScope.commands=['open','order','settle','depart','seat','close'];active.liveScope.closedDates=['2026-11-29'];active.liveScope.omittedFields=['closedDays','tickets.completed-history'];
+ assert.ok(verifiedLiveScope(active));assert.equal(scopedCommandAllowed(verifiedLiveScope(active),active.state,{type:'order'}),true);
+ for(const mutate of [r=>r.state.tickets.push({id:'done',status:'departed'}),r=>r.state.day.status='closed',r=>r.liveScope.commands.push('saveLayout'),r=>r.state.npActiveTicketRollup={sales:10}]){
+  const wrong=structuredClone(active);mutate(wrong);assert.equal(verifiedLiveScope(wrong),null);
+ }
+});

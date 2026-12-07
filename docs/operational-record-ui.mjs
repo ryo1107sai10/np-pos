@@ -1,7 +1,7 @@
 // A compact, read-only view of the selected canonical records. The public
 // demo uses the same query contract over its isolated browser data.
 export const operationRecordKinds=Object.freeze({
- ticket:'本営業日の伝票',line:'注文明細',payment:'決済明細',deposit:'前受金',
+ ticket:'本営業日の伝票','completed-ticket':'本日完了伝票一覧',line:'注文明細',payment:'決済明細',deposit:'前受金',
  'cast-attendance':'キャスト勤怠','cast-daily-attendance':'キャスト日別勤務集計',shift:'キャストシフト','staffLabor:attendance':'従業員勤怠',
  'payroll:records':'キャスト給与','staffPayroll:records':'従業員給与'
 });
@@ -17,11 +17,13 @@ export function operationalLookupQuery({kind,target,recordId='',start,end,revisi
  if(!Object.hasOwn(operationRecordKinds,kind)||typeof target!=='string'||target.length>256||/[\u0000-\u001f]/.test(target)||!natural(revision)||!(after===null||natural(after)))throw new Error('対象と保存番号を確認してください。');
  if(typeof recordId!=='string'||recordId.length>256||/[\u0000-\u001f]/.test(recordId))throw new Error('明細IDを確認してください。');
  target=target.trim();recordId=recordId.trim();
+ if(kind==='completed-ticket')return {kind,revision,after};
  if(kind==='ticket'&&!target||ticketKinds.has(kind)&&kind!=='ticket'&&!target&&!recordId)throw new Error('本営業日の伝票IDを選択してください。');
  if(personKinds.has(kind)&&(!iso(start)||!iso(end)||start>end||Date.parse(end)-Date.parse(start)>366*86400000))throw new Error('対象期間を開始日・終了日で指定してください（366日以内）。');
  return {kind,revision,after,...(kind==='ticket'?{id:target}:ticketKinds.has(kind)?{...(target&&{parent:target}),...(recordId&&{id:recordId})}:{...(target&&{person:target}),start,end})};
 }
 function demoKindRows(state,kind,target){
+ if(kind==='completed-ticket')return (state.tickets??[]).filter(row=>['departed','void','cancelled'].includes(row.status)).map(({id,number,status,guests,settlement})=>({id,number,status,guests,settlement:settlement?{total:settlement.total}:null}));
  if(kind==='ticket')return (state.tickets??[]).filter(row=>row.id===target);
  if(['line','payment','deposit'].includes(kind)){const key={line:'lines',payment:'payments',deposit:'deposits'}[kind];return (state.tickets??[]).filter(row=>!target||row.id===target).flatMap(row=>row[key]??[]);}
  if(kind==='cast-attendance')return state.castAttendance??[];
@@ -44,10 +46,10 @@ export function operationalLookupResponse(result,query){
  !(result.next===null||natural(result.next)))throw new Error('業務レコードの保存版を再確認してください。');
  let prior=query.after??-1;
  const rows=result.rows.map(({cursor,record})=>{
-  if(!natural(cursor)||cursor<=prior||!Array.isArray(record)||record.length!==13||record[2]!==(query.kind==='cast-daily-attendance'?'cast-attendance':query.kind)||typeof record.at(-1)!=='string')throw new Error('業務レコードの項目が一致しません。');
+  if(!natural(cursor)||cursor<=prior||!Array.isArray(record)||record.length!==13||record[2]!==(query.kind==='cast-daily-attendance'?'cast-attendance':query.kind==='completed-ticket'?'ticket':query.kind)||typeof record.at(-1)!=='string')throw new Error('業務レコードの項目が一致しません。');
   prior=cursor;
   const raw=record.at(-1),parsed=JSON.parse(raw.startsWith('!')?raw.slice(1):raw),value=raw.startsWith('!')?parsed[0]:parsed;
-  if(!value||typeof value!=='object'||Array.isArray(value)||query.id&&value.id!==query.id||query.parent&&record[4]!==query.parent||query.person&&personOf(value)!==query.person||query.start&&(!iso(dateOf(value))||dateOf(value)<query.start||dateOf(value)>query.end))throw new Error('対象レコードが一致しません。');
+  if(!value||typeof value!=='object'||Array.isArray(value)||query.kind==='completed-ticket'&&(typeof value.id!=='string'||!value.id||!natural(value.number)||!['departed','void','cancelled'].includes(value.status)||value.guests!==null&&!natural(value.guests)||value.settlement!==null&&!natural(value.settlement?.total))||query.id&&value.id!==query.id||query.parent&&record[4]!==query.parent||query.person&&personOf(value)!==query.person||query.start&&(!iso(dateOf(value))||dateOf(value)<query.start||dateOf(value)>query.end))throw new Error('対象レコードが一致しません。');
   return {cursor,value};
  });
  if(result.next!==null&&(!rows.length||result.next!==prior))throw new Error('次の表示位置を確認してください。');
@@ -64,13 +66,13 @@ export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=fal
  const rows=(model.result?.rows??[]).map(({value})=>{
   // The user's store deliberately hides receivables everywhere in this view.
   if(['payment','deposit'].includes(kind)&&value.method==='receivable')return '';
-  const name=kind==='ticket'?('伝票 '+String(value.number??'—')):kind==='line'?value.name:kind==='payment'||kind==='deposit'?({cash:'現金',card:'カード',qr:'QR',other:'その他'}[value.method]??'その他'):payrollKinds.has(kind)?(value.snapshot?.castName??value.snapshot?.personName??personOf(value)):value.personName??value.name??options.find(row=>row.id===personOf(value))?.label??personOf(value)??kindName(kind);
-  const caption=kind==='ticket'?value.status:kind==='line'?`${value.quantity??0}点`:kind==='payment'||kind==='deposit'?value.id:payrollKinds.has(kind)?`${value.month} ／ ${value.status==='final'?'確定':'下書き'}`:(dateOf(value)??'—');
-  const amount=kind==='ticket'?value.settlement?.total:kind==='line'?value.total??value.price:kind==='payment'||kind==='deposit'?value.amount:payrollKinds.has(kind)?value.snapshot?.net:null;
+  const name=['ticket','completed-ticket'].includes(kind)?('伝票 '+String(value.number??'—')):kind==='line'?value.name:kind==='payment'||kind==='deposit'?({cash:'現金',card:'カード',qr:'QR',other:'その他'}[value.method]??'その他'):payrollKinds.has(kind)?(value.snapshot?.castName??value.snapshot?.personName??personOf(value)):value.personName??value.name??options.find(row=>row.id===personOf(value))?.label??personOf(value)??kindName(kind);
+  const caption=kind==='completed-ticket'?({departed:'退店済み',void:'未会計取消',cancelled:'会計取消'}[value.status]??'—'):kind==='ticket'?value.status:kind==='line'?`${value.quantity??0}点`:kind==='payment'||kind==='deposit'?value.id:payrollKinds.has(kind)?`${value.month} ／ ${value.status==='final'?'確定':'下書き'}`:(dateOf(value)??'—');
+  const amount=['ticket','completed-ticket'].includes(kind)?value.settlement?.total:kind==='line'?value.total??value.price:kind==='payment'||kind==='deposit'?value.amount:payrollKinds.has(kind)?value.snapshot?.net:null;
   const attendanceDetail=kind==='cast-daily-attendance'?'<p class="form-hint">'+escape('勤務 '+(value.minutes??0)+'分')+'</p>':attendanceKinds.has(kind)&&value.id?'<p class="form-hint">'+escape(value.voidedAt?'取消済':value.status==='pending'?'確認待ち':value.status==='absent'?'欠勤':value.clockOutAt===null?'未退勤':'勤務 '+(value.minutes??0)+'分')+'</p>'+ (canAttendanceWrite&&!value.voidedAt?button('勤怠を訂正','archive-attendance-edit',{tone:'quiet',id:value.id}):''):'';
   const shiftDetail=kind==='shift'?`<p class="form-hint">${escape(shiftTime(value.startMinute)+' 〜 '+shiftTime(value.endMinute)+(value.status==='confirmed'?' ／ 確定':' ／ 希望'))}<br>${escape(value.note??'')}</p>${canShiftWrite?button('シフトを変更','archive-shift-edit',{tone:'quiet',id:value.id}):''}`:'';
   const detail=payrollKinds.has(kind)&&value.snapshot?'<details><summary>支給明細</summary>'+[['勤務時間',Math.round((value.snapshot.minutes??0))+'分'],['時給分',renderMoney(value.snapshot.hourlyPay)],['手当',renderMoney(value.snapshot.allowanceTotal)],['控除',renderMoney(value.snapshot.deductionTotal)],['支給合計',renderMoney(value.snapshot.net)]].map(([label,v])=>`<p class="form-hint">${escape(label)}：${escape(v)}</p>`).join('')+'</details>':'';
-  return `<div class="panel" style="padding:12px;margin-top:8px"><div class="lr-money-list"><div><dt>${escape(name??'—')}<br><small>${escape(caption??'—')}</small></dt><dd>${escape(renderMoney(amount))}</dd></div></div>${detail}${attendanceDetail}${shiftDetail}<p class="form-hint">ID：${escape(value.id??personOf(value)??'—')}</p></div>`;
+  return `<div class="panel" style="padding:12px;margin-top:8px"><div class="lr-money-list"><div><dt>${escape(name??'—')}<br><small>${escape(caption??'—')}</small></dt><dd>${escape(renderMoney(amount))}</dd></div></div>${detail}${attendanceDetail}${shiftDetail}${kind==='completed-ticket'?`<div class="actions">${button('注文明細','archive-completed-lines',{id:value.id,tone:'quiet'})}${button('決済明細','archive-completed-payments',{id:value.id,tone:'quiet'})}</div>`:''}<p class="form-hint">ID：${escape(value.id??personOf(value)??'—')}</p></div>`;
  }).join('');
  const monthly=payrollKinds.has(kind)&&target&&iso(start)&&iso(end)&&start.endsWith('-01')&&start.slice(0,7)===end.slice(0,7)&&model.result&&model.after==null&&model.result.rows.length<=1;
  const record=monthly?model.result.rows[0]?.value:null;
