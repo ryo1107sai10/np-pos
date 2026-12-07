@@ -2,10 +2,11 @@
 // demo uses the same query contract over its isolated browser data.
 export const operationRecordKinds=Object.freeze({
  ticket:'本営業日の伝票',line:'注文明細',payment:'決済明細',deposit:'前受金',
- 'cast-attendance':'キャスト勤怠',shift:'キャストシフト','staffLabor:attendance':'従業員勤怠',
+ 'cast-attendance':'キャスト勤怠','cast-daily-attendance':'キャスト日別勤務集計',shift:'キャストシフト','staffLabor:attendance':'従業員勤怠',
  'payroll:records':'キャスト給与','staffPayroll:records':'従業員給与'
 });
-const personKinds=new Set(['cast-attendance','shift','staffLabor:attendance','payroll:records','staffPayroll:records']);
+const personKinds=new Set(['cast-attendance','cast-daily-attendance','shift','staffLabor:attendance','payroll:records','staffPayroll:records']);
+const attendanceKinds=new Set(['cast-attendance','staffLabor:attendance']);
 const payrollKinds=new Set(['payroll:records','staffPayroll:records']);
 const ticketKinds=new Set(['ticket','line','payment','deposit']);
 const kindName=kind=>operationRecordKinds[kind]??'業務記録';
@@ -22,7 +23,8 @@ export function operationalLookupQuery({kind,target,start,end,revision,after=nul
 function demoKindRows(state,kind,target){
  if(kind==='ticket')return (state.tickets??[]).filter(row=>row.id===target);
  if(['line','payment','deposit'].includes(kind))return (state.tickets??[]).find(row=>row.id===target)?.[{line:'lines',payment:'payments',deposit:'deposits'}[kind]]??[];
- if(kind==='cast-attendance')return state.castAttendance??state.attendances??[];
+ if(kind==='cast-attendance')return state.castAttendance??[];
+ if(kind==='cast-daily-attendance')return state.attendances??[];
  if(kind==='shift')return state.shifts??[];
  if(kind==='staffLabor:attendance')return state.staffLabor?.attendance??[];
  if(kind==='payroll:records')return state.payroll?.records??[];
@@ -41,7 +43,7 @@ export function operationalLookupResponse(result,query){
  !(result.next===null||natural(result.next)))throw new Error('業務レコードの保存版を再確認してください。');
  let prior=query.after??-1;
  const rows=result.rows.map(({cursor,record})=>{
-  if(!natural(cursor)||cursor<=prior||!Array.isArray(record)||record.length!==13||record[2]!==query.kind||typeof record.at(-1)!=='string')throw new Error('業務レコードの項目が一致しません。');
+  if(!natural(cursor)||cursor<=prior||!Array.isArray(record)||record.length!==13||record[2]!==(query.kind==='cast-daily-attendance'?'cast-attendance':query.kind)||typeof record.at(-1)!=='string')throw new Error('業務レコードの項目が一致しません。');
   prior=cursor;
   const raw=record.at(-1),parsed=JSON.parse(raw.startsWith('!')?raw.slice(1):raw),value=raw.startsWith('!')?parsed[0]:parsed;
   if(!value||typeof value!=='object'||Array.isArray(value)||query.id&&value.id!==query.id||query.parent&&record[4]!==query.parent||query.person&&personOf(value)!==query.person||query.start&&(!iso(dateOf(value))||dateOf(value)<query.start||dateOf(value)>query.end))throw new Error('対象レコードが一致しません。');
@@ -50,7 +52,7 @@ export function operationalLookupResponse(result,query){
  if(result.next!==null&&(!rows.length||result.next!==prior))throw new Error('次の表示位置を確認してください。');
  return {...result,rows};
 }
-export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=false,canWrite=false}){
+export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=false,canWrite=false,canAttendanceWrite=false}){
  const model=modal.operational??{},kind=model.kind??'ticket',target=model.target??'',start=model.start??(state?.day?.date?state.day.date.slice(0,7)+'-01':''),end=model.end??state?.day?.date??'';
  const tickets=(state?.tickets??[]).map(row=>({id:row.id,label:`伝票 ${row.number}`}));
  const cast=[...(state?.cast??[]),...(state?.archivedCast??[])].map(row=>({id:row.id,label:row.name}));
@@ -60,11 +62,12 @@ export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=fal
  const rows=(model.result?.rows??[]).map(({value})=>{
   // The user's store deliberately hides receivables everywhere in this view.
   if(['payment','deposit'].includes(kind)&&value.method==='receivable')return '';
-  const name=kind==='ticket'?('伝票 '+String(value.number??'—')):kind==='line'?value.name:kind==='payment'||kind==='deposit'?({cash:'現金',card:'カード',qr:'QR',other:'その他'}[value.method]??'その他'):payrollKinds.has(kind)?(value.snapshot?.castName??value.snapshot?.personName??personOf(value)):value.name??personOf(value)??kindName(kind);
+  const name=kind==='ticket'?('伝票 '+String(value.number??'—')):kind==='line'?value.name:kind==='payment'||kind==='deposit'?({cash:'現金',card:'カード',qr:'QR',other:'その他'}[value.method]??'その他'):payrollKinds.has(kind)?(value.snapshot?.castName??value.snapshot?.personName??personOf(value)):value.personName??value.name??options.find(row=>row.id===personOf(value))?.label??personOf(value)??kindName(kind);
   const caption=kind==='ticket'?value.status:kind==='line'?`${value.quantity??0}点`:kind==='payment'||kind==='deposit'?value.id:payrollKinds.has(kind)?`${value.month} ／ ${value.status==='final'?'確定':'下書き'}`:(dateOf(value)??'—');
   const amount=kind==='ticket'?value.settlement?.total:kind==='line'?value.total??value.price:kind==='payment'||kind==='deposit'?value.amount:payrollKinds.has(kind)?value.snapshot?.net:null;
+  const attendanceDetail=kind==='cast-daily-attendance'?'<p class="form-hint">'+escape('勤務 '+(value.minutes??0)+'分')+'</p>':attendanceKinds.has(kind)&&value.id?'<p class="form-hint">'+escape(value.voidedAt?'取消済':value.status==='pending'?'確認待ち':value.status==='absent'?'欠勤':value.clockOutAt===null?'未退勤':'勤務 '+(value.minutes??0)+'分')+'</p>'+ (canAttendanceWrite&&!value.voidedAt?button('勤怠を訂正','archive-attendance-edit',{tone:'quiet',id:value.id}):''):'';
   const detail=payrollKinds.has(kind)&&value.snapshot?'<details><summary>支給明細</summary>'+[['勤務時間',Math.round((value.snapshot.minutes??0))+'分'],['時給分',renderMoney(value.snapshot.hourlyPay)],['手当',renderMoney(value.snapshot.allowanceTotal)],['控除',renderMoney(value.snapshot.deductionTotal)],['支給合計',renderMoney(value.snapshot.net)]].map(([label,v])=>`<p class="form-hint">${escape(label)}：${escape(v)}</p>`).join('')+'</details>':'';
-  return `<div class="panel" style="padding:12px;margin-top:8px"><div class="lr-money-list"><div><dt>${escape(name??'—')}<br><small>${escape(caption??'—')}</small></dt><dd>${escape(renderMoney(amount))}</dd></div></div>${detail}<p class="form-hint">ID：${escape(value.id??personOf(value)??'—')}</p></div>`;
+  return `<div class="panel" style="padding:12px;margin-top:8px"><div class="lr-money-list"><div><dt>${escape(name??'—')}<br><small>${escape(caption??'—')}</small></dt><dd>${escape(renderMoney(amount))}</dd></div></div>${detail}${attendanceDetail}<p class="form-hint">ID：${escape(value.id??personOf(value)??'—')}</p></div>`;
  }).join('');
  const monthly=payrollKinds.has(kind)&&target&&iso(start)&&iso(end)&&start.endsWith('-01')&&start.slice(0,7)===end.slice(0,7)&&model.result&&model.after==null&&model.result.rows.length<=1;
  const record=monthly?model.result.rows[0]?.value:null;
@@ -75,8 +78,26 @@ export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=fal
  <div class="actions">${button('対象月の下書きを保存','archive-operational-draft',{tone:'primary'})}${record?.status==='draft'?button('保存済み下書きを試算','archive-operational-preview',{tone:'quiet'}):''}</div>
  ${model.preview?.status==='draft'?`<div class="notice" role="status">保存済み下書きの支給合計：${escape(renderMoney(model.preview.pay.net))}（画面で未保存の変更は反映されません）</div><div class="actions">${button('この支給額で給与を確定','archive-operational-finalize',{tone:'primary'})}</div>`:''}
  </div>`:'';
+ const staffAttendance=kind==='staffLabor:attendance',newAttendance=model.attendanceEdit==='new';
+ const attendanceRow=model.result?.rows.find(({value})=>value.id===model.attendanceEdit)?.value;
+ const editingAttendance=canAttendanceWrite&&attendanceKinds.has(kind)&&model.result&&(newAttendance&&target&&start===end&&model.after==null||attendanceRow&&!attendanceRow.voidedAt);
+ const jst=at=>Number.isFinite(at)?new Date(at+9*3600000).toISOString().slice(0,16):'';
+ const attendanceForm=editingAttendance?`<section class="panel" aria-label="対象勤怠の登録・訂正" style="margin-top:12px">
+ <h4>${newAttendance?'勤怠を登録':'対象の勤怠を訂正'}</h4><p class="form-hint">出退勤は日本時間。変更理由を入力してください。既存の個別休憩・勤怠項目は保持します。</p>
+ <div class="form-grid"><label class="field"><span>営業日</span><input name="operationalAttendanceDate" type="date" value="${escape(attendanceRow?.date??start)}"></label>
+ ${staffAttendance?'':`<label class="field"><span>区分</span><select name="operationalAttendanceClass">${[['worked','勤務'],['late','遅刻'],['absent','欠勤'],['no-show','無断欠勤']].map(([v,label])=>`<option value="${v}"${(attendanceRow?.classification??'worked')===v?' selected':''}>${label}</option>`).join('')}</select></label>`}
+ <label class="field"><span>出勤日時（日本時間）</span><input name="operationalAttendanceIn" type="datetime-local" value="${escape(jst(attendanceRow?.clockInAt))}"></label>
+ <label class="field"><span>退勤日時（空欄は未退勤）</span><input name="operationalAttendanceOut" type="datetime-local" value="${escape(jst(attendanceRow?.clockOutAt))}"></label>
+ <label class="field"><span>休憩（分）</span><input name="operationalAttendanceBreak" type="number" min="0" max="1440" step="1" value="${escape(attendanceRow?.breakMinutes??0)}" ${attendanceRow?.breaks?.length?'readonly':''}></label>
+ <label class="field"><span>登録・訂正理由（必須）</span><input name="operationalAttendanceReason" maxlength="120" placeholder="例：勤務記録を確認"></label></div>
+ <div class="actions">${button('対象勤怠を保存','archive-attendance-save',{tone:'primary'})}
+ ${staffAttendance&&attendanceRow?button('この勤怠を取消','archive-attendance-void',{tone:'quiet'}):''}
+ ${!staffAttendance&&attendanceRow?.status==='pending'?button('勤怠を承認','archive-attendance-approve',{tone:'quiet'}):''}
+ ${!staffAttendance&&['pending','open'].includes(attendanceRow?.status)?button('勤怠を却下','archive-attendance-reject',{tone:'quiet'}):''}</div></section>`:'';
+ const newAttendanceButton=canAttendanceWrite&&attendanceKinds.has(kind)&&target&&iso(start)&&start===end&&model.result&&model.after==null?
+ `<div class="actions">${button('この対象者の勤怠を登録','archive-attendance-new',{tone:'quiet'})}</div>`:'';
  return `<section class="panel" aria-label="業務台帳の個別閲覧" style="margin-top:12px">
- <h3>業務台帳の個別閲覧（V8）</h3><p class="form-hint">${cloud?'対象ID・期間だけを取得します。V8保存方式の店舗管理者用です。':'デモの保存済み営業データから同じ条件で検索できます。'}</p>
+ <h3>業務台帳の個別閲覧</h3><p class="form-hint">${cloud?'対象ID・期間だけを取得します。V8以降の保存方式の店舗管理者用です。':'デモの保存済み営業データから同じ条件で検索できます。'}</p>
  <div class="form-grid"><label class="field"><span>記録の種類</span><select name="operationalKind">${Object.entries(operationRecordKinds).map(([key,label])=>`<option value="${escape(key)}"${key===kind?' selected':''}>${escape(label)}</option>`).join('')}</select></label>
  <label class="field"><span>伝票ID・従業員ID（勤怠・給与は任意）</span><input name="operationalTarget" list="operationalCandidates" maxlength="256" value="${escape(target)}" placeholder="IDで検索"><datalist id="operationalCandidates">${options.map(row=>`<option value="${escape(row.id)}">${escape(row.label??'')}</option>`).join('')}</datalist></label>
  <label class="field"><span>開始日（勤怠・給与）</span><input type="date" name="operationalStart" value="${escape(start??'')}" /></label>
@@ -84,6 +105,6 @@ export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=fal
  ${!cloud&&tickets.length?`<div class="actions">${button('最新伝票IDを選ぶ','archive-operational-example',{tone:'quiet',id:tickets.at(-1).id})}</div>`:''}
  <div class="actions">${button('業務記録を検索','archive-operational-search',{tone:'primary',disabled:modal.loading})}${model.result?.next!=null?button('次の業務記録','archive-operational-next',{tone:'quiet',disabled:modal.loading}):''}</div>
  ${model.error?`<p class="notice" role="alert">${escape(model.error)}</p>`:''}
- ${model.result?`<p role="status">${escape(kindName(kind))} ／ ${model.result.rows.length}件（取得範囲）</p>${rows||'<p class="form-hint">表示対象の記録はありません。</p>'}`:''}${management}
+ ${model.result?`<p role="status">${escape(kindName(kind))} ／ ${model.result.rows.length}件（取得範囲）</p>${rows||'<p class="form-hint">表示対象の記録はありません。</p>'}`:''}${newAttendanceButton}${attendanceForm}${management}
  </section>`;
 }
