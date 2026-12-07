@@ -1,3 +1,4 @@
+import {maxPayrollRecordBytes,payrollPartBytes,validPayrollParts} from './operational-relations.mjs';
 import {maxCashLedgerBytes,cashCoverageSql,verifyCashCoverage} from './operational-ledger.mjs';
 import {inventoryScopeFenceMatches,inventoryCoverageSql,verifyInventoryScopeCoverage} from './inventory-ledger.mjs';
 import {scopedCastPayrollCommands,validScopedCastPayrollCommand} from '../docs/scoped-cast-payroll.mjs';
@@ -24,19 +25,24 @@ const unavailable=()=>new ApiError(409,'live-scope-unavailable','過去履歴を
 export const scopedRoles=new Set(['admin','manager','staff']);
 const reportOperations=new Set(['open','close','recordCashMovement','editCashMovement','voidCashMovement']);
 const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
+// Only workflows proven independent of omitted monthly payroll documents,
+// plus the selected-person draft/finalization paths. Corrections and help
+// operations that require full frozen payroll evidence must not run blind.
+const omittedPayrollCommands=new Set(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','savePayrollDraft','finalizePayroll','savePayrollRate','assignPayrollTemplate',...scopedStaffPayrollCommands]);
 const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands]);
 export function scopedCommandsFor(current){
  const {state,role,profileId}=current;
- return scopedCommands.filter(type=>(type!=='saveCustomer'||current.storage?.mediaNormalized===true&&role!=='staff'&&roleGroupAllowed(state,role,'customers',profileId))&&(!reportOperations.has(type)||role!=='staff'&&roleGroupAllowed(state,role,'reports',profileId))&&
+ return scopedCommands.filter(type=>(!current.storage?.payrollOmittedParts?.length||omittedPayrollCommands.has(type))&&(type!=='saveCustomer'||current.storage?.mediaNormalized===true&&role!=='staff'&&roleGroupAllowed(state,role,'customers',profileId))&&(!reportOperations.has(type)||role!=='staff'&&roleGroupAllowed(state,role,'reports',profileId))&&
    (!managerOperations.has(type)||role!=='staff')&&(!adminOperations.has(type)||role==='admin')&&roleAllowsCommand(state,role,{type},profileId));
 }
 export function canUseLiveScope(current){
  const {state,storage,revision,role,profileId,historyRevision}=current??{};
  return Boolean(state&&storage?.format===3&&storage.historyOmitted===true&&scopedRoles.has(role)&&!profileId&&
-   Number.isSafeInteger(storage.totalBytes)&&storage.totalBytes<=(storage.entityNormalized?maxEntityNormalizedStoreBytes:storage.mediaNormalized?maxMediaNormalizedStoreBytes:maxNormalizedStoreBytes)+(storage.inventoryNormalized?maxInventoryLedgerBytes:0)+(storage.typedNormalized?maxCashLedgerBytes:0)&&storage.normalizedHistoryBytes<=(storage.entityNormalized?maxEntityNormalizedHistoryBytes:maxNormalizedHistoryBytes)&&
+   Number.isSafeInteger(storage.totalBytes)&&storage.totalBytes<=(storage.entityNormalized?maxEntityNormalizedStoreBytes:storage.mediaNormalized?maxMediaNormalizedStoreBytes:maxNormalizedStoreBytes)+(storage.inventoryNormalized?maxInventoryLedgerBytes:0)+(storage.typedNormalized?maxCashLedgerBytes:0)+(storage.relationalNormalized?maxPayrollRecordBytes:0)&&storage.normalizedHistoryBytes<=(storage.entityNormalized?maxEntityNormalizedHistoryBytes:maxNormalizedHistoryBytes)&&
    (!storage.mediaNormalized||Number.isSafeInteger(storage.mediaBytes)&&storage.mediaBytes>=0&&storage.mediaBytes<=(storage.entityNormalized?maxEntityCustomerMediaBytes:maxCustomerMediaBytes))&&
    (!storage.inventoryNormalized||(storage.entityNormalized&&Number.isSafeInteger(storage.inventoryBytes)&&storage.inventoryBytes>=2&&storage.inventoryBytes<=maxInventoryLedgerBytes&&inventoryScopeFenceMatches(storage,revision,state)))&&
-   storage.totalBytes-storage.normalizedHistoryBytes-(storage.mediaBytes??0)-(storage.inventoryBytes??0)-(storage.cashBytes??0)<=maxStoreSnapshotBytes&&
+   storage.totalBytes-storage.normalizedHistoryBytes-(storage.mediaBytes??0)-(storage.inventoryBytes??0)-(storage.cashBytes??0)-(storage.relationalNormalized?payrollPartBytes(storage.payrollParts):0)<=maxStoreSnapshotBytes&&
+   (!storage.relationalNormalized||validPayrollParts(storage.payrollParts))&&
    (!storage.cashNormalized||storage.typedNormalized&&Number.isSafeInteger(storage.cashBytes)&&storage.cashBytes>=2&&storage.cashBytes<=maxCashLedgerBytes)&&
    Array.isArray(storage.externalEntry?.dates)&&isReportDate(state.day?.date)&&
    (state.day.status==='open'?!storage.externalEntry.dates.some(date=>date>=state.day.date):state.day.status==='closed'&&storage.externalEntry.dates.includes(state.day.date)&&!storage.externalEntry.dates.some(date=>date>state.day.date))&&
@@ -48,6 +54,7 @@ export function verifyScopedCommand(current,command,historyRevision){
  if(!canUseLiveScope(current)||current.historyRevision!==historyRevision)throw unavailable();
  requireCondition(scopedCommandsFor(current).includes(command?.type),409,'live-scope-command','この操作は過去履歴の全体確認が必要です。分割営業モードでは利用できません。');
  const today=current.state.day.date,open=current.state.day.status==='open';
+ if(current.storage.payrollOmittedParts?.length&&command.type==='seat')requireCondition(!command.castRotation?.length,409,'payroll-history-scope','給与確定履歴の確認が必要なヘルプ割当は大容量モードで利用できません。');
  if(scopedCastPayrollCommands.includes(command.type))requireCondition(current.role==='admin'&&validScopedCastPayrollCommand(command,current.state,current.revision),409,'cast-payroll-stale','給与月・キャストと最新試算の保存版を確認してください。');
  if(scopedSettlementCommands.includes(command.type))requireCondition(archivedTenderCommand(command)?current.role==='admin'&&validArchivedTenderCommand(command)&&archivedTenderDateAllowed(current.state,command.archiveDate)&&current.storage.externalEntry.dates.includes(command.archiveDate):scopedSettlementAllowed(current.state,command),409,'live-scope-settlement','営業中の本日伝票のみ訂正・返金できます。外部決済や過去履歴を確認する伝票は対象外です。');
  if(command.type==='saveCustomer')requireCondition(command.customer&&typeof command.customer==='object'&&!Array.isArray(command.customer)&&!Object.hasOwn(command.customer,'creditEnabled')&&!Object.hasOwn(command.customer,'creditLimit'),400,'invalid-command','顧客の登録内容を確認してください。');

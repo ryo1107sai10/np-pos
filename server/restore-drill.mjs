@@ -149,7 +149,7 @@ export function* d1RestoreStatements(sqlite) {
     const columns = sqlite.prepare(`PRAGMA table_info(${table})`).all();
     const keys = columns.filter(({pk})=>pk).map(({name})=>name);
     const fields = columns.map(({name})=>identifier(name)).join(', ');
-    for (const row of sqlite.prepare(`SELECT * FROM ${table}`).iterate()) {
+    for (const row of sqlite.prepare(`SELECT * FROM ${table}${name==='np_operation_cells'?' ORDER BY store_id,section,entity_key,ordinal':''}`).iterate()) {
       const splitFields = columns.filter(({name})=>!keys.includes(name) && typeof row[name] === 'string'
         && Buffer.byteLength(literal(row[name])) > 24_000).map(({name})=>name);
       if(splitFields.length&&checkedJsonTables.has(name)){

@@ -1,10 +1,11 @@
+import {isRelationalManifest,relationalManifestPrefix,joinOperationalRecord,writeRelationalRecords} from './operational-relations.mjs';
 import {ApiError,requireCondition} from './policy.mjs';
 import {prepared,readRows} from './db-queries.mjs';
 import {isReportDate} from '../docs/report-period.mjs';
 import {isValidCashMovement} from '../docs/cash-ledger.mjs';
 
 export const operationalManifestPrefix='NP-POS-SECTIONS-V7\n';
-export const isOperationalManifest=value=>typeof value==='string'&&value.startsWith(operationalManifestPrefix);
+export const isOperationalManifest=value=>typeof value==='string'&&(value.startsWith(operationalManifestPrefix)||isRelationalManifest(value));
 export const maxCashLedgerBytes=128*1024*1024;
 export const operationalKeysTable={name:'np_operational_ticket_keys',columns:['ticket_id']};
 export const operationalTable={name:'np_operational_records',columns:['section','position','record_kind','record_id','parent_id','business_date','person_id','status','amount_yen','method','quantity','minutes','payload']};
@@ -27,11 +28,13 @@ const nestedSection=(section,prefix)=>{
  try{const parts=JSON.parse(section.slice(prefix.length));return Array.isArray(parts)&&parts.length===2&&parts.every(id)?parts:null;}catch{return null;}
 };
 
-function operationalType(section){
+function operationalType(section,relational=false){
  if(section==='tickets')return {kind:'ticket',parent:null};
  const child=nestedSection(section,'@np-v5/ticket/');
  if(child&&['lines','payments','deposits'].includes(child[1]))return {kind:{lines:'line',payments:'payment',deposits:'deposit'}[child[1]],parent:child[0]};
+ if(relational&&child)return {kind:'ticket:'+child[1],parent:child[0],primitive:true};
  if(['attendances','castAttendance','shifts'].includes(section))return {kind:section==='shifts'?'shift':'cast-attendance',parent:null};
+ if(relational&&['staffLabor','payroll','staffPayroll'].includes(section))return {kind:section+':meta',parent:null,envelope:true};
  const container=nestedSection(section,'@np-v5/object/');
  if(container&&['staffLabor','payroll','staffPayroll'].includes(container[0]))return {kind:container[0]+':'+container[1],parent:null};
  return null;
@@ -40,48 +43,49 @@ function operationalType(section){
 // Route actual records, not the empty-array sentinel. The V5 header envelope
 // retains exact field order/descriptors while child lines/tenders have their
 // own row and an indexed parent ticket identity.
-export function operationalRecord(section,position,payload){
- const route=operationalType(section);
+export function operationalRecord(section,position,payload,relational=false){
+ const route=operationalType(section,relational);
  if(!route||payload==='[]')return null;
  try{
   if(!natural(position)||typeof payload!=='string'||bytes(payload)>payloadLimit)throw unsupported();
-  const value=JSON.parse(route.kind==='ticket'&&payload.startsWith('!')?payload.slice(1):payload);
-  const entry=route.kind==='ticket'?value[0]:value;
-  if(!object(entry)||route.kind==='ticket'&&(!payload.startsWith('!')||!id(entry.id))||
+  const envelope=route.kind==='ticket'||route.envelope, value=JSON.parse(envelope&&payload.startsWith('!')?payload.slice(1):payload);
+  const entry=envelope&&payload.startsWith('!')?value[0]:value;
+  if(!object(entry)&&!route.primitive||route.kind==='ticket'&&(!payload.startsWith('!')||!id(entry.id))||
     ['line','payment','deposit'].includes(route.kind)&&!id(route.parent))throw unsupported();
+  if(!object(entry))return [section,position,route.kind,text(entry),route.parent,null,null,null,null,null,null,null,payload];
   const recordId=text(entry.id)??(route.kind.endsWith(':records')&&id(entry.castId??entry.personId)&&typeof entry.month==='string'?(entry.castId??entry.personId)+':'+entry.month:null);
   return [section,position,route.kind,recordId,route.parent,date(entry.date??entry.businessDate??entry.effectiveDate??entry.paidDate??(typeof entry.month==='string'?entry.month+'-01':null)),
    text(entry.castId??entry.personId),text(entry.status),integer(route.kind==='line'?entry.price:entry.amount??entry.settlement?.total??entry.snapshot?.net),
    text(entry.method),integer(entry.quantity),integer(entry.minutes),payload];
  }catch(error){if(error instanceof ApiError)throw error;throw unsupported();}
 }
-export function operationalRowsFromFields(fields){
+export function operationalRowsFromFields(fields,relational=false){
  const result=new Map();
  for(const [section,pieces] of fields){
-  if(!operationalType(section))continue;
-  const rows=pieces.map((payload,position)=>operationalRecord(section,position,payload));
+  if(!operationalType(section,relational))continue;
+  const rows=pieces.map((payload,position)=>operationalRecord(section,position,payload,relational));
   if(rows.every(row=>row===null))continue;
   if(rows.some(row=>row===null))throw unsupported();
   result.set(section,rows);
  }
  return result;
 }
-export function unpackOperationalRows(rows){
+export function unpackOperationalRows(rows,relational=false){
  const result=[];
  for(const row of rows){
-  let data;try{data=JSON.parse(row.payload);}catch{throw invalid();}
+  let data;try{data=JSON.parse(row.payload);if(data[0]==='V8')data=joinOperationalRecord(data[1],data[2]);}catch(error){if(error instanceof ApiError)throw error;throw invalid();}
   if(!Array.isArray(data)||data.length!==operationalTable.columns.length)throw invalid();
-  let expected;try{expected=operationalRecord(data[0],data[1],data.at(-1));}catch{throw invalid();}
+  let expected;try{expected=operationalRecord(data[0],data[1],data.at(-1),relational);}catch{throw invalid();}
   if(!same(expected,data))throw invalid();
   result.push({section:data[0],position:data[1],payload:data.at(-1)});
  }
  return result;
 }
-export function mergeOperationalFields(sectionRows,typedRows,expectedCount){
- const decoded=unpackOperationalRows(typedRows);
+export function mergeOperationalFields(sectionRows,typedRows,expectedCount,relational=false){
+ const decoded=unpackOperationalRows(typedRows,relational);
  if(decoded.length!==expectedCount)throw invalid();
  // Base rows cannot masquerade as typed records; sentinels remain in the base.
- for(const row of sectionRows){let actual;try{actual=operationalRecord(row.section,row.position,row.payload);}catch{throw invalid();}if(actual)throw invalid();}
+ for(const row of sectionRows){let actual;try{actual=operationalRecord(row.section,row.position,row.payload,relational);}catch{throw invalid();}if(actual)throw invalid();}
  return [...sectionRows,...decoded].sort((a,b)=>a.section.localeCompare(b.section)||a.position-b.position);
 }
 
@@ -159,10 +163,12 @@ export function verifyCashCoverage(storage,raw){
  const count=storage.cashCount;
  if(!same(data,[count,count?0:null,count?count-1:null]))throw invalid();
 }
-const markerSql=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND substr(marker.payload,1,${operationalManifestPrefix.length})='NP-POS-SECTIONS-V7'||char(10))`;
-export const operationalBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${operationalManifestPrefix.length})='NP-POS-SECTIONS-V7'||char(10))`;
+const v7MarkerSql=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND substr(marker.payload,1,${operationalManifestPrefix.length})='NP-POS-SECTIONS-V7'||char(10))`;
+const bothMarkers=expr=>`substr(${expr},1,${operationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10))`;
+const markerSql=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND ${bothMarkers('marker.payload')})`;
+export const operationalBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND ${bothMarkers('marker.payload')})`;
 export function operationalEntityReadSql(condition='1'){
- return `SELECT h.store_id,h.section,h.position,json_array(${operationalTable.columns.map(c=>'h.'+c).join(',')}) AS payload,'${operationalRowKind}' AS row_kind FROM access a JOIN np_operational_records h ON h.store_id=a.id AND (${condition}) WHERE ${markerSql}`;
+ return `SELECT h.store_id,h.section,h.position,json_array(${operationalTable.columns.map(c=>'h.'+c).join(',')}) AS payload,'${operationalRowKind}' AS row_kind FROM access a JOIN np_operational_records h ON h.store_id=a.id AND (${condition}) WHERE ${v7MarkerSql}`;
 }
 export function cashEntityReadSql(condition='1',partial='0'){
  const dayPredicate="h.business_date=(SELECT json_extract(d.payload,'$.date') FROM np_state_sections d WHERE d.store_id=a.id AND d.section='day' AND d.position=0)";
@@ -191,11 +197,16 @@ export function writeOperationalRecords(db,storeId,storage,previous,condition,ar
  const added=[...newKeys].filter(key=>!oldKeys.has(key)),removed=[...oldKeys].filter(key=>!newKeys.has(key));
  for(let i=0;i<added.length;i+=400)statements.push(prepared(db,`INSERT INTO np_operational_ticket_keys(store_id,ticket_id)
  SELECT ?,value FROM json_each(?) WHERE ${condition} ON CONFLICT DO NOTHING`,storeId,JSON.stringify(added.slice(i,i+400)),...args));
+ if(storage.relationalNormalized){
+  statements.push(...writeRelationalRecords(db,storeId,storage,previous,condition,args));
+  if(!previous?.relationalNormalized)statements.push(prepared(db,`DELETE FROM np_operational_records WHERE store_id=? AND ${condition}`,storeId,...args));
+ }else{
  for(const [section,rows] of after){const old=before.get(section)??[];for(const [i,row] of rows.entries())if(!same(row,old[i]))changed.push(row);
   if(rows.length<old.length)statements.push(prepared(db,`DELETE FROM np_operational_records WHERE store_id=? AND section=? AND position>=? AND ${condition}`,storeId,section,rows.length,...args));
  }
  for(const section of before.keys())if(!after.has(section))statements.push(prepared(db,`DELETE FROM np_operational_records WHERE store_id=? AND section=? AND ${condition}`,storeId,section,...args));
  statements.push(...batchRows(db,storeId,operationalTable,changed,condition,args,['section','position']));
+ }
  for(let i=0;i<removed.length;i+=400)statements.push(prepared(db,`DELETE FROM np_operational_ticket_keys WHERE store_id=? AND ticket_id IN (SELECT value FROM json_each(?)) AND ${condition}`,storeId,JSON.stringify(removed.slice(i,i+400)),...args));
  if(storage.cashNormalized)statements.push(...batchRows(db,storeId,cashTable,storage.cashChangedRows??[],condition,args,['position']));
  return statements;

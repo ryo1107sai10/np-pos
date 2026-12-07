@@ -33,6 +33,8 @@ test('mobile V4 customer master pages load only targeted photos, edit safely and
  });
  await page.setViewportSize({width:390,height:844});await page.goto('/#floor');
  await expect(page.getByText('顧客分割テスト店',{exact:true}).first()).toBeVisible();
+ // Initial scope selection intentionally closes a menu opened before sync.
+ await expect(page.getByRole('navigation',{name:'営業管理'}).getByRole('button',{name:'顧客管理',exact:true})).toBeVisible();
  await page.locator('#workspace-menu-toggle').click();
  await page.getByRole('navigation',{name:'すべての機能'}).getByRole('button',{name:'顧客管理',exact:true}).click();
  await expect(page.locator('.np-directory-row')).toHaveCount(30);expect(requests).toHaveLength(0);

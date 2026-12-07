@@ -1,0 +1,38 @@
+import {test,expect} from '@playwright/test';
+import {createDemo,apply,businessDate,quote,summary} from '../../docs/engine.mjs';
+for(const width of [390,1440])test(`V8 demo direct receipt lookup and selected monthly staff payroll write (${width}px)`,async({page,baseURL})=>{
+ await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());
+ const now=Date.now(),date=businessDate(now),month=date.slice(0,7);
+ let s=createDemo('closed',now);const step=c=>s=apply(s,c,now);
+ step({type:'open',date,openingCash:10000});step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+ const ticketId=s.tickets[0].id;step({type:'order',ticketId,items:[{menuId:'highball',quantity:1,castIds:[]}]});
+ step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(s,ticketId).remaining}]});step({type:'depart',ticketId});step({type:'close',actualCash:summary(s).expectedCash});
+ step({type:'saveStaffPerson',name:'検索テスト従業員',role:'staff',enabled:true});const personId=s.staffLabor.people.at(-1).id;
+ await page.addInitScript(snapshot=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',snapshot);},JSON.stringify(s));
+ await page.setViewportSize({width,height:900});await page.goto('/#tickets');const modal=page.locator('#dialog');
+ const open=async()=>{await page.getByRole('button',{name:'締め済み履歴を分割表示'}).click();await expect(modal.getByRole('region',{name:'業務台帳の個別閲覧'})).toBeVisible();};
+ await open();
+ await modal.locator('[name=operationalKind]').selectOption('payment');await modal.locator('[name=operationalTarget]').fill(ticketId);
+ await modal.getByRole('button',{name:'業務記録を検索'}).click();await expect(modal.getByRole('region',{name:'業務台帳の個別閲覧'})).toContainText('決済明細 ／ 1件');
+ await expect(modal.getByRole('region',{name:'業務台帳の個別閲覧'})).toContainText('現金');
+ const findPayroll=async()=>{
+  await modal.locator('[name=operationalKind]').selectOption('staffPayroll:records');await modal.locator('[name=operationalTarget]').fill(personId);
+  await modal.locator('[name=operationalStart]').fill(month+'-01');await modal.locator('[name=operationalEnd]').fill(date);
+  await modal.getByRole('button',{name:'業務記録を検索'}).click();
+ };
+ await findPayroll();
+ await expect(modal.getByRole('button',{name:'対象月の下書きを保存'})).toBeVisible();
+ await modal.locator('[name=operationalAllowanceLabel]').fill('検証手当');
+ await modal.locator('[name=operationalAllowanceAmount]').fill('1000');
+ await modal.getByRole('button',{name:'対象月の下書きを保存'}).click();await expect(modal).not.toBeVisible();
+ await open();await findPayroll();await modal.getByRole('button',{name:'保存済み下書きを試算'}).click();
+ await expect(modal).toContainText('保存済み下書きの支給合計：¥1,000');
+ page.once('dialog',dialog=>dialog.accept());await modal.getByRole('button',{name:'この支給額で給与を確定'}).click();
+ await expect(modal).not.toBeVisible();
+ await open();await findPayroll();await expect(modal.getByRole('region',{name:'業務台帳の個別閲覧'})).toContainText('確定');
+ await expect(modal.getByRole('button',{name:'対象月の下書きを保存'})).toHaveCount(0);
+ const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')));
+ const record=saved.staffPayroll.records.find(row=>row.personId===personId&&row.month===month);
+ expect(record.status).toBe('final');expect(record.snapshot.net).toBe(1000);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+});

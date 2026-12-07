@@ -1,4 +1,7 @@
-import {operationalRowKind,cashRowKind,operationalEntityReadSql,cashEntityReadSql,writeOperationalRecords,readCashRangeContext,cashCoverageSql,verifyCashCoverage,operationalManifestPrefix} from './operational-ledger.mjs';
+import {getStaffPayrollDraft,previewStaffPayroll} from '../docs/staff-payroll.mjs';
+import {isPayrollMonth} from '../docs/payroll.mjs';
+import {relationalEntityReadSql,readRelationalPage,payrollOmissionSql,verifyOmittedPayrollParts,readPersonPayrollRecords,payrollRecordSections} from './operational-relations.mjs';
+import {operationalRowKind,cashRowKind,operationalEntityReadSql,cashEntityReadSql,writeOperationalRecords,readCashRangeContext,cashCoverageSql,verifyCashCoverage,operationalManifestPrefix,operationalRecord} from './operational-ledger.mjs';
 import {calculateScopedCastPayrollPreview,readCastPayrollMonthContext,requireCastPayrollSelection,verifyScopedCastPayrollMutation} from './scoped-cast-payroll.mjs';
 import {verifyScopedStaffPayrollMutation} from './scoped-staff-payroll.mjs';
 import {requireAccountingRange,calculateScopedAccounting} from './scoped-accounting.mjs';
@@ -333,12 +336,12 @@ export async function revokeInvite(db, actor, storeId, inviteId) {
 
 const inventoryMetadata='i.source_revision AS inventory_source_revision,i.ledger_revision AS inventory_ledger_revision,i.format_version AS inventory_format,i.supported AS inventory_supported,i.item_count AS inventory_item_count,i.movement_count AS inventory_movement_count';
 const inventoryColumns='a.inventory_source_revision,a.inventory_ledger_revision,a.inventory_format,a.inventory_supported,a.inventory_item_count,a.inventory_movement_count';
-function storedState(rows, revision, {omitExternalHistory=false,omitCustomerMedia=false,omitInventoryLedger=false,omitCashHistory=false}={}) {
+function storedState(rows, revision, {omitExternalHistory=false,omitCustomerMedia=false,omitInventoryLedger=false,omitCashHistory=false,omitPayrollRecords=false}={}) {
   const legacyRows = rows.filter(({section,position,row_kind})=>row_kind==null&&section === null && position != null);
   const sectionRows = rows.filter(({section,row_kind})=>row_kind==null&&section !== null && section !== undefined);
   const stored=decodeStoreSections(legacyRows,sectionRows,revision,{omitExternalHistory:omitExternalHistory&&isNormalizedManifest(legacyRows[0]?.payload),omitCustomerMedia,historyRows:rows.filter(row=>row.row_kind!=null&&row.row_kind!==customerMediaRowKind&&row.row_kind!==inventoryLedgerRowKind&&row.row_kind!==operationalRowKind&&row.row_kind!==cashRowKind),mediaRows:rows.filter(row=>row.row_kind===customerMediaRowKind),
     inventoryRows:rows.filter(row=>row.row_kind===inventoryLedgerRowKind).sort((a,b)=>a.position-b.position),omitInventory:omitInventoryLedger,
-    operationalRows:rows.filter(row=>row.row_kind===operationalRowKind),cashRows:rows.filter(row=>row.row_kind===cashRowKind),omitCashHistory,
+    operationalRows:rows.filter(row=>row.row_kind===operationalRowKind),cashRows:rows.filter(row=>row.row_kind===cashRowKind),omitCashHistory,omitPayrollRecords,
     ledgerSourceRevision:rows[0]?.ledger_source_revision,ledgerFormat:rows[0]?.ledger_format,ledgerOmittedDays:rows[0]?.ledger_omitted_days});
   if(stored?.storage){
     stored.storage.archiveSourceRevision=rows[0]?.archive_source_revision;
@@ -361,13 +364,13 @@ function storedState(rows, revision, {omitExternalHistory=false,omitCustomerMedi
 
 // Workerd caps compound SELECT terms. Pack the auxiliary canonical streams
 // into a subquery, retaining each stream's original access/version gate.
-function auxiliaryStateReadSql(columns,condition='1',{omitCustomerMedia=false,omitInventoryLedger=false,liveCondition=condition,cashPartial='0'}={}){
+function auxiliaryStateReadSql(columns,condition='1',{omitCustomerMedia=false,omitInventoryLedger=false,liveCondition=condition,cashPartial='0',payrollPartial='0'}={}){
  const streams=[...(omitCustomerMedia?[]:[customerMediaEntityReadSql(condition)]),...(omitInventoryLedger?[]:[inventoryLedgerEntityReadSql(condition)]),
-   operationalEntityReadSql(liveCondition),cashEntityReadSql(liveCondition,cashPartial)];
+   operationalEntityReadSql(liveCondition),relationalEntityReadSql(liveCondition+` AND (NOT (${payrollPartial}) OR h.section NOT IN ('${payrollRecordSections.join("','")}'))`),cashEntityReadSql(liveCondition,cashPartial)];
  return `UNION ALL SELECT ${columns},h.section,h.position,h.payload,h.row_kind FROM access a JOIN (${streams.join(' UNION ALL ')}) h ON h.store_id=a.id`;
 }
 
-function snapshotStatement(db, actor, storeId, since = null, pendingOperation = null, afterFailedWrite = false,{omitExternalHistory=false,omitCustomerMedia=false,omitInventoryLedger=false,omitCashHistory=false,allowLiveScope=false,selectLargeScope=false}={}) {
+function snapshotStatement(db, actor, storeId, since = null, pendingOperation = null, afterFailedWrite = false,{omitExternalHistory=false,omitCustomerMedia=false,omitInventoryLedger=false,omitCashHistory=false,allowLiveScope=false,selectLargeScope=false,omitPayrollRecords=false}={}) {
   // Both formats and the authorization decision share a single SQL read snapshot.
   // Unchanged polls do not join the section payloads at all.
   // An operation's deduplication record and any intervening-order count can be
@@ -380,16 +383,17 @@ function snapshotStatement(db, actor, storeId, since = null, pendingOperation = 
   const operationJoin = pendingOperation ? 'LEFT JOIN np_operations o ON o.store_id=s.id AND o.operation_id=?' : '';
   const privateColumns = pendingOperation ? ',a.operation_actor_uid,a.operation_fingerprint,a.intervening_orders' : '';
   const values = pendingOperation ? [pendingOperation.expectedRevision,pendingOperation.expectedRevision,orderConcurrencyWindow,pendingOperation.expectedRevision] : [];
-  const columns=`a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days,${inventoryColumns},a.is_v3,a.history_read_only,a.scope_selected${privateColumns}`;
+  const columns=`a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days,${inventoryColumns},a.is_v3,a.history_read_only,a.scope_selected,a.payroll_omitted${privateColumns}`;
   const marker=normalizedMarkerMatchSql('marker.payload');
   const metadata=`substr(marker.payload,${normalizedSectionManifestPrefix.length+1})`;
-  const guarded=`CASE WHEN ${marker} AND json_valid(${metadata}) THEN CASE WHEN json_extract(${metadata},'$.totalBytes')>${maxFullStateBytes}${allowLiveScope?" AND NOT (m.role IN ('admin','manager','staff') AND p.profile_id IS NULL)":''} THEN 1 ELSE 0 END ELSE 0 END`;
-  const selected=selectLargeScope?`CASE WHEN ${marker} AND json_valid(${metadata}) AND m.role IN ('admin','manager','staff') AND p.profile_id IS NULL AND json_extract(${metadata},'$.totalBytes')>=${liveScopeThreshold} THEN 1 ELSE 0 END`:'0';
+  const payrollScope=payrollOmissionSql(metadata,'marker.payload');
+  const guarded=`CASE WHEN ${marker} AND json_valid(${metadata}) THEN CASE WHEN (json_extract(${metadata},'$.totalBytes')>${maxFullStateBytes} OR ${payrollScope}=1)${allowLiveScope?" AND NOT (m.role IN ('admin','manager','staff') AND p.profile_id IS NULL)":''} THEN 1 ELSE 0 END ELSE 0 END`;
+  const selected=selectLargeScope?`CASE WHEN ${marker} AND json_valid(${metadata}) AND m.role IN ('admin','manager','staff') AND p.profile_id IS NULL AND (json_extract(${metadata},'$.totalBytes')>=${liveScopeThreshold} OR ${payrollScope}=1) THEN 1 ELSE 0 END`:'0';
   const liveGate=`a.role IN ('admin','manager','staff','cast') AND (a.role='cast' OR ? IS NULL OR a.revision<>?) AND a.history_read_only=0`;
   const gate=liveGate+' AND a.scope_selected=0';
   return prepared(db, `WITH access AS (
     SELECT s.id,s.revision,m.role,p.profile_id,h.source_revision AS archive_source_revision,h.archive_revision,
-      l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days,${inventoryMetadata}, CASE WHEN ${marker} THEN 1 ELSE 0 END AS is_v3,${guarded} AS history_read_only,${selected} AS scope_selected${lookup} FROM np_stores s
+      l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days,${inventoryMetadata}, CASE WHEN ${marker} THEN 1 ELSE 0 END AS is_v3,${guarded} AS history_read_only,${selected} AS scope_selected,${omitPayrollRecords||selectLargeScope?payrollScope:'0'} AS payroll_omitted${lookup} FROM np_stores s
     JOIN np_store_access m ON m.store_id = s.id AND m.uid = ?
     LEFT JOIN np_member_role_profiles p ON p.store_id = m.store_id AND p.uid = m.uid
     LEFT JOIN np_archive_projection h ON h.store_id=s.id LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id LEFT JOIN np_inventory_projection i ON i.store_id=s.id LEFT JOIN np_state_chunks marker ON marker.store_id=s.id AND marker.position=0 ${operationJoin} WHERE s.id = ?${afterFailedWrite?' AND changes() = 0':''}
@@ -402,8 +406,8 @@ function snapshotStatement(db, actor, storeId, since = null, pendingOperation = 
     JOIN np_state_sections c ON c.store_id = a.id AND a.role IN ('admin','manager','staff','cast')
       AND (a.role = 'cast' OR ? IS NULL OR a.revision <> ?) AND a.history_read_only=0
     ${omitExternalHistory?'':normalizedHistoryReadSql(columns,gate)}
-    ${auxiliaryStateReadSql(columns,gate,{omitCustomerMedia,omitInventoryLedger,liveCondition:liveGate,cashPartial:omitCashHistory?'1':'a.scope_selected=1'})}
-    ORDER BY section,position`, ...values,actor.uid,...(pendingOperation?[pendingOperation.operationId]:[]),storeId,since,since,since,since,...(omitExternalHistory?[]:Array(8).fill(since)),...(omitCustomerMedia?[]:Array(2).fill(since)),...(omitInventoryLedger?[]:Array(2).fill(since)),...Array(4).fill(since));
+    ${auxiliaryStateReadSql(columns,gate,{omitCustomerMedia,omitInventoryLedger,liveCondition:liveGate,cashPartial:omitCashHistory?'1':'a.scope_selected=1',payrollPartial:'a.payroll_omitted=1'})}
+    ORDER BY section,position`, ...values,actor.uid,...(pendingOperation?[pendingOperation.operationId]:[]),storeId,since,since,since,since,...(omitExternalHistory?[]:Array(8).fill(since)),...(omitCustomerMedia?[]:Array(2).fill(since)),...(omitInventoryLedger?[]:Array(2).fill(since)),...Array(6).fill(since));
 }
 
 function parseSnapshot(rows, since, pendingOperation,options={}) {
@@ -420,7 +424,7 @@ function parseSnapshot(rows, since, pendingOperation,options={}) {
     return {state:null,historyReadOnly:true,revision,role,storage,...profile};
   }
   if (since === revision && role !== 'cast') return { unchanged: true, role, revision, ...profile,...(historyRevision!==undefined&&{historyRevision}) };
-  const stored = storedState(rows,revision,{...options,omitExternalHistory:options.omitExternalHistory===true||membership.scope_selected===1,omitCustomerMedia:options.omitCustomerMedia===true||membership.scope_selected===1,omitInventoryLedger:options.omitInventoryLedger===true||membership.scope_selected===1,omitCashHistory:options.omitCashHistory===true||membership.scope_selected===1});
+  const stored = storedState(rows,revision,{...options,omitExternalHistory:options.omitExternalHistory===true||membership.scope_selected===1,omitCustomerMedia:options.omitCustomerMedia===true||membership.scope_selected===1,omitInventoryLedger:options.omitInventoryLedger===true||membership.scope_selected===1,omitCashHistory:options.omitCashHistory===true||membership.scope_selected===1,omitPayrollRecords:membership.payroll_omitted===1});
   return { state:stored?.state ?? createDemo('closed'),revision,role,storage:stored?.storage ?? null,...profile,...operationInfo,...(historyRevision!==undefined&&{historyRevision}) };
 }
 
@@ -428,10 +432,12 @@ async function snapshot(db, actor, storeId, since = null, pendingOperation = nul
   // Every explicit read of the partial live workspace may omit canonical
   // inventory history too. V1–5 have no external entry and decode unchanged.
   if(options.omitExternalHistory&&options.omitCustomerMedia&&options.allowLiveScope)
-    options={...options,omitInventoryLedger:true,omitCashHistory:true};
+    options={...options,omitInventoryLedger:true,omitCashHistory:true,omitPayrollRecords:true};
   const {results} = await snapshotStatement(db,actor,storeId,since,pendingOperation,false,options).all();
   if(results?.length)enforceAdminMfa(actor,results[0].role);
-  return parseSnapshot(results??[],since,pendingOperation,options);
+  const current=parseSnapshot(results??[],since,pendingOperation,options);
+  if(current.storage?.payrollOmittedParts)await verifyOmittedPayrollParts(db,storeId,current.revision,current.storage.payrollOmittedParts);
+  return current;
 }
 
 export async function readScopedCustomerProfile(db,actor,storeId,customerId,expectedRevision){
@@ -467,13 +473,32 @@ export function listClosedLedger(db,actor,storeId,filters={}) {
 export async function readScopedPayrollRange(db,actor,storeId,range={}){
   requirePayrollRange(range);
   const current=adminRequired(await snapshot(db,actor,storeId,null,null,{omitExternalHistory:true,omitCustomerMedia:true,allowLiveScope:true}));
+  requireCondition(!current.storage?.payrollOmittedParts?.length,409,'payroll-history-scope','大容量給与台帳は対象者・期間の個別閲覧をご利用ください。');
   return calculateScopedPayrollRange(db,actor,storeId,current,range);
 }
 
 export async function readScopedCastPayrollMonth(db,actor,storeId,selection={}){
   requireCastPayrollSelection(selection);
   const current=adminRequired(await snapshot(db,actor,storeId,null,null,{omitExternalHistory:true,omitCustomerMedia:true,allowLiveScope:true}));
+  const selected=await readPersonPayrollRecords(db,actor,storeId,current,payrollRecordSections[0],selection.castId);
+  if(selected)current.state={...current.state,payroll:{...current.state.payroll,records:selected.map(row=>{requireCondition(JSON.stringify(operationalRecord(row[0],row[1],row.at(-1),true))===JSON.stringify(row),503,'operational-relations-incomplete','給与の関連情報が一致しません。');return JSON.parse(row.at(-1));})}};
   return calculateScopedCastPayrollPreview(db,actor,storeId,current,selection);
+}
+
+export async function readScopedStaffPayrollMonth(db,actor,storeId,{month,personId}={}){
+  requireCondition(isPayrollMonth(month)&&typeof personId==='string'&&personId.length>0&&personId.length<=256,400,'staff-payroll-invalid','給与月と勤務者を指定してください。');
+  enforceRouteMfa(actor,{method:'GET',kind:'store',section:'ledger'});
+  const current=adminRequired(await snapshot(db,actor,storeId,null,null,{omitExternalHistory:true,omitCustomerMedia:true,allowLiveScope:true}));
+  requireCondition(!current.profileId&&current.state?.staffLabor?.people.some(row=>row.id===personId)&&month<=current.state.day.date.slice(0,7),403,'staff-payroll-invalid','勤務者と給与月を確認してください。');
+  const selected=await readPersonPayrollRecords(db,actor,storeId,current,payrollRecordSections[1],personId);
+  if(selected)current.state={...current.state,staffPayroll:{...current.state.staffPayroll,records:selected.map(row=>{
+    requireCondition(JSON.stringify(operationalRecord(row[0],row[1],row.at(-1),true))===JSON.stringify(row),503,'operational-relations-incomplete','給与の関連情報が一致しません。');return JSON.parse(row.at(-1));})}};
+  const draft=getStaffPayrollDraft(current.state,personId,month);
+  let pay;
+  try{pay=draft?.status==='final'?draft.snapshot:previewStaffPayroll(current.state,draft??{personId,month,allowances:[],deductions:[]});}
+  catch(error){throw new ApiError(422,'staff-payroll-calculation',error.message);}
+  requireCondition(pay?.personId===personId&&pay.month===month&&Number.isSafeInteger(pay.net)&&new TextEncoder().encode(JSON.stringify(pay)).length<=512*1024,503,'staff-payroll-incomplete','給与試算内容を確認してください。');
+  return {revision:current.revision,personId,month,status:draft?.status??'preview',pay};
 }
 
 export async function readScopedAccountingRange(db,actor,storeId,range={},expectedRevision){
@@ -531,7 +556,7 @@ async function scopedVisible(db,actor,storeId,current){
   const sales=roleGroupAllowed(current.state,current.role,'reports')?floorMonthSales:null;
   const state=projectState(projectScopedState(current.state,sales),current.role,actor.uid);state.floorMonthSales=sales;
   return {revision:current.revision,role:current.role,historyRevision:current.historyRevision,state,...(admin&&{storage:storeStorageUsage(current.storage)}),
-    liveScope:{commands,closedDates:admin||canOpen?[...current.storage.externalEntry.dates]:[],openingCashHints:canOpen?openingCashHints:[],...(todayReport&&{todayReport}),omittedFields:[...scopedOmissions,...(current.storage.inventoryOmitted?['movements']:[]),...(current.storage.cashOmitted?['cashMovements.history']:[])]}};
+    liveScope:{commands,closedDates:admin||canOpen?[...current.storage.externalEntry.dates]:[],openingCashHints:canOpen?openingCashHints:[],...(todayReport&&{todayReport}),omittedFields:[...scopedOmissions,...(current.storage.inventoryOmitted?['movements']:[]),...(current.storage.cashOmitted?['cashMovements.history']:[]),...(current.storage.payrollOmittedParts?.length?['payroll.records.history']:[])]}};
 }
 
 function autoExtensionDue(state, now) {
@@ -548,16 +573,17 @@ function saveAutoExtensionSync(db, actor, storeId, current, now) {
 }
 
 async function scheduledExtensionSnapshot(db, storeId, {omitHistory=true}={}) {
-  const metadata=`h.source_revision AS archive_source_revision,h.archive_revision,l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days,${inventoryMetadata}`;
-  const joins=`LEFT JOIN np_archive_projection h ON h.store_id=s.id LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id LEFT JOIN np_inventory_projection i ON i.store_id=s.id`;
-  const columns=`a.revision,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days,${inventoryColumns}`;
+  const metadata=`h.source_revision AS archive_source_revision,h.archive_revision,l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days,${inventoryMetadata},${omitHistory?payrollOmissionSql(`substr(marker.payload,${operationalManifestPrefix.length+1})`,'marker.payload'):'0'} AS payroll_omitted`;
+  const joins=`LEFT JOIN np_archive_projection h ON h.store_id=s.id LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id LEFT JOIN np_inventory_projection i ON i.store_id=s.id LEFT JOIN np_state_chunks marker ON marker.store_id=s.id AND marker.position=0`;
+  const columns=`a.revision,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days,${inventoryColumns},a.payroll_omitted`;
   const rows = await readRows(db, `WITH access AS (SELECT s.id,s.revision,${metadata} FROM np_stores s ${joins} WHERE s.id=?)
     SELECT ${columns},NULL AS section,c.position,c.payload,NULL AS row_kind FROM access a JOIN np_state_chunks c ON c.store_id=a.id
     UNION ALL SELECT ${columns},c.section,c.position,c.payload,NULL AS row_kind FROM access a JOIN np_state_sections c ON c.store_id=a.id
-    ${omitHistory?'':normalizedHistoryReadSql(columns)} ${auxiliaryStateReadSql(columns,'1',{omitCustomerMedia:omitHistory,omitInventoryLedger:omitHistory,cashPartial:omitHistory?'1':'0'})} ORDER BY section,position`,storeId);
+    ${omitHistory?'':normalizedHistoryReadSql(columns)} ${auxiliaryStateReadSql(columns,'1',{omitCustomerMedia:omitHistory,omitInventoryLedger:omitHistory,cashPartial:omitHistory?'1':'0',payrollPartial:'a.payroll_omitted=1'})} ORDER BY section,position`,storeId);
   if (!rows.length) return null;
   const revision = rows[0].revision;
-  const current={...storedState(rows,revision,{omitExternalHistory:omitHistory,omitCustomerMedia:omitHistory,omitInventoryLedger:omitHistory,omitCashHistory:omitHistory}),revision,role:'admin',historyRevision:rows[0].ledger_revision};
+  const current={...storedState(rows,revision,{omitExternalHistory:omitHistory,omitCustomerMedia:omitHistory,omitInventoryLedger:omitHistory,omitCashHistory:omitHistory,omitPayrollRecords:rows[0].payroll_omitted===1}),revision,role:'admin',historyRevision:rows[0].ledger_revision};
+  if(current.storage?.payrollOmittedParts)await verifyOmittedPayrollParts(db,storeId,revision,current.storage.payrollOmittedParts);
   if(current.storage?.historyOmitted&&!canUseLiveScope(current))return scheduledExtensionSnapshot(db,storeId,{omitHistory:false});
   return current;
 }
@@ -604,12 +630,12 @@ async function readVisibleState(db, actor, storeId,{liveScope=false}={}) {
 }
 
 async function prefersOperationalScope(db,actor,storeId){
- const row=await resultRow(db,`SELECT CASE WHEN json_valid(substr(c.payload,${operationalManifestPrefix.length+1})) THEN json_extract(substr(c.payload,${operationalManifestPrefix.length+1}),'$.totalBytes') ELSE NULL END AS total
+ const row=await resultRow(db,`SELECT CASE WHEN json_valid(substr(c.payload,${operationalManifestPrefix.length+1})) THEN json_extract(substr(c.payload,${operationalManifestPrefix.length+1}),'$.totalBytes') ELSE NULL END AS total,${payrollOmissionSql(`substr(c.payload,${operationalManifestPrefix.length+1})`,'c.payload')} AS payroll_omitted
  FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role IN ('admin','manager','staff')
  LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid
- JOIN np_state_chunks c ON c.store_id=s.id AND c.position=0 AND substr(c.payload,1,${operationalManifestPrefix.length})='NP-POS-SECTIONS-V7'||char(10)
+ JOIN np_state_chunks c ON c.store_id=s.id AND c.position=0 AND substr(c.payload,1,${operationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10))
  WHERE s.id=? AND p.profile_id IS NULL`,actor.uid,storeId);
- return Number.isSafeInteger(row?.total)&&row.total>=liveScopeThreshold;
+ return Number.isSafeInteger(row?.total)&&(row.total>=liveScopeThreshold||row.payroll_omitted===1);
 }
 
 export async function readState(db, actor, storeId, since,{liveOrderPatch,historyRevision,liveScope}={}) {
@@ -620,7 +646,7 @@ export async function readState(db, actor, storeId, since,{liveOrderPatch,histor
   let current = await snapshot(db, actor, storeId, since,null,{omitExternalHistory:wantsPatch||bounded,omitCustomerMedia:bounded,selectLargeScope:liveScope===true&&!bounded,allowHistoryReadOnly:true,allowLiveScope:liveScope===true});
   const now = Date.now();
   if(current.storage?.historyOmitted){
-    if(liveScope===true&&current.storage.totalBytes>=liveScopeThreshold&&canUseLiveScope(current)){
+    if(liveScope===true&&(current.storage.totalBytes>=liveScopeThreshold||current.storage.payrollOmittedParts?.length)&&canUseLiveScope(current)){
       if(autoExtensionDue(current.state,now))return saveAutoExtensionSync(db,actor,storeId,current,now);
       return scopedVisible(db,actor,storeId,current);
     }
@@ -847,8 +873,8 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   const canRebaseOrder = operation === 'command' && allowConcurrentOrder === true && expectedRevision > 0 && isConcurrentOrder(value);
   const wantsPatch=canRebaseOrder&&liveOrderPatch===true&&Number.isSafeInteger(historyRevision)&&historyRevision>=0;
   const wantsScope=operation==='command'&&liveScope===true;
-  const compactingMedia=operation==='compact-media',compactingEntities=operation==='compact-entities',compactingInventory=operation==='compact-inventory',compactingOperational=operation==='compact-operational',compactingScoped=compactingMedia||compactingEntities||compactingInventory||compactingOperational;
-  const patchOptions={omitExternalHistory:wantsPatch||wantsScope||compactingScoped,omitCustomerMedia:wantsScope||compactingEntities||compactingInventory||compactingOperational,allowLiveScope:wantsScope||compactingScoped};
+  const compactingMedia=operation==='compact-media',compactingEntities=operation==='compact-entities',compactingInventory=operation==='compact-inventory',compactingOperational=operation==='compact-operational',compactingRelations=operation==='compact-relations',compactingScoped=compactingMedia||compactingEntities||compactingInventory||compactingOperational||compactingRelations;
+  const patchOptions={omitExternalHistory:wantsPatch||wantsScope||compactingScoped,omitCustomerMedia:wantsScope||compactingEntities||compactingInventory||compactingOperational||compactingRelations,allowLiveScope:wantsScope||compactingScoped};
   // Scope orders formerly loaded every complete live snapshot concurrently,
   // and then loaded it again after waiting. Authorize membership with a
   // small read before the advisory lane instead. The complete, revision-
@@ -869,7 +895,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   const scoped=(wantsScope||compactingScoped)&&current.storage?.historyOmitted===true;
   const hot=!scoped&&current.storage?.historyOmitted===true;
   const partial=hot||scoped;
-  const hotOptions={omitExternalHistory:partial,omitCustomerMedia:scoped,omitInventoryLedger:scoped,omitCashHistory:scoped,allowLiveScope:scoped};
+  const hotOptions={omitExternalHistory:partial,omitCustomerMedia:scoped,omitInventoryLedger:scoped,omitCashHistory:scoped,omitPayrollRecords:scoped,allowLiveScope:scoped};
   const fenceHistoryRevision=compactingScoped?current.historyRevision:historyRevision;
   enforceAdminMfa(actor,current.role);
   const recorded = Object.hasOwn(current,'recorded') ? current.recorded : await operationLog(db, storeId, operationId);
@@ -899,7 +925,10 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     requireCondition(store.owner_uid===actor.uid,403,'forbidden','店舗作成者のみ保存方式を切り替えられます。');
     requireCondition(store.revision===current.revision&&current.revision===expectedRevision,409,'revision-conflict','最新版を再取得してください。');
     requireCondition(current.revision>0&&current.state.day.status==='closed',409,'history-compaction-closed','営業を閉店してから保存方式を切り替えてください。');
-    if(compactingOperational){
+    if(compactingRelations){
+      requireCondition(scoped&&canUseLiveScope(current)&&current.storage.typedNormalized&&!current.storage.relationalNormalized,409,'relations-compaction-unavailable','V7の業務台帳を使用している閉店店舗のみ変更できます。');
+      await scopeFacts(db,actor,storeId,current);
+    }else if(compactingOperational){
       requireCondition(scoped&&canUseLiveScope(current)&&current.storage.inventoryNormalized&&!current.storage.typedNormalized,409,'operational-compaction-unavailable','在庫台帳を分割保存済みの閉店店舗のみ、業務台帳へ変更できます。');
       await scopeFacts(db,actor,storeId,current);
     }else if(compactingEntities){
@@ -974,7 +1003,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   await requireBindableMember();
   let next;
   let event;
-  let registerContext=null,tenderContext=null,editCustomerMediaId=null;
+  let registerContext=null,tenderContext=null,editCustomerMediaId=null,payrollRecordPatch=null;
   if (operation === 'migrate') {
     next = validateSnapshot(value);
     if(next.guestOrders) {for(const session of next.guestOrders.sessions)if(!session.revokedAt){session.revokedAt=now;session.revokedReason='visit-changed';}invalidateGuestSessions(next,now);}
@@ -991,6 +1020,8 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     next={...current.state};event={action:'compactStateEntities',businessDate:next.day.date,target:{kind:'store',id:storeId,label:'個別レコード保存方式'},before:{format:4},after:{format:5},reason:value.reason};
   }else if(compactingMedia){
     next={...current.state};event={action:'compactCustomerMedia',businessDate:next.day.date,target:{kind:'store',id:storeId,label:'顧客画像の保存方式'},before:{format:3},after:{format:4},reason:value.reason};
+  }else if(compactingRelations){
+    next={...current.state};event={action:'compactOperationalRelations',businessDate:next.day.date,target:{kind:'store',id:storeId,label:'業務関連レコード'},before:{format:7},after:{format:8},reason:value.reason};
   }else if(compactingOperational){
     next={...current.state};event={action:'compactOperationalLedger',businessDate:next.day.date,target:{kind:'store',id:storeId,label:'業務台帳の保存方式'},before:{format:6},after:{format:7},reason:value.reason};
   }else if(compactingInventory){
@@ -1002,7 +1033,14 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     if(scoped&&archivedCashCommands.includes(value.type))registerContext=await readScopedCashHeader(db,actor,storeId,current,value);
     if(scoped&&archivedTenderCommand(value))tenderContext=await readScopedTenderContext(db,actor,storeId,current,value);
     let source=openContext?{...current.state,closedDays:openContext}:registerContext?{...current.state,closedDays:[registerContext.day]}:tenderContext?{...current.state,closedDays:[tenderContext.day]}:current.state;
-    const payrollContext=scoped&&['savePayrollDraft','finalizePayroll'].includes(value.type)?await readCastPayrollMonthContext(db,actor,storeId,current,value):null;
+    const castRecordMutation=['savePayrollDraft','finalizePayroll'].includes(value.type),staffRecordMutation=['saveStaffPayrollDraft','finalizeStaffPayroll'].includes(value.type);
+    const targetPayroll=castRecordMutation?'payroll':staffRecordMutation?'staffPayroll':null;
+    const targetSection=castRecordMutation?payrollRecordSections[0]:staffRecordMutation?payrollRecordSections[1]:null;
+    const targetPerson=castRecordMutation?value.castId:staffRecordMutation?value.personId:null;
+    const personRows=targetSection?await readPersonPayrollRecords(db,actor,storeId,current,targetSection,targetPerson):null;
+    if(personRows)for(const row of personRows)requireCondition(JSON.stringify(operationalRecord(row[0],row[1],row.at(-1),true))===JSON.stringify(row),503,'operational-relations-incomplete','給与の関連情報が一致しません。');
+    if(personRows)source={...source,[targetPayroll]:{...source[targetPayroll],records:personRows.map(row=>JSON.parse(row.at(-1)))}};
+    const payrollContext=scoped&&castRecordMutation?await readCastPayrollMonthContext(db,actor,storeId,{...current,state:source},value):null;
     if(payrollContext)source=payrollContext;
     if(current.storage?.cashOmitted&&archivedCashCommands.includes(value.type)){
       const target=await readCashRangeContext(db,actor,storeId,current,{start:value.archiveDate,end:value.archiveDate});
@@ -1050,7 +1088,18 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     }
     if(scoped)verifyScopedCastPayrollMutation(source,next,value);
     if(payrollContext){next.closedDays=[];next.tickets=current.state.tickets;}
-    if(scoped)verifyScopedStaffPayrollMutation(current.state,next,value);
+    if(scoped)verifyScopedStaffPayrollMutation(source,next,value);
+    if(personRows){
+      const selected=row=>(castRecordMutation?row.castId:row.personId)===targetPerson&&row.month===value.month;
+      const beforeRow=personRows.find(row=>selected(JSON.parse(row.at(-1))))??null;
+      const afterRecord=next[targetPayroll].records.find(selected),part=current.storage.payrollOmittedParts.find(part=>part.section===targetSection);
+      const unchanged=records=>records.filter(row=>!selected(row));
+      requireCondition(JSON.stringify(unchanged(source[targetPayroll].records))===JSON.stringify(unchanged(next[targetPayroll].records))&&next[targetPayroll].records.filter(selected).length===1,409,'payroll-history-scope','給与の対象者・対象月以外を変更できません。');
+      requireCondition(afterRecord&&part,409,'payroll-history-scope','給与の対象レコードを確認してください。');
+      const afterRow=operationalRecord(targetSection,beforeRow?.[1]??part.count,JSON.stringify(afterRecord));
+      payrollRecordPatch={section:targetSection,before:beforeRow,after:afterRow};
+      next[targetPayroll]={...next[targetPayroll],records:[]};
+    }
     event = next.auditLog?.[0];
     if(archivedCashCommands.includes(value.type)||archivedTenderCommand(value)){
       const old=source.closedDays.find(day=>day.date===value.archiveDate)?.closeEvidence?.adjustments??[];
@@ -1059,8 +1108,9 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     }
   }
   delete next.auditLog;
-  const storage = encodeStoreSections(next,{previousStorage:current.storage,compact:operation==='compact-history',preserveExternalHistory:partial,appendExternalDay:scoped&&value.type==='close',replaceExternalHeader:registerContext,replaceExternalTender:tenderContext,allowLargeHistory:scoped,normalizeMedia:compactingMedia,normalizeEntities:compactingEntities,preserveCustomerMedia:current.storage?.mediaOmitted===true,editCustomerMediaId,scopedCancellation:scoped&&operation==='command'?scopedCancellationMutation(current.state,value):null,normalizeInventory:compactingInventory,appendInventory:current.storage?.inventoryOmitted===true,normalizeOperational:compactingOperational,cashMutation:operation==='command'?value:null});
+  const storage = encodeStoreSections(next,{previousStorage:current.storage,compact:operation==='compact-history',preserveExternalHistory:partial,appendExternalDay:scoped&&value.type==='close',replaceExternalHeader:registerContext,replaceExternalTender:tenderContext,allowLargeHistory:scoped,normalizeMedia:compactingMedia,normalizeEntities:compactingEntities,preserveCustomerMedia:current.storage?.mediaOmitted===true,editCustomerMediaId,scopedCancellation:scoped&&operation==='command'?scopedCancellationMutation(current.state,value):null,normalizeInventory:compactingInventory,appendInventory:current.storage?.inventoryOmitted===true,normalizeOperational:compactingOperational,normalizeRelations:compactingRelations,payrollRecordPatch,cashMutation:operation==='command'?value:null});
   const replacement=storage.replacedExternalHeader??storage.replacedExternalTender;
+  if(compactingRelations)event.after={...event.after,relationCellCount:storage.relationCellCount,relationRecordBytes:storage.relationRecordBytes};
   if(compactingOperational)event.after={...event.after,typedRows:storage.typedRowCount,cashCount:storage.cashCount??0};
   if(compactingEntities)event.after={...event.after,entityRowsCount:storage.entityRowsCount};
   if(compactingMedia)event.after={...event.after,mediaCount:storage.mediaCount,mediaBytes:storage.mediaBytes};
@@ -1245,7 +1295,18 @@ export async function inspectClosedHistory(db,actor,storeId){
       operationalFields.typedEligible=true;operationalFields.typedReason='typed-eligible';operationalFields.typedPreviewRows=trial.typedRowCount;operationalFields.cashPreviewCount=trial.cashCount??0;
     }catch(error){if(error instanceof ApiError)operationalFields.typedReason='typed-unsupported';else throw error;}
   }
-  const base={revision:current.revision,closedDays,historyBytes,owner,normalized,aggregateBytes:usage?.bytes??0,maxBytes:usage?.maxBytes??null,...inventoryFields,...operationalFields,
+  const relationFields={relationalNormalized:usage?.relationalNormalized===true,relationsEligible:false,relationsReason:usage?.relationalNormalized?'relations-already-normalized':'relations-v7-required',
+    ...(usage?.relationalNormalized&&{relationCellCount:usage.relationCellCount,relationRecordBytes:usage.relationRecordBytes,payrollBytes:usage.payrollBytes,payrollCount:usage.payrollCount,payrollMaxBytes:usage.payrollMaxBytes})};
+  if(usage?.typedNormalized&&!usage?.relationalNormalized&&!current.historyReadOnly){
+    if(!owner)relationFields.relationsReason='relations-owner-required';
+    else if(current.state?.day?.status!=='closed')relationFields.relationsReason='relations-store-open';
+    else try{
+      requireCondition(canUseLiveScope(current),409,'relations-compaction-unavailable','営業履歴を確認してください。');
+      const trial=encodeStoreSections(current.state,{previousStorage:current.storage,preserveExternalHistory:true,preserveCustomerMedia:true,allowLargeHistory:true,appendInventory:current.storage.inventoryOmitted===true,normalizeRelations:true});
+      relationFields.relationsEligible=true;relationFields.relationsReason='relations-eligible';relationFields.relationPreviewCells=trial.relationCellCount;
+    }catch(error){if(error instanceof ApiError)relationFields.relationsReason='relations-unsupported';else throw error;}
+  }
+  const base={revision:current.revision,closedDays,historyBytes,owner,normalized,aggregateBytes:usage?.bytes??0,maxBytes:usage?.maxBytes??null,...inventoryFields,...operationalFields,...relationFields,
     ...(normalized&&{liveBytes:usage.liveBytes,liveMaxBytes:usage.liveMaxBytes,historyMaxBytes:usage.historyMaxBytes,fullStateMaxBytes:usage.fullStateMaxBytes,fullStateAvailable:usage.fullStateAvailable}),
     ...(usage?.mediaNormalized&&{mediaNormalized:true,mediaBytes:usage.mediaBytes,mediaCount:usage.mediaCount,mediaMaxBytes:usage.mediaMaxBytes}),
     ...(usage?.entityNormalized&&{entityNormalized:true,entityRowsCount:usage.entityRowsCount})};
@@ -1299,6 +1360,20 @@ export function compactInventoryLedger(db,actor,storeId,{operationId,expectedRev
 export function compactOperationalLedger(db,actor,storeId,{operationId,expectedRevision,reason}={}){
   requireCondition(Number.isSafeInteger(expectedRevision)&&expectedRevision>0&&typeof reason==='string'&&reason.trim().length>0&&reason.length<=300,400,'invalid-operational-compaction','保存番号と業務台帳への切替理由を入力してください。');
   return saveOperation(db,actor,storeId,{operationId,expectedRevision,operation:'compact-operational',value:{type:'compactOperationalLedger',reason:reason.trim()}});
+}
+
+export function compactOperationalRelations(db,actor,storeId,{operationId,expectedRevision,reason}={}){
+  requireCondition(Number.isSafeInteger(expectedRevision)&&expectedRevision>0&&typeof reason==='string'&&reason.trim().length>0&&reason.length<=300,400,'invalid-relations-compaction','保存番号と関連レコードへの切替理由を入力してください。');
+  return saveOperation(db,actor,storeId,{operationId,expectedRevision,operation:'compact-relations',value:{type:'compactOperationalRelations',reason:reason.trim()}});
+}
+export async function readOperationalRecords(db,actor,storeId,query){
+  enforceRouteMfa(actor,{method:'GET',kind:'store',section:'ledger'});
+  const access=adminRequired(memberRequired(await findMembership(db,actor,storeId)));
+  enforceAdminMfa(actor,access.role);
+  requireCondition(!access.profile_id,403,'forbidden','店舗管理者の権限が必要です。');
+  const page=await readRelationalPage(db,actor,storeId,query);
+  for(const item of page.rows)requireCondition(JSON.stringify(operationalRecord(item.record[0],item.record[1],item.record.at(-1),true))===JSON.stringify(item.record),503,'operational-relations-incomplete','業務レコードの関連情報が一致しません。');
+  return page;
 }
 
 // A guest capability is independent of Firebase membership. Never expose stored state

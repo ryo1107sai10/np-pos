@@ -42,3 +42,10 @@ test('V7 usage keeps typed operational rows and independent cash bytes without t
  assert.equal(storageUsageModel({...usage,cashBytes:0}),null);
  assert.equal(storageUsageModel({...usage,typedRowCount:-1}),null);
 });
+
+test('V8 usage isolates dated payroll documents from the remaining live allowance',()=>{
+ const mib=1048576,usage={bytes:82*mib,maxBytes:592*mib,warning:false,normalizedHistory:true,normalizedHistoryBytes:30*mib,liveBytes:2*mib,liveMaxBytes:16*mib,historyMaxBytes:128*mib,fullStateMaxBytes:24*mib,fullStateAvailable:false,mediaNormalized:true,mediaBytes:10*mib,mediaCount:1000,mediaMaxBytes:64*mib,entityNormalized:true,entityRowsCount:1900,inventoryNormalized:true,inventoryBytes:5*mib,inventoryCount:5000,inventoryMaxBytes:128*mib,typedNormalized:true,typedRowCount:1850,cashNormalized:true,cashBytes:10*mib,cashCount:5000,cashMaxBytes:128*mib,relationalNormalized:true,relationCellCount:480000,relationRecordBytes:26*mib,payrollBytes:25*mib,payrollCount:1840,payrollMaxBytes:128*mib};
+ assert.deepEqual(storageUsageModel(usage),usage);
+ assert.equal(storageUsageModel({...usage,payrollBytes:0}),null);
+ assert.equal(storageUsageModel({...usage,relationCellCount:-1}),null);
+});

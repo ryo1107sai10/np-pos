@@ -1,3 +1,4 @@
+import {isRelationalManifest,relationalSqliteRows} from './operational-relations.mjs';
 import {isOperationalManifest,operationalKeysTable,operationalTable,cashTable,typedSqliteRows,validateOperationalKeys} from './operational-ledger.mjs';
 import assert from 'node:assert/strict';
 import { execFile as exec } from 'node:child_process';
@@ -116,7 +117,9 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     const mediaNormalized=isMediaNormalizedManifest(chunks[0]?.payload);
     if(mediaCount&&!mediaNormalized)throw new Error('Backup customer-media format mismatch');
     const typed=isOperationalManifest(chunks[0]?.payload);
-    const operationalRows=typedSqliteRows(sqlite,storeId,operationalTable),cashRows=typedSqliteRows(sqlite,storeId,cashTable);
+    const relational=isRelationalManifest(chunks[0]?.payload),oldRows=typedSqliteRows(sqlite,storeId,operationalTable),relationRows=relationalSqliteRows(sqlite,storeId);
+    if(relational?oldRows.length:relationRows.length)throw new Error('Backup relational ledger format mismatch');
+    const operationalRows=relational?relationRows:oldRows,cashRows=typedSqliteRows(sqlite,storeId,cashTable);
     if(!typed&&(operationalRows.length||cashRows.length||sqlite.prepare('SELECT COUNT(*) AS n FROM np_operational_ticket_keys WHERE store_id=?').get(storeId).n))throw new Error('Backup operational ledger format mismatch');
     const inventoryExternalized=isInventoryExternalizedManifest(chunks[0]?.payload);
     if((inventoryBackupRows>0)!==inventoryExternalized)throw new Error('Backup inventory-ledger format mismatch');

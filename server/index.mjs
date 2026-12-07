@@ -1,7 +1,7 @@
 import {readClosedPeriod} from './closed-period.mjs';
 import {readInventoryLedger,readInventoryRangeSummary} from './inventory-ledger.mjs';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, inspectClosedHistory, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,readScopedPayrollRange,readScopedCastPayrollMonth,readScopedAccountingRange,listAudit, listMembers, listStores, migrateState, readState, readScopedCustomerProfile, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
+import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, readOperationalRecords, inspectClosedHistory, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,readScopedPayrollRange,readScopedCastPayrollMonth,readScopedStaffPayrollMonth,readScopedAccountingRange,listAudit, listMembers, listStores, migrateState, readState, readScopedCustomerProfile, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
 import { changeGroupMember, createStoreGroup, inviteGroupMember, listStoreGroups, renameStoreGroup, revokeGroupInvite, setGroupStore } from './store-groups.mjs';
 import { maxStoreSnapshotBytes } from './state-storage.mjs';
 import { listSecurityEvents } from './security-events.mjs';
@@ -271,9 +271,16 @@ async function route(request, env, url) {
     const q=url.searchParams,number=key=>q.has(key)&&/^\d+$/.test(q.get(key))?Number(q.get(key)):q.has(key)?NaN:undefined;
     return readInventoryLedger(db,actor,storeId,{stockId:q.get('stock'),start:q.get('start'),end:q.get('end'),before:number('before')??null,revision:number('revision')??null,limit:number('limit')??30});
   }
+  if(section==='ledger'&&method==='GET'&&id==='operational-records'){
+    const q=url.searchParams,number=(key,fallback)=>q.has(key)&&/^\d+$/.test(q.get(key))?Number(q.get(key)):q.has(key)?NaN:fallback;
+    return readOperationalRecords(db,actor,storeId,{kind:q.get('kind'),id:q.get('record'),parent:q.get('ticket'),person:q.get('person'),start:q.get('start'),end:q.get('end'),after:number('after',null),revision:number('revision',NaN),limit:number('limit',20)});
+  }
   if(section==='ledger'&&method==='GET'&&id==='accounting-range'){
     const q=url.searchParams,rev=q.has('revision')&&/^\d+$/.test(q.get('revision'))?Number(q.get('revision')):NaN;
     return readScopedAccountingRange(db,actor,storeId,{start:q.get('start'),end:q.get('end'),format:q.get('format')},rev);
+  }
+  if(section==='ledger'&&method==='GET'&&id==='staff-payroll-month'){
+    const q=url.searchParams;return readScopedStaffPayrollMonth(db,actor,storeId,{month:q.get('month'),personId:q.get('person')});
   }
   if(section==='ledger'&&method==='GET'&&id==='cast-payroll-month'){
     const q=url.searchParams;return readScopedCastPayrollMonth(db,actor,storeId,{month:q.get('month'),castId:q.get('cast')});
@@ -287,6 +294,7 @@ async function route(request, env, url) {
   if(section==='ledger'&&method==='GET'&&id)return listClosedLedger(db,actor,storeId,ledgerQuery(url.searchParams,id));
   if(section==='ledger'&&method==='GET'&&!id)return inspectClosedHistory(db,actor,storeId);
   if(section==='ledger'&&method==='POST'&&id==='entities')return compactStateEntities(db,actor,storeId,await jsonBody(request,2048));
+  if(section==='ledger'&&method==='POST'&&id==='relations')return compactOperationalRelations(db,actor,storeId,await jsonBody(request,2048));
   if(section==='ledger'&&method==='POST'&&id==='operational')return compactOperationalLedger(db,actor,storeId,await jsonBody(request,2048));
   if(section==='ledger'&&method==='POST'&&id==='inventory')return compactInventoryLedger(db,actor,storeId,await jsonBody(request,2048));
   if(section==='ledger'&&method==='POST'&&id==='media')return compactCustomerMedia(db,actor,storeId,await jsonBody(request,2048));

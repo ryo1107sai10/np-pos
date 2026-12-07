@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
-import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
+import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, readOperationalRecords, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
 import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, maxMediaNormalizedStoreBytes, maxEntityNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
@@ -14,6 +14,7 @@ import {buildArchiveProjection} from '../docs/archive-history.mjs';
 import {customerMediaManifestPrefix,customerMediaSqliteRows,writeCustomerMediaStatements} from './customer-media.mjs';
 import {movementLedgerStatements,inventoryLedgerSqliteRows,readInventoryLedger} from './inventory-ledger.mjs';
 import {writeOperationalRecords,typedSqliteRows,operationalTable,cashTable} from './operational-ledger.mjs';
+import {relationalSqliteRows,joinOperationalRecord} from './operational-relations.mjs';
 
 const schema = readFileSync(new URL('./schema.sql',import.meta.url),'utf8');
 const migration = readFileSync(new URL('./migrations/20261130-state-sections.sql',import.meta.url),'utf8');
@@ -291,17 +292,18 @@ async function capacityProxy(t,syntheticActors=[owner]){
   // route or bundle of the deployable application Worker.
   const {Miniflare}=await import('miniflare'),{build}=await import('esbuild'),{fileURLToPath}=await import('node:url');
   const {outputFiles}=await build({stdin:{contents:`
-    import {readState,applyCommand,compactCustomerMedia,compactStateEntities,compactInventoryLedger,compactOperationalLedger,readScopedCustomerProfile,readScopedPayrollRange,readScopedAccountingRange,readScopedCastPayrollMonth} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
+    import {readState,applyCommand,compactCustomerMedia,compactStateEntities,compactInventoryLedger,compactOperationalLedger,compactOperationalRelations,readOperationalRecords,readScopedCustomerProfile,readScopedPayrollRange,readScopedAccountingRange,readScopedCastPayrollMonth} from ${JSON.stringify(fileURLToPath(new URL('./database.mjs',import.meta.url)))};
     import {readInventoryRangeSummary} from ${JSON.stringify(fileURLToPath(new URL('./inventory-ledger.mjs',import.meta.url)))};
     export default {async fetch(request,env){
       try{const url=new URL(request.url),storeId=url.searchParams.get('storeId'),actor=${JSON.stringify(syntheticActors)}[Number(url.searchParams.get('actor')??0)];
       if(!actor)return new Response('Unknown synthetic actor',{status:403});
+      if(url.searchParams.has('operationalRecords'))return Response.json(await readOperationalRecords(env.DB,actor,storeId,{kind:url.searchParams.get('kind'),id:url.searchParams.get('record'),parent:url.searchParams.get('ticket'),person:url.searchParams.get('person'),start:url.searchParams.get('start'),end:url.searchParams.get('end'),revision:Number(url.searchParams.get('revision')),limit:20}));
       if(url.searchParams.has('inventorySummary'))return Response.json(await readInventoryRangeSummary(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end')},Number(url.searchParams.get('revision'))));
       if(url.searchParams.has('customer'))return Response.json(await readScopedCustomerProfile(env.DB,actor,storeId,url.searchParams.get('customer'),Number(url.searchParams.get('revision'))));
       if(url.searchParams.has('accountingRange'))return Response.json(await readScopedAccountingRange(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end'),format:url.searchParams.get('format')},Number(url.searchParams.get('revision'))));
       if(url.searchParams.has('castPayroll'))return Response.json(await readScopedCastPayrollMonth(env.DB,actor,storeId,{month:url.searchParams.get('month'),castId:url.searchParams.get('castId')}));
       if(url.searchParams.has('payrollRange'))return Response.json(await readScopedPayrollRange(env.DB,actor,storeId,{start:url.searchParams.get('start'),end:url.searchParams.get('end'),kind:url.searchParams.get('kind')??'all'}));
-      return Response.json(request.method==='POST'?url.searchParams.get('compactOperational')==='1'?await compactOperationalLedger(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactInventory')==='1'?await compactInventoryLedger(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactEntities')==='1'?await compactStateEntities(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactMedia')==='1'?await compactCustomerMedia(env.DB,actor,storeId,await request.json()):await applyCommand(env.DB,actor,storeId,await request.json()):await readState(env.DB,actor,storeId,undefined,{liveScope:url.searchParams.get('liveScope')==='1'}));}
+      return Response.json(request.method==='POST'?url.searchParams.get('compactRelations')==='1'?await compactOperationalRelations(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactOperational')==='1'?await compactOperationalLedger(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactInventory')==='1'?await compactInventoryLedger(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactEntities')==='1'?await compactStateEntities(env.DB,actor,storeId,await request.json()):url.searchParams.get('compactMedia')==='1'?await compactCustomerMedia(env.DB,actor,storeId,await request.json()):await applyCommand(env.DB,actor,storeId,await request.json()):await readState(env.DB,actor,storeId,undefined,{liveScope:url.searchParams.get('liveScope')==='1'}));}
       catch(error){return Response.json({name:error.name,code:error.code,message:error.message},{status:500});}
     }};`,resolveDir:fileURLToPath(new URL('.',import.meta.url)),sourcefile:'capacity-local-fixture.mjs'},bundle:true,format:'esm',platform:'browser',target:'es2022',write:false});
   const proxy=new Miniflare({host:'127.0.0.1',workers:[{config:{name:'np-pos-capacity-synthetic',compatibilityDate:'2026-11-16',
@@ -503,9 +505,10 @@ function denseCapacityFixture(dayCount=250,{castPay=false}={}){
 // were executed over HTTP. The marker is assembled by the actual scoped
 // encoder; each entity is produced by the canonical normalizer. No production
 // data or deployed endpoint participates in this optional stress test.
-async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false}={}){
+async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false}={}){
   const chronological=[...state.closedDays].reverse();
-  const seed={...state,customers:[],closedDays:[chronological[0]],...(inventory&&{movements:[]}),...(operational&&{cashMovements:[]})};
+  const small=relations?{...state,...(state.staffPayroll&&{staffPayroll:{...state.staffPayroll,records:[]}}),...(state.payroll&&{payroll:{...state.payroll,records:[]}})}:state;
+  const seed={...small,customers:[],closedDays:[chronological[0]],...(inventory&&{movements:[]}),...(operational&&{cashMovements:[]})};
   const encoded=encodeStoreSections(seed,{compact:true});
   const sectionRows=storage=>[...storage.fields].flatMap(([section,pieces])=>pieces.map((payload,position)=>({section,position,payload})));
   let previous=decodeStoreSections([{position:0,payload:encoded.manifest}],sectionRows(encoded),1,{ledgerSourceRevision:1,ledgerFormat:1,ledgerOmittedDays:0,omitExternalHistory:true}).storage;
@@ -528,16 +531,18 @@ async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventor
     if(commands.length>=72)await execute();
   }
   await execute();
-  let storage=encodeStoreSections({...state,closedDays:[],...(inventory&&{movements:[]}),...(operational&&{cashMovements:[]})},{previousStorage:previous,preserveExternalHistory:true,allowLargeHistory:true,normalizeMedia:media&&!entities});
+  let storage=encodeStoreSections({...small,closedDays:[],...(inventory&&{movements:[]}),...(operational&&{cashMovements:[]})},{previousStorage:previous,preserveExternalHistory:true,allowLargeHistory:true,normalizeMedia:media&&!entities});
   if(inventory){
-    storage=encodeStoreSections({...state,closedDays:[],...(operational&&{cashMovements:[]})},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeInventory:true});
+    storage=encodeStoreSections({...small,closedDays:[],...(operational&&{cashMovements:[]})},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeInventory:true});
     const writes=movementLedgerStatements(db,storeId,state,null,storage,null,1,'1',[]);
     for(let i=0;i<writes.length;i+=16)await db.batch(writes.slice(i,i+16));
   }
   if(operational){
-    storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeOperational:true});
-    const writes=writeOperationalRecords(db,storeId,storage,null,'1',[]);
-    for(let i=0;i<writes.length;i+=16)await db.batch(writes.slice(i,i+16));
+    storage=encodeStoreSections({...small,closedDays:[],...(relations&&{cashMovements:state.cashMovements})},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeOperational:true});
+    if(relations)storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeRelations:true});
+    if(relations&&storage.cashNormalized)storage.cashChangedRows=storage.cashLoadedRows;
+    const writes=writeOperationalRecords(db,storeId,storage,null,'1',[]),batchSize=relations?4:16;
+    for(let i=0;i<writes.length;i+=batchSize)await db.batch(writes.slice(i,i+batchSize));
   }
   assert.equal(storage.totalBytes,Buffer.byteLength(JSON.stringify(state)));assert.equal(storage.externalEntry.bytes,Buffer.byteLength(JSON.stringify(state.closedDays)));assert.deepEqual(storage.externalEntry.dates,state.closedDays.map(row=>row.date));
   const sections=sectionRows(storage).filter(row=>!storage.typedFields?.has(row.section));
@@ -1152,4 +1157,89 @@ test('real D1 V6 store above 24MiB can migrate to V7 with exact journal and type
  const rows=await db.prepare('SELECT payload FROM np_cash_journal WHERE store_id=? ORDER BY position').bind(id).all();assert.deepEqual(rows.results.map(row=>JSON.parse(row.payload)),fixture.cashMovements);
  const typed=await db.prepare("SELECT COUNT(*) AS n FROM np_operational_records WHERE store_id=? AND record_kind='ticket'").bind(id).first();assert.equal(typed.n,fixture.tickets.length);
  t.diagnostic(JSON.stringify({bytes:before.bytes,days:20,photos:2200,cashCount:result.storage.cashCount,typedRows:result.storage.typedRowCount,migrationMs:ms,replay:true}));
+});
+
+// A valid frozen staff statement (engine-produced), cloned over distinct
+// staff IDs and completed months. All calculated amounts, frozen details,
+// names, IDs and month keys agree; the synthetic ledger is never public.
+function densePayrollFixture(peopleCount=80,months=20){
+ const state=denseCashFixture(2,2),date=state.day.date,month=date.slice(0,7),now=Date.now();
+ const actor={id:owner.uid,label:'合成給与管理者',role:'admin'};
+ let s=apply(state,{type:'saveStaffPerson',name:'合成勤務者',role:'staff',enabled:true},now,actor);
+ const first=s.staffLabor.people.at(-1),personId=first.id;
+ const allowance=Array.from({length:20},(_,i)=>({label:(('合成手当'+i).repeat(20)).slice(0,60),amount:100}));
+ const deduction=Array.from({length:20},(_,i)=>({label:(('合成控除'+i).repeat(20)).slice(0,60),amount:100}));
+ s=apply(s,{type:'saveStaffPayrollDraft',personId,month,allowances:allowance,deductions:deduction},now,actor);
+ s=apply(s,{type:'finalizeStaffPayroll',personId,month,expectedNet:0},now,actor);
+ const template=s.staffPayroll.records[0];
+ const people=[],records=[];
+ for(let i=0;i<peopleCount;i++){
+   const person={...first,id:'synthetic-worker-'+i,name:'合成勤務者'+i};people.push(person);
+   for(let j=1;j<=months;j++){
+     const [y,m]=month.split('-').map(Number),d=new Date(Date.UTC(y,m-1-j,1)),period=d.toISOString().slice(0,7);
+     const r=structuredClone(template);r.personId=person.id;r.month=period;
+     Object.assign(r.snapshot,{personId:person.id,personName:person.name,month:period});records.push(r);
+   }
+ }
+ s.staffLabor.people=[...people,first];s.staffPayroll.records=records;delete s.auditLog;
+ return {state:s,personId,month,storedPerson:people[0].id,storedMonth:records[0].month,records};
+}
+test('V8 payroll records above 24MiB stay independent of floor and selected person writes on real D1',{skip:process.env.NP_POS_TEST_V8_RELATIONS_D1!=='1'},async t=>{
+ const {proxy,db}=await capacityProxy(t),id=(await createStore(db,owner,'V8大容量給与・台帳')).store.id;
+ const fixture=densePayrollFixture(92,20);
+ const syntheticActor={id:owner.uid,label:'合成給与管理者',role:'admin'};
+ fixture.state=apply(fixture.state,{type:'savePayrollRate',castId:'cast1',effectiveDate:fixture.month+'-01',hourlyRate:2000},Date.now(),syntheticActor);
+ fixture.state=apply(fixture.state,{type:'savePayrollDraft',castId:'cast1',month:fixture.month,work:[],allowances:[{label:'合成キャスト手当',amount:1000}],deductions:[],manualAdvance:0},Date.now(),syntheticActor);
+ delete fixture.state.auditLog;
+ const seeded=await seedDenseV3(db,id,fixture.state,{media:true,entities:true,inventory:true,operational:true,relations:true}),usage=storeStorageUsage(seeded);
+ assert.ok(usage.payrollBytes>maxFullStateBytes,JSON.stringify(usage));assert.ok(usage.liveBytes<maxStoreSnapshotBytes);
+ const url='http://localhost/?'+new URLSearchParams({storeId:id,liveScope:'1'}),timing={};
+ const call=async (target,options,key)=>{
+  const began=performance.now(),response=await proxy.dispatchFetch(target,options),raw=await response.text();assert.equal(response.ok,true,raw.slice(0,900));timing[key]=Math.round(performance.now()-began);return JSON.parse(raw);
+ };
+ let r=await call(url,{},'read');assert.ok(r.liveScope.omittedFields.includes('payroll.records.history'));assert.deepEqual(r.state.staffPayroll.records,[]);
+ assert.equal(r.storage.payrollCount,1841);assert.equal(r.storage.payrollBytes,usage.payrollBytes);
+ const direct=(person,month,rev)=>url+'&'+new URLSearchParams({operationalRecords:'1',kind:'staffPayroll:records',person,start:month+'-01',end:month+'-28',revision:String(rev)});
+ const old=await call(direct(fixture.storedPerson,fixture.storedMonth,r.revision),{},'firstPeriod');assert.equal(old.rows.length,1);assert.deepEqual(JSON.parse(old.rows[0].record.at(-1)),fixture.records[0]);
+ const send=async command=>{r=await call(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})},command.type);assert.ok(r.liveScope.omittedFields.includes('payroll.records.history'));assert.deepEqual(r.state.staffPayroll.records,[]);};
+ await send({type:'open',date:businessDate(),openingCash:10000});await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=r.state.tickets[0].id;
+ await send({type:'order',ticketId,items:[{menuId:'highball',quantity:1,castIds:[]}]});await send({type:'settle',ticketId,payments:[{method:'cash',amount:quote(r.state,ticketId).remaining}]});
+ await send({type:'depart',ticketId});await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});
+ await send({type:'saveStaffPayrollDraft',personId:fixture.personId,month:fixture.month,allowances:[{label:'合成手当',amount:1000}],deductions:[]});
+ await send({type:'finalizeStaffPayroll',personId:fixture.personId,month:fixture.month,expectedNet:1000});
+ const final=await call(direct(fixture.personId,fixture.month,r.revision),{},'finalPeriod');
+ assert.equal(JSON.parse(final.rows[0].record.at(-1)).snapshot.net,1000);assert.equal(r.storage.payrollCount,1842);
+ const castPreview=await call(url+'&'+new URLSearchParams({castPayroll:'1',castId:'cast1',month:fixture.month}),{},'castPreview');
+ assert.equal(castPreview.status,'draft');
+ await send({type:'finalizePayroll',castId:'cast1',month:fixture.month,expectedNet:castPreview.pay.net,expectedPayrollRevision:r.revision});
+ const castFinal=await call(url+'&'+new URLSearchParams({operationalRecords:'1',kind:'payroll:records',person:'cast1',start:fixture.month+'-01',end:fixture.month+'-28',revision:String(r.revision)}),{},'castFinal');
+ assert.equal(JSON.parse(castFinal.rows[0].record.at(-1)).status,'final');
+ assert.equal(JSON.parse(castFinal.rows[0].record.at(-1)).snapshot.net,castPreview.pay.net);
+ const preserved=await call(direct(fixture.storedPerson,fixture.storedMonth,r.revision),{},'preservedPeriod');
+ assert.deepEqual(preserved.rows,old.rows);
+ const count=await db.prepare("SELECT COUNT(*) n FROM np_operation_entities WHERE store_id=? AND record_kind='staffPayroll:records'").bind(id).first();assert.equal(count.n,1841);
+ let exactRestore=false;
+ if(process.env.NP_POS_TEST_V8_RELATIONS_RESTORE==='1'){
+   const recovered=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:1200});
+   const restoredRows=relationalSqliteRows(recovered.sqlite,id).map(row=>{const [_tag,root,cells]=JSON.parse(row.payload);return joinOperationalRecord(root,cells);}).filter(row=>row[2]==='staffPayroll:records').sort((a,b)=>a[1]-b[1]);
+   assert.deepEqual(restoredRows.slice(0,-1).map(row=>JSON.parse(row.at(-1))),fixture.records);
+   assert.equal(JSON.parse(restoredRows.at(-1).at(-1)).snapshot.net,1000);
+   const resumed=await readState(recovered.db,owner,id,undefined,{liveScope:true});
+   assert.equal(resumed.storage.payrollCount,r.storage.payrollCount);assert.equal(resumed.storage.relationCellCount,r.storage.relationCellCount);exactRestore=true;
+ }
+ t.diagnostic(JSON.stringify({bytes:usage.bytes,payrollBytes:usage.payrollBytes,liveBytes:usage.liveBytes,payrollCount:r.storage.payrollCount,cellCount:r.storage.relationCellCount,timing,exactRestore}));
+});
+
+test('V7 store above 24MiB migrates atomically to V8 on real D1 without full compatibility transfer',{skip:process.env.NP_POS_TEST_V8_RELATIONS_D1!=='1'},async t=>{
+ const {proxy,db}=await capacityProxy(t),id=(await createStore(db,owner,'V7大容量からV8関連レコードへ')).store.id;
+ const fixture=denseCashFixture(20,10);fixture.customers=syntheticCustomers(fixture,2200);
+ const seeded=await seedDenseV3(db,id,fixture,{media:true,entities:true,inventory:true,operational:true}),before=storeStorageUsage(seeded);
+ assert.ok(before.bytes>maxFullStateBytes);
+ const check=await inspectClosedHistory(db,owner,id);assert.equal(check.relationsEligible,true);
+ const request={operationId:crypto.randomUUID(),expectedRevision:1,reason:'隔離V8への移行'},url='http://localhost/?'+new URLSearchParams({storeId:id,compactRelations:'1'});
+ const call=async()=>{const start=performance.now(),res=await proxy.dispatchFetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(request)}),raw=await res.text();assert.equal(res.ok,true,raw.slice(0,900));return {result:JSON.parse(raw),ms:Math.round(performance.now()-start)};};
+ const {result,ms}=await call();assert.equal(result.storage.relationalNormalized,true);assert.equal(result.storage.bytes,before.bytes);assert.equal(result.storage.cashCount,200);assert.equal(result.state.cashMovements.length,10);assert.equal((await call()).result.revision,2);
+ const payment=await readOperationalRecords(db,owner,id,{kind:'payment',parent:result.state.tickets[0].id,revision:2});assert.deepEqual(payment.rows.map(row=>JSON.parse(row.record.at(-1))),fixture.tickets[0].payments);
+ assert.equal((await db.prepare('SELECT COUNT(*) n FROM np_operational_records WHERE store_id=?').bind(id).first()).n,0);
+ t.diagnostic(JSON.stringify({bytes:before.bytes,migrationMs:ms,relationCells:result.storage.relationCellCount,replay:true}));
 });
