@@ -574,9 +574,10 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     const basis=since!==null&&allowPatch&&!current.liveScope?liveOrderBasis(current):null;
     const query=new URLSearchParams();if(since!==null)query.set('since',String(since));
     if(['admin','manager','staff'].includes(current.store?.role)&&current.store.profileId==null)query.set('liveScope','1');
+    const focus=scope.focusTicketId??null;if(focus&&query.has('liveScope'))query.set('focusTicket',focus);
     if(basis){query.set('liveOrderPatch','1');query.set('historyRevision',String(basis.historyRevision));}
     const result = await request(`${storePath(scope)}/state${query.size?`?${query}`:''}`,{signal});
-    if(signal?.aborted)return currentStoreResult();
+    if(signal?.aborted||focus!==(scope.focusTicketId??null))return currentStoreResult();
     assertWorkspaceUnlocked();
     if (acceptState(scope, result, serial,basis)) {
       if(!allowPatch)throw new CloudError('invalid-response','営業データの全体を取得できませんでした。');
@@ -1048,7 +1049,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       const scope=activeScope;assertScope(scope);assertWorkspaceUnlocked();requireActor();assertNoPending();
       if(current.store?.role!=='admin'||current.restricted||scope.cold||!isOnline()||current.status!=='synced'||current.conflict)throw new CloudError('sync-required','同期済みの店舗管理者として操作してください。',409);
       if(expectedRevision!==current.revision||!Number.isSafeInteger(expectedRevision)||typeof reason!=='string'||!reason.trim()||reason.length>300||typeof operationId!=='string'||!/^[a-f0-9-]{36}$/i.test(operationId))throw new CloudError('revision-conflict','保存方式の最新確認と切替理由が必要です。',409);
-      const completed=()=>kind==='active-tickets'?current.storage?.activeTicketMode===true:kind==='tickets'?current.storage?.nativeTickets===true:kind==='schedule'?current.storage?.scheduleNormalized===true:kind==='attendance'?current.storage?.attendanceNormalized===true:kind==='relations'?current.storage?.relationalNormalized===true:kind==='entities'?current.storage?.entityNormalized===true:kind==='media'?current.storage?.mediaNormalized===true:kind==='inventory'?current.storage?.inventoryNormalized===true:kind==='operational'?current.storage?.typedNormalized===true:current.storage?.normalizedHistory===true;
+      const completed=()=>kind==='targeted-tickets'?current.storage?.targetedTicketMode===true:kind==='active-tickets'?current.storage?.activeTicketMode===true:kind==='tickets'?current.storage?.nativeTickets===true:kind==='schedule'?current.storage?.scheduleNormalized===true:kind==='attendance'?current.storage?.attendanceNormalized===true:kind==='relations'?current.storage?.relationalNormalized===true:kind==='entities'?current.storage?.entityNormalized===true:kind==='media'?current.storage?.mediaNormalized===true:kind==='inventory'?current.storage?.inventoryNormalized===true:kind==='operational'?current.storage?.typedNormalized===true:current.storage?.normalizedHistory===true;
       const roleSerial=scope.roleSerial;stopRevisionWait();takingOrder=true;
       const verify=()=>{assertScope(scope);assertWorkspaceUnlocked();if(scope.roleSerial!==roleSerial||current.store?.role!=='admin')throw new CloudError('forbidden','店舗管理者の権限が必要です。',403);};
       try{
@@ -1338,6 +1339,13 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     compactOperationalLedger(input){return compactStorage(input,'operational');},
     compactOperationalRelations(input){return compactStorage(input,'relations');},
     compactActiveTicketScope(input){return compactStorage(input,'active-tickets');},
+    compactTargetedTicketScope(input){return compactStorage(input,'targeted-tickets');},
+    async focusTicket(id){
+      const scope=activeScope;assertScope(scope);assertWorkspaceUnlocked();
+      if(!isOnline()||scope.cold||current.status!=='synced'||current.conflict||scope.queue.length)throw new CloudError('sync-required','オンラインで最新の伝票を取得してください。');
+      if(typeof id!=='string'||!current.state?.tickets.some(row=>row.id===id))throw new CloudError('native-ticket-focus','利用中の伝票を選択してください。');
+      scope.focusTicketId=id;stopRevisionWait();try{return await refreshStore(scope,{force:true,allowPatch:false});}finally{if(scope===activeScope)schedule();}
+    },
     compactNativeTickets(input){return compactStorage(input,'tickets');},
     compactWorkSchedule(input){return compactStorage(input,'schedule');},
     compactAttendanceLedger(input){return compactStorage(input,'attendance');},
@@ -1347,6 +1355,14 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       const result=await request(`${storePath(scope)}/ledger/staff-payroll-month?${new URLSearchParams({month,person:personId})}`);
       assertScope(scope);assertWorkspaceUnlocked();
       if(scope.roleSerial!==roleSerial||current.store?.role!=='admin'||current.revision!==revision||result?.revision!==revision||result.personId!==personId||result.month!==month||!['preview','draft','final'].includes(result.status)||result.pay?.personId!==personId||result.pay?.month!==month||!Number.isSafeInteger(result.pay.net))throw new CloudError('invalid-response','給与試算の保存内容を確認してください。');
+      return result;
+    },
+    async readMasterCatalog({section,recordId,revision}){
+      const scope=activeScope;assertScope(scope);assertWorkspaceUnlocked();const roleSerial=scope.roleSerial;
+      if(current.store?.role!=='admin'||current.restricted||scope.cold||current.revision!==revision)throw new CloudError('master-catalog-query','最新の店舗管理者の保存版でマスターを検索してください。');
+      const params=new URLSearchParams({section,record:recordId,revision:String(revision)});
+      const result=await request(`${storePath(scope)}/ledger/master-record?${params}`);assertScope(scope);assertWorkspaceUnlocked();
+      if(current.store?.role!=='admin'||scope.roleSerial!==roleSerial||current.revision!==revision||result?.revision!==revision||result.section!==section||result.recordId!==recordId||result.value!==null&&result.value?.id!==recordId)throw new CloudError('revision-conflict','最新のマスター情報を取得してください。');
       return result;
     },
     async readOperationalRecords(query){
