@@ -363,6 +363,7 @@ function outputCommission(map) {
 
 export function quote(state, ticketId) {
   const ticket = findTicket(state, ticketId);
+  if(ticket.npTargetStub===true)return {...ticket.npFloorQuote,commission:[],commissionDetails:[]};
   if (ticket.settlement) return structuredClone(ticket.settlement);
   return calculateQuote(ticket);
 }
@@ -2607,8 +2608,7 @@ export function summary(state) {
   let paidTickets = 0;
   // The server attaches this revision-fenced financial projection only to
   // a bounded live workspace. It is never stored as user-authored state.
-  const scoped=state.npActiveTicketRollup;
-  if(scoped){
+  for(const scoped of [state.npActiveTicketRollup,state.npTargetedRollup])if(scoped){
     sales+=scoped.sales;guests+=scoped.guests;tickets+=scoped.tickets;receivableSales+=scoped.receivableSales;depositsApplied+=scoped.depositsApplied;
     for(const method of methods){tenderPayments[method]+=scoped.tenderPayments[method];depositsReceived[method]+=scoped.depositsReceived[method];}
     for(const entry of scoped.commission)addCommission(earned,entry.castId,entry.sales,entry.amount,entry.pointsUnits);
@@ -2616,6 +2616,7 @@ export function summary(state) {
   for (const ticket of state.tickets) {
     if (ticket.status === 'void' || ticket.status === 'cancelled') continue;
     if (occupiedStatuses.has(ticket.status)) occupied += ticket.tableIds.length;
+    if(ticket.npTargetStub===true){if(ticket.status==='open')openTickets++;else if(ticket.status==='paid')paidTickets++;continue;}
     for (const payment of ticket.deposits) {
       if (Object.hasOwn(depositsReceived, payment.method)) depositsReceived[payment.method] += depositGrossAmount(payment);
     }

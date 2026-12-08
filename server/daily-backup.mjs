@@ -1,3 +1,5 @@
+import {masterTables,masterBackupCondition} from './master-catalog.mjs';
+import {targetedVisitTables,targetedVisitBackupCondition} from './targeted-visit-scope.mjs';
 import {openArchiveTables,activeArchiveBackupCondition} from './active-ticket-scope.mjs';
 import {liveTicketTables,nativeTicketManifestPrefix,activeTicketManifestPrefix,nativeTicketBackupCondition} from './live-ticket-ledger.mjs';
 import {dailyWorkTable,shiftJournalTable,scheduleBackupCondition,scheduleManifestPrefix} from './work-schedule.mjs';
@@ -56,6 +58,8 @@ const sourceScopes = {
   [cellTable.name]:`store_id = ? AND ${relationalBackupCondition}`,
   ...Object.fromEntries(Object.values(openArchiveTables).map(({name})=>[name,`store_id = ? AND ${activeArchiveBackupCondition}`])),
   ...Object.fromEntries(liveTicketTables.map(({name})=>[name,`store_id = ? AND ${nativeTicketBackupCondition}`])),
+  ...Object.fromEntries(targetedVisitTables.map(({name})=>[name,`store_id = ? AND ${targetedVisitBackupCondition}`])),
+  ...Object.fromEntries(masterTables.map(({name})=>[name,`store_id = ? AND ${masterBackupCondition}`])),
   [dailyWorkTable.name]:`store_id = ? AND ${scheduleBackupCondition}`,
   [shiftJournalTable.name]:`store_id = ? AND ${scheduleBackupCondition}`,
   [cashTable.name]:`store_id = ? AND ${operationalBackupCondition}`,
@@ -106,7 +110,7 @@ async function captureSnapshot(db,job,now) {
     return prepared(db,`INSERT INTO np_backup_stage (backup_day,store_id,source_table,ordinal,payload)
       SELECT ?,?,?,${hasPosition ? 'position' : 'NULL'},${payload} FROM ${table}
       WHERE (${scope}) AND ${ownsJob} ORDER BY ${table===cellTable.name?'store_id,section,entity_key,ordinal':table===rootTable.name?'store_id,section,entity_key':columns.slice(0,2).join(',')}`,
-    day,storeId,table,storeId,...(table.startsWith('np_closed_ledger_')||table.startsWith('np_inventory_')||table===customerMediaTable||table===operationalKeysTable.name||table===operationalTable.name||table===cashTable.name||table===rootTable.name||table===cellTable.name||table===dailyWorkTable.name||table===shiftJournalTable.name||liveTicketTables.some(row=>row.name===table)||Object.values(openArchiveTables).some(row=>row.name===table)?[storeId]:[]),...jobArgs(job));
+    day,storeId,table,storeId,...(table.startsWith('np_closed_ledger_')||table.startsWith('np_inventory_')||table===customerMediaTable||table===operationalKeysTable.name||table===operationalTable.name||table===cashTable.name||table===rootTable.name||table===cellTable.name||table===dailyWorkTable.name||table===shiftJournalTable.name||liveTicketTables.some(row=>row.name===table)||Object.values(openArchiveTables).some(row=>row.name===table)||targetedVisitTables.some(row=>row.name===table)||masterTables.some(row=>row.name===table)?[storeId]:[]),...jobArgs(job));
   });
   await db.batch([
     ...stage,

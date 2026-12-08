@@ -170,6 +170,7 @@ export function syncAutomaticExtensions(state, now, actor, addExtension) {
   if (!schedule) return;
   let available = maxIntervalsPerSync;
   for (const ticket of state.tickets) {
+    if(ticket.npTargetStub===true)continue;
     let due = dueAt(state, ticket, schedule);
     if (due === null) continue;
     while (due <= now && available > 0) {

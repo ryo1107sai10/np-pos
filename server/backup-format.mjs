@@ -1,3 +1,5 @@
+import {masterTables} from './master-catalog.mjs';
+import {targetedVisitTables} from './targeted-visit-scope.mjs';
 import {openArchiveTables} from './active-ticket-scope.mjs';
 import {liveTicketTables} from './live-ticket-ledger.mjs';
 import {dailyWorkTable,shiftJournalTable} from './work-schedule.mjs';
@@ -38,6 +40,8 @@ export const backupColumns = Object.freeze({
   [cellTable.name]:['store_id',...cellTable.columns],
   ...Object.fromEntries(Object.values(openArchiveTables).map(({name,columns})=>[name,['store_id',...columns]])),
   ...Object.fromEntries(liveTicketTables.map(({name,columns})=>[name,['store_id',...columns]])),
+  ...Object.fromEntries(targetedVisitTables.map(({name,columns})=>[name,['store_id',...columns]])),
+  ...Object.fromEntries(masterTables.map(({name,columns})=>[name,['store_id',...columns]])),
   [dailyWorkTable.name]:['store_id',...dailyWorkTable.columns],
   [shiftJournalTable.name]:['store_id',...shiftJournalTable.columns],
   [cashTable.name]:['store_id',...cashTable.columns],

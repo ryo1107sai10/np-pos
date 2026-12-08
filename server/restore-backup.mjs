@@ -1,3 +1,5 @@
+import {masterSqliteRows} from './master-catalog.mjs';
+import {validateTargetedVisitRestore} from './targeted-visit-scope.mjs';
 import {validateActiveArchiveRestore} from './active-ticket-scope.mjs';
 import {isNativeTicketManifest,nativeTicketSqliteRows} from './live-ticket-ledger.mjs';
 import {isScheduleManifest,scheduleSqliteRows} from './work-schedule.mjs';
@@ -132,12 +134,13 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     if((inventoryBackupRows>0)!==inventoryExternalized)throw new Error('Backup inventory-ledger format mismatch');
     const ledger=normalized?sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(storeId):null;
     const {state,storage:restoredStorage} = decodeStoreSections(chunks,sections,manifest.revision,normalized?{historyRows:normalizedHistorySqliteRows(sqlite,storeId),
-      ...(mediaNormalized&&{mediaRows:customerMediaSqliteRows(sqlite,storeId)}),...(inventoryExternalized&&{inventoryRows:inventoryLedgerSqliteRows(sqlite,storeId)}),...(typed&&{operationalRows,cashRows}),scheduleRows,ticketRows,ledgerSourceRevision:ledger?.source_revision,ledgerFormat:ledger?.format_version,ledgerOmittedDays:ledger?.omitted_days,allowLargeRestore:true}:undefined);
+      ...(mediaNormalized&&{mediaRows:customerMediaSqliteRows(sqlite,storeId)}),...(inventoryExternalized&&{inventoryRows:inventoryLedgerSqliteRows(sqlite,storeId)}),...(typed&&{operationalRows,cashRows}),scheduleRows,ticketRows,masterRows:masterSqliteRows(sqlite,storeId),ledgerSourceRevision:ledger?.source_revision,ledgerFormat:ledger?.format_version,ledgerOmittedDays:ledger?.omitted_days,allowLargeRestore:true}:undefined);
     if (!state?.day?.date || !['tables','tickets','closedDays','stock'].every((key)=>Array.isArray(state[key]))) {
       throw new Error('The restored business snapshot is invalid');
     }
     if(typed)validateOperationalKeys(sqlite,storeId,state);
     validateActiveArchiveRestore(sqlite,storeId,state,restoredStorage);
+    validateTargetedVisitRestore(sqlite,storeId,state,restoredStorage);
     rebuildArchiveIndex(sqlite,storeId,state,manifest.revision);
     // V3 normalized rows are part of the encrypted canonical snapshot, not a
     // rebuildable projection. They were validated and reassembled above.

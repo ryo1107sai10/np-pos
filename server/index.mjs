@@ -1,7 +1,7 @@
 import {readClosedPeriod} from './closed-period.mjs';
 import {readInventoryLedger,readInventoryRangeSummary} from './inventory-ledger.mjs';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, compactActiveTicketScope, readOperationalRecords, inspectClosedHistory, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,readScopedPayrollRange,readScopedCastPayrollMonth,readScopedStaffPayrollMonth,readScopedAccountingRange,listAudit, listMembers, listStores, migrateState, readState, readScopedCustomerProfile, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
+import { guestOrderAccess,pruneGuestOrderTokens,applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, compactActiveTicketScope, compactTargetedTicketScope, readCatalogMaster, readOperationalRecords, inspectClosedHistory, changeMember, createStore, getStoreOverview, inviteMember, listArchiveHistory,listClosedLedger,readScopedPayrollRange,readScopedCastPayrollMonth,readScopedStaffPayrollMonth,readScopedAccountingRange,listAudit, listMembers, listStores, migrateState, readState, readScopedCustomerProfile, readSettlementFacts, restoreGroupStoreMember, revokeInvite, runScheduledAutoExtensions } from './database.mjs';
 import { changeGroupMember, createStoreGroup, inviteGroupMember, listStoreGroups, renameStoreGroup, revokeGroupInvite, setGroupStore } from './store-groups.mjs';
 import { maxStoreSnapshotBytes } from './state-storage.mjs';
 import { listSecurityEvents } from './security-events.mjs';
@@ -294,6 +294,8 @@ async function route(request, env, url) {
   if(section==='ledger'&&method==='GET'&&id)return listClosedLedger(db,actor,storeId,ledgerQuery(url.searchParams,id));
   if(section==='ledger'&&method==='GET'&&!id)return inspectClosedHistory(db,actor,storeId);
   if(section==='ledger'&&method==='POST'&&id==='entities')return compactStateEntities(db,actor,storeId,await jsonBody(request,2048));
+  if(section==='ledger'&&method==='GET'&&id==='master-record')return readCatalogMaster(db,actor,storeId,{section:url.searchParams.get('section'),recordId:url.searchParams.get('record'),revision:Number(url.searchParams.get('revision'))});
+  if(section==='ledger'&&method==='POST'&&id==='targeted-tickets')return compactTargetedTicketScope(db,actor,storeId,await jsonBody(request,2048));
   if(section==='ledger'&&method==='POST'&&id==='active-tickets')return compactActiveTicketScope(db,actor,storeId,await jsonBody(request,2048));
   if(section==='ledger'&&method==='POST'&&id==='tickets')return compactNativeTickets(db,actor,storeId,await jsonBody(request,2048));
   if(section==='ledger'&&method==='POST'&&id==='schedule')return compactWorkSchedule(db,actor,storeId,await jsonBody(request,2048));
@@ -308,7 +310,7 @@ async function route(request, env, url) {
     return wantsRevisionStream(request)?openRevisionStream(env.DB,actor,storeId,query,{signal:request.signal})
       :readRevisionEvents(env.DB,actor,storeId,query,{signal:request.signal});
   }
-  if (section === 'state' && method === 'GET' && !id) return readState(db, actor, storeId, sinceRevision(url.searchParams),{liveScope:url.searchParams.get('liveScope')==='1',liveOrderPatch:url.searchParams.get('liveOrderPatch')==='1',historyRevision:sinceRevision(new URLSearchParams({since:url.searchParams.get('historyRevision')??''}))});
+  if (section === 'state' && method === 'GET' && !id) return readState(db, actor, storeId, sinceRevision(url.searchParams),{liveScope:url.searchParams.get('liveScope')==='1',focusTicketId:url.searchParams.get('focusTicket'),liveOrderPatch:url.searchParams.get('liveOrderPatch')==='1',historyRevision:sinceRevision(new URLSearchParams({since:url.searchParams.get('historyRevision')??''}))});
   if (section === 'security-audit' && method === 'GET' && !id) return listSecurityEvents(db,actor,'store',storeId,securityPage(url.searchParams),securityVault);
   if (section === 'audit' && method === 'GET' && !id) return listAudit(db, actor, storeId, auditPage(url.searchParams),{
     binding:env.NP_POS_BACKUP_VAULT,secret:env.NP_POS_AUDIT_KEY ?? env.NP_POS_BACKUP_KEY,

@@ -4,7 +4,9 @@ import {isReportDate} from '../docs/report-period.mjs';
 
 export const nativeTicketManifestPrefix='NP-POS-SECTIONS-VB\n';
 export const activeTicketManifestPrefix='NP-POS-SECTIONS-VC\n';
-export const isActiveTicketManifest=value=>typeof value==='string'&&value.startsWith(activeTicketManifestPrefix);
+export const targetedTicketManifestPrefix='NP-POS-SECTIONS-VD\n';
+export const isTargetedTicketManifest=value=>typeof value==='string'&&value.startsWith(targetedTicketManifestPrefix);
+export const isActiveTicketManifest=value=>typeof value==='string'&&(value.startsWith(activeTicketManifestPrefix)||isTargetedTicketManifest(value));
 export const isNativeTicketManifest=value=>typeof value==='string'&&(value.startsWith(nativeTicketManifestPrefix)||isActiveTicketManifest(value));
 export const maxNativeTicketBytes=128*1024*1024;
 export const closedTicketOmissionThreshold=2*1024*1024;
@@ -12,6 +14,8 @@ export const activeTicketOmissionThreshold=2*1024*1024;
 // A deliberately bounded active workspace. The closed cache and archive can
 // be much larger; they are never resent to the floor for a subsequent opening.
 export const maxActiveTicketBytes=24*1024*1024;
+export const targetedTicketThreshold=4*1024*1024;
+export const maxFocusedTicketBytes=4*1024*1024;
 export const liveVisitTable={name:'np_live_visits',columns:['ticket_id','ordinal','ticket_number','status','customer_id','guests','created_at','ends_at','settled_at','departed_at','discount_yen','settlement_total_yen','key_order','line_count','payment_count','deposit_count','field_count','logical_bytes'],key:['ticket_id']};
 export const liveLineTable={name:'np_live_visit_lines',columns:['ticket_id','line_id','ordinal','menu_id','quantity','unit_price_yen','total_yen','cancelled_at','key_order','field_count','logical_bytes'],key:['ticket_id','line_id']};
 export const liveTenderTable={name:'np_live_visit_tenders',columns:['ticket_id','tender_kind','record_key','ordinal','tender_id','method','amount_yen','card_fee_yen','key_order','field_count','logical_bytes'],key:['ticket_id','tender_kind','record_key']};
@@ -145,41 +149,43 @@ export function nativeTicketStats(rows){
 const statsBytes=stats=>stats.recordBytes+Math.max(0,stats.ticketCount-1)+2;
 const validStats=stats=>stats&&statsKeys.every(k=>natural(stats[k]))&&(stats.ticketCount===0)===(stats.recordBytes===0)&&stats.fieldCount>=stats.ticketCount+stats.lineCount+stats.paymentCount+stats.depositCount&&(stats.ticketCount!==0||stats.lineCount+stats.paymentCount+stats.depositCount+stats.fieldCount===0);
 const currentStats=entry=>Object.fromEntries(statsKeys.map(k=>[k,entry[k]]));
-function entryFromStats(stats,day,active=null){
+function entryFromStats(stats,day,active=null,targeted=false){
  const entry={name:'tickets',external:'live-ticket-ledger',count:0,reversed:false,bytes:statsBytes(stats),recordBytes:stats.recordBytes,ticketCount:stats.ticketCount,
-  lineCount:stats.lineCount,paymentCount:stats.paymentCount,depositCount:stats.depositCount,fieldCount:stats.fieldCount,businessDate:day?.date,dayStatus:day?.status,...(active&&{active})};
+  lineCount:stats.lineCount,paymentCount:stats.paymentCount,depositCount:stats.depositCount,fieldCount:stats.fieldCount,businessDate:day?.date,dayStatus:day?.status,...(active&&{active}),...(targeted&&{targeted:true})};
  if(!validNativeTicketEntry(entry))throw new ApiError(413,'native-ticket-size','営業伝票台帳の保存容量を超えています。元データは保持されています。');
- if(entry.dayStatus==='open'&&(active?statsBytes(active):entry.bytes)>maxActiveTicketBytes)throw new ApiError(413,'native-ticket-workspace-size','利用中の伝票が営業画面の取得上限を超えています。');
+ if(!targeted&&entry.dayStatus==='open'&&(active?statsBytes(active):entry.bytes)>maxActiveTicketBytes)throw new ApiError(413,'native-ticket-workspace-size','利用中の伝票が営業画面の取得上限を超えています。');
  return entry;
 }
-function makeEntry(rows,day,activeMode=false){return entryFromStats(nativeTicketStats(rows),day,activeMode?nativeTicketStats(rows.filter(row=>nativeActiveStatus(row.value))):null);}
+function makeEntry(rows,day,activeMode=false,targeted=false){return entryFromStats(nativeTicketStats(rows),day,activeMode?nativeTicketStats(rows.filter(row=>nativeActiveStatus(row.value))):null,targeted);}
 export function validNativeTicketEntry(entry){
  return entry?.name==='tickets'&&entry.external==='live-ticket-ledger'&&entry.count===0&&entry.reversed===false&&
   validStats(entry)&&natural(entry.bytes)&&entry.bytes===statsBytes(entry)&&entry.bytes<=maxNativeTicketBytes&&isReportDate(entry.businessDate)&&['open','closed'].includes(entry.dayStatus)&&
-  (entry.active===undefined||validStats(entry.active)&&statsKeys.every(k=>entry.active[k]<=entry[k])&&(entry.dayStatus!=='closed'||entry.active.ticketCount===0));
+  (entry.targeted===undefined||entry.targeted===true&&Boolean(entry.active))&&(entry.active===undefined||validStats(entry.active)&&statsKeys.every(k=>entry.active[k]<=entry[k])&&(entry.dayStatus!=='closed'||entry.active.ticketCount===0));
 }
 export const activeTicketBytes=entry=>entry?.active?statsBytes(entry.active):entry?.bytes;
 export function nativeTicketEntryFromManifest(manifest){
  if(!isNativeTicketManifest(manifest))return null;
  let entries;try{entries=JSON.parse(manifest.slice(nativeTicketManifestPrefix.length)).entries.filter(entry=>entry.external==='live-ticket-ledger');}catch{throw fail();}
- if(entries.length!==1||!validNativeTicketEntry(entries[0])||Boolean(entries[0].active)!==isActiveTicketManifest(manifest))throw fail();return entries[0];
+ if(entries.length!==1||!validNativeTicketEntry(entries[0])||Boolean(entries[0].active)!==isActiveTicketManifest(manifest)||Boolean(entries[0].targeted)!==isTargetedTicketManifest(manifest))throw fail();return entries[0];
 }
-export const nativeTicketOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10)) AND json_valid(${metadata}) THEN
+export const nativeTicketOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10)) AND json_valid(${metadata}) THEN
  CASE WHEN EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='closed' AND json_extract(value,'$.bytes')>=${closedTicketOmissionThreshold}) THEN 1
- WHEN substr(${marker},1,${nativeTicketManifestPrefix.length})='NP-POS-SECTIONS-VC'||char(10) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.bytes')>=${activeTicketOmissionThreshold} AND json_extract(value,'$.ticketCount')>json_extract(value,'$.active.ticketCount')) THEN 2 ELSE 0 END ELSE 0 END`;
-export const nativeTicketBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10)))`;
+ WHEN substr(${marker},1,${nativeTicketManifestPrefix.length})='NP-POS-SECTIONS-VD'||char(10) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.active.recordBytes')+MAX(0,json_extract(value,'$.active.ticketCount')-1)+2>=${targetedTicketThreshold}) THEN 3
+ WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10)) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.bytes')>=${activeTicketOmissionThreshold} AND json_extract(value,'$.ticketCount')>json_extract(value,'$.active.ticketCount')) THEN 2 ELSE 0 END ELSE 0 END`;
+export const nativeTicketBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10)))`;
 const canOmit=entry=>entry?.dayStatus==='closed'&&entry.bytes>=closedTicketOmissionThreshold;
-export function encodeNativeTickets(values,day,previous,{reset=false,activeMode=false,activate=false}={}){
+export function encodeNativeTickets(values,day,previous,{reset=false,activeMode=false,activate=false,targeted=false,activateTargeted=false}={}){
  if(!Array.isArray(values))throw unsupported();
  if(previous?.ticketsOmitted){
-  if(activate&&!reset&&values.length===0&&day.status==='closed'&&day.date===previous.ticketEntry.businessDate){
-   return {entry:entryFromStats(currentStats(previous.ticketEntry),day,nativeTicketStats([])),rows:[],changes:[],removed:[],reset:false,closedOmitted:true};
+  if((activate||activateTargeted)&&!reset&&values.length===0&&day.status==='closed'&&day.date===previous.ticketEntry.businessDate){
+   return {entry:entryFromStats(currentStats(previous.ticketEntry),day,nativeTicketStats([]),targeted),rows:[],changes:[],removed:[],reset:false,closedOmitted:true};
   }
   if(!reset||values.length||day.status!=='open'||day.date<=previous.ticketEntry.businessDate)throw scopeFail();
-  return {entry:makeEntry([],day,activeMode),rows:[],changes:[],removed:[],reset:true};
+  return {entry:makeEntry([],day,activeMode,targeted),rows:[],changes:[],removed:[],reset:true};
  }
  if(reset)throw scopeFail();
  const scoped=previous?.activeTicketsOmitted===true;
+ const targetPartial=previous?.targetedTicketsOmitted===true;
  const old=new Map((previous?.ticketRows??[]).map(row=>[row.id,row])),changes=[],removed=[];
  const priorRows=[...old.values()];
  let ordinal=previous?.ticketEntry?.ticketCount??0;
@@ -198,13 +204,17 @@ export function encodeNativeTickets(values,day,previous,{reset=false,activeMode=
  if(scoped){
   if(!activeMode||removed.length||day.date!==previous.ticketEntry.businessDate||!['open','closed'].includes(day.status)||day.status==='closed'&&rows.some(row=>nativeActiveStatus(row.value)))throw scopeFail();
   const prior=nativeTicketStats(priorRows),after=nativeTicketStats(rows),stats=Object.fromEntries(statsKeys.map(k=>[k,previous.ticketEntry[k]-prior[k]+after[k]]));
-  return {entry:entryFromStats(stats,day,nativeTicketStats(rows.filter(row=>nativeActiveStatus(row.value)))),rows,changes,removed,reset:false,activeOmitted:day.status==='open'};
+  const activeBefore=nativeTicketStats(priorRows.filter(row=>nativeActiveStatus(row.value))),activeAfter=nativeTicketStats(rows.filter(row=>nativeActiveStatus(row.value)));
+  const active=targetPartial?Object.fromEntries(statsKeys.map(k=>[k,previous.ticketEntry.active[k]-activeBefore[k]+activeAfter[k]])):activeAfter;
+  if(targetPartial&&day.status==='closed'&&active.ticketCount!==0)throw scopeFail();
+  return {entry:entryFromStats(stats,day,active,targeted),rows,changes,removed,reset:false,activeOmitted:day.status==='open',targetedOmitted:targetPartial&&day.status==='open'};
  }
- return {entry:makeEntry(rows,day,activeMode),rows,changes,removed,reset:false};
+ return {entry:makeEntry(rows,day,activeMode,targeted),rows,changes,removed,reset:false};
 }
-export function decodeNativeTickets(entry,raw,{omitted=false,singleTicketId=null,activeOnly=false}={}){
+export function decodeNativeTickets(entry,raw,{omitted=false,singleTicketId=null,activeOnly=false,targetedOmitted=false}={}){
  if(!validNativeTicketEntry(entry)||!Array.isArray(raw))throw fail();
  if(omitted){if(!canOmit(entry)||raw.length)throw fail();return [];}
+ if(targetedOmitted){if(!entry.targeted||entry.dayStatus!=='open'||activeTicketBytes(entry)<targetedTicketThreshold||raw.length)throw fail();return [];}
  try{
   const parents=new Map(),children=[];
   for(const row of raw){const [tuple,cells]=JSON.parse(row.payload),record=decodeRecord(row.kind,tuple,cells);
@@ -224,11 +234,11 @@ export function decodeNativeTickets(entry,raw,{omitted=false,singleTicketId=null
    if(actual.size!==expected.length||row.records.length!==expected.length||row.records.some(record=>{const before=actual.get(record.kind+':'+record.key);return !before||!same(record.tuple,before.tuple)||!same(record.cells,before.cells);}))throw fail();
    return row;
   });
-  if(singleTicketId?rows.length!==1:activeOnly?!entry.active||rows.some(row=>!nativeActiveStatus(row.value))||!same(nativeTicketStats(rows),entry.active):!same(makeEntry(rows,{date:entry.businessDate,status:entry.dayStatus},Boolean(entry.active)),entry))throw fail();
+  if(singleTicketId?rows.length!==1:activeOnly?!entry.active||rows.some(row=>!nativeActiveStatus(row.value))||!same(nativeTicketStats(rows),entry.active):!same(makeEntry(rows,{date:entry.businessDate,status:entry.dayStatus},Boolean(entry.active),Boolean(entry.targeted)),entry))throw fail();
   return rows;
  }catch(error){if(error?.code==='native-ticket-incomplete')throw error;throw fail();}
 }
-const marker=alias=>`EXISTS(SELECT 1 FROM np_state_chunks c WHERE c.store_id=${alias}.id AND c.position=0 AND substr(c.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10)))`;
+const marker=alias=>`EXISTS(SELECT 1 FROM np_state_chunks c WHERE c.store_id=${alias}.id AND c.position=0 AND substr(c.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10)))`;
 const accessSql=(actor,current)=>actor?`SELECT s.id FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role=?
  LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid WHERE s.id=? AND s.revision=? AND p.profile_id IS ?`:`SELECT id FROM np_stores WHERE id=? AND revision=?`;
 const accessArgs=(actor,storeId,current)=>actor?[actor.uid,current.role,storeId,current.revision,current.profileId??null]:[storeId,current.revision];
@@ -380,4 +390,17 @@ export async function readCompletedTicketPage(db,actor,storeId,current,entry,{id
   return {cursor:row.cursor,ordinal:row.cursor,value:{id,number,status,guests,settlement:total===null?null:{total}}};
  });
  return {revision,kind:'completed-ticket',rows:page,next:found.length>limit?page.at(-1).cursor:null};
+}
+
+export async function readFocusedNativeTicket(db,actor,storeId,current,entry,id){
+ requireCondition(validId(id)&&entry?.targeted&&entry.dayStatus==='open',400,'native-ticket-focus','利用中の伝票を選択してください。');
+ const args=accessArgs(actor,storeId,current);
+ const streams=kinds.map(kind=>`SELECT '${kind}' kind,${payloadSql(kind)} payload FROM target a CROSS JOIN ${tableFor(kind).name} h WHERE h.store_id=a.id AND h.ticket_id=a.ticket_id${kindFilter(kind)}`);
+ const rows=await readRows(db,`WITH access AS (${accessSql(actor,current)}), selected AS (SELECT a.id,h.ticket_id,h.logical_bytes FROM access a JOIN np_live_visits h ON h.store_id=a.id AND h.ticket_id=? AND h.status IN ('open','paid')), target AS (SELECT id,ticket_id FROM selected WHERE logical_bytes<=${maxFocusedTicketBytes})
+ SELECT 'meta' kind,json_array((SELECT logical_bytes FROM selected)) payload FROM access a WHERE ${marker('a')} UNION ALL ${streams.join(' UNION ALL ')}`,...args,id);
+ requireCondition(rows.some(row=>row.kind==='meta'),409,'native-ticket-stale','営業伝票の保存版または権限が更新されました。');
+ const [size]=JSON.parse(rows.find(row=>row.kind==='meta').payload);
+ requireCondition(size!==null,409,'native-ticket-focus','対象伝票は退店済みか変更されています。');
+ requireCondition(size<=maxFocusedTicketBytes,413,'native-ticket-query-size','個別伝票の取得上限を超えています。管理者に確認してください。');
+ return decodeNativeTickets(entry,rows.filter(row=>row.kind!=='meta'),{singleTicketId:id})[0];
 }
