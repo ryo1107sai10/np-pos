@@ -149,7 +149,7 @@ export function renderScopedCustomers(state, api) {
     ${avatar('',api)}<span class="np-directory-row-name"><strong>${escape(customer.name)}</strong>${customer.kana?`<small>${escape(customer.kana)}</small>`:''}</span>
     <span class="np-directory-contact">${escape(customer.phone||'—')}</span><span class="np-directory-account">${customer.flagged?'<span class="np-directory-badge">要注意</span>':''}</span>${icon('chevron-right',17)}</button></li>`).join('');
   const controls=`<div class="ops-actions">${page>0?action(api,'前の30件','scope-customers-prev',String(page-1)):''}${page<last?action(api,'次の30件','scope-customers-next',String(page+1)):''}</div>`;
-  return `<div class="np-directory"><p class="field-help">営業限定モード：顧客・ボトル情報の登録と編集ができます。写真は詳細を開くと取得します。過去の来店・指名・売上履歴は読み込んでいません。</p><div class="np-directory-actions">${api.canEdit!==false?action(api,'顧客を登録','customer-new','','plus',true):''}</div>
+  return `<div class="np-directory"><p class="field-help">営業限定モード：顧客・ボトル情報の登録と編集ができます。詳細情報・写真は顧客を選択すると個別に取得します。過去の来店・指名・売上履歴は読み込んでいません。</p><div class="np-directory-actions">${api.canEdit!==false?action(api,'顧客を登録','customer-new','','plus',true):''}</div>
     ${panel('顧客一覧',`<div class="np-directory-toolbar">${field('顧客を検索',`<input type="search" name="customerSearch" value="${escape(query)}" placeholder="表示名・ふりがな・電話番号・タグ" autocomplete="off" maxlength="100">`)}</div>
     ${rows?`<ul class="np-directory-list">${rows}</ul>`:empty(api,'users','一致する顧客が見つかりません')}${controls}`,`${customers.length}件 ／ ${page+1}/${last+1}ページ`)}</div>`;
 }

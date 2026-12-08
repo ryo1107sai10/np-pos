@@ -31,7 +31,7 @@ const reportOperations=new Set(['open','close','recordCashMovement','editCashMov
 const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
 const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands,'saveManagedAttendance','reviewCastAttendance','saveShift','removeShift']);
 const todayOnly=new Set([...managerOperations,'approveDiscount','rejectDiscount','setTicketCustomer','setTicketCompanion']);
-const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo','movements','cashMovements.history','payroll.records.history','attendance.history','work-schedule.history','tickets.closed-cache','tickets.completed-history','tickets.active-details','masters.archived-details']);
+const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo','movements','cashMovements.history','payroll.records.history','attendance.history','work-schedule.history','tickets.closed-cache','tickets.completed-history','tickets.active-details','masters.archived-details','customers.profile-details']);
 const natural=value=>Number.isSafeInteger(value)&&value>=0;
 const activeTicketCommands=new Set(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion']);
 export function verifiedLiveScope(result){
@@ -42,10 +42,13 @@ export function verifiedLiveScope(result){
     ||(state.floorMonthSales!=null&&!natural(state.floorMonthSales))||!Array.isArray(scope.commands)||!scope.commands.every(type=>allowed.has(type))||new Set(scope.commands).size!==scope.commands.length
     ||!Array.isArray(scope.closedDates)||scope.closedDates.some(date=>!isReportDate(date))||new Set(scope.closedDates).size!==scope.closedDates.length
     ||(scope.omittedFields!==undefined&&(!Array.isArray(scope.omittedFields)||scope.omittedFields.some(field=>!allowedOmissions.has(field))||new Set(scope.omittedFields).size!==scope.omittedFields.length))
-    ||(scope.omittedFields?.includes('tickets.completed-history')&&(state.day.status!=='open'||state.tickets.some(ticket=>!['open','paid'].includes(ticket.status))||scope.commands.some(type=>!activeTicketCommands.has(type))||state.npActiveTicketRollup!==undefined))
+    ||(scope.omittedFields?.includes('tickets.completed-history')&&(state.day.status!=='open'||state.tickets.some(ticket=>!['open','paid'].includes(ticket.status))||scope.commands.some(type=>!activeTicketCommands.has(type)&&!(type==='saveCustomer'&&(scope.customerProfileMode===true||scope.omittedFields.includes('customers.profile-details'))))||state.npActiveTicketRollup!==undefined))
     ||state.npTargetedRollup!==undefined||(scope.omittedFields?.includes('tickets.active-details')&&(!scope.omittedFields.includes('tickets.completed-history')||state.tickets.filter(t=>t.npTargetStub!==true).length>1||state.tickets.some(t=>t.npTargetStub===true&&(!Array.isArray(t.tableIds)||!t.tableIds.length||!natural(t.npFloorQuote?.total)||!natural(t.npFloorQuote?.remaining)||!Array.isArray(t.lines)||t.lines.length||!Array.isArray(t.payments)||t.payments.length||!Array.isArray(t.deposits)||t.deposits.length))))
     ||(['archivedCast','archivedStock','archivedTables'].some(section=>state[section]?.some(row=>row.npMasterStub===true)&&!scope.omittedFields?.includes('masters.archived-details')))
-    ||(scope.omittedFields?.includes('masters.archived-details')&&scope.commands.some(type=>!activeTicketCommands.has(type)||type==='editTicketLine'))
+    ||(scope.omittedFields?.includes('masters.archived-details')&&scope.commands.some(type=>(!activeTicketCommands.has(type)&&!(type==='saveCustomer'&&(scope.customerProfileMode===true||scope.omittedFields.includes('customers.profile-details'))))||type==='editTicketLine'))
+    ||(scope.customerProfileMode!==undefined&&scope.customerProfileMode!==true)
+    ||(!scope.omittedFields?.includes('customers.profile-details')&&state.customers?.some(row=>row.npCustomerStub===true))
+    ||(scope.omittedFields?.includes('customers.profile-details')&&(!Array.isArray(state.customers)||state.customers.some(row=>row.npCustomerStub===true&&(!row.id||typeof row.name!=='string'||Object.hasOwn(row,'memo')||Object.hasOwn(row,'photo')||Object.hasOwn(row,'bottleKeeps')))))
     ||(!scope.omittedFields?.includes('tickets.active-details')&&state.tickets.some(t=>Object.hasOwn(t,'npTargetStub')||Object.hasOwn(t,'npFloorQuote')))
     ||(scope.omittedFields?.includes('tickets.closed-cache')&&(state.day.status!=='closed'||state.tickets.length!==0||scope.commands.some(type=>type!=='open')))
     ||(scope.omittedFields?.includes('movements')&&(!Array.isArray(state.movements)||state.movements.length!==0))
@@ -58,7 +61,7 @@ export function verifiedLiveScope(result){
     ||scope.commands.some(type=>!roleAllowsCommand(state,role,{type},undefined)))return null;
   const todayReport=scope.todayReport==null?null:verifyScopedTodayReport(scope.todayReport,state,role,reports);
   if(scope.todayReport!=null&&!todayReport)return null;
-  return {role,commands:[...scope.commands],closedDates:[...scope.closedDates].sort(),openingCashHints:scope.openingCashHints.map(({date,actualCash})=>({date,actualCash})),...(scope.omittedFields&&{omittedFields:[...scope.omittedFields]}),todayReport};
+  return {role,commands:[...scope.commands],closedDates:[...scope.closedDates].sort(),openingCashHints:scope.openingCashHints.map(({date,actualCash})=>({date,actualCash})),...(scope.omittedFields&&{omittedFields:[...scope.omittedFields]}),...(scope.customerProfileMode===true&&{customerProfileMode:true}),todayReport};
 }
 
 export function scopedOpeningCash(state,scope,date){
