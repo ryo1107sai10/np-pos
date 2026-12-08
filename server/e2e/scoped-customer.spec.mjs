@@ -2,14 +2,14 @@ import {test,expect} from '@playwright/test';
 import {apply,createDemo} from '../../docs/engine.mjs';
 import {liveScopeCommands} from '../../docs/live-scope.mjs';
 
-test('mobile V4 customer master pages load only targeted photos, edit safely and never report partial history as zero',async({page,baseURL})=>{
+for(const typed of [false,true])test(`mobile V${typed?14:4} customer master pages load only targeted details, edit safely and never report partial history as zero`,async({page,baseURL})=>{
  const uid='scope-media-test',storeId='scope-media-store',actor={id:uid,label:'合成管理者',role:'admin'};
  const portrait='data:image/png;base64,'+'AAAA'.repeat(25),bottle='data:image/png;base64,'+'BBBB'.repeat(25);
  let current=createDemo('closed'),revision=30;current.customers=[];
- for(let i=0;i<35;i++)current=apply(current,{type:'saveCustomer',customer:{name:`合成顧客${String(i).padStart(2,'0')}`,...(i===32&&{photo:portrait,bottleKeeps:[{name:'記録ボトル',quantity:1,photo:bottle}]})}},Date.now(),actor);
+ for(let i=0;i<35;i++)current=apply(current,{type:'saveCustomer',customer:{name:`合成顧客${String(i).padStart(2,'0')}`,...(i===32&&{memo:'個別取得するメモ',photo:portrait,bottleKeeps:[{name:'記録ボトル',quantity:1,photo:bottle}]})}},Date.now(),actor);
  delete current.auditLog;
  const target=current.customers[32],requests=[],writes=[];
- const omitted=()=>({role:'admin',revision,historyRevision:21,state:{...current,closedDays:[],floorMonthSales:null,customers:current.customers.map(({photo,...row})=>({...row,bottleKeeps:row.bottleKeeps.map(({photo,...b})=>b)}))},liveScope:{commands:[...liveScopeCommands],closedDates:[],openingCashHints:[],omittedFields:['closedDays','customers.photo','customers.bottleKeeps.photo']}});
+ const omitted=()=>({role:'admin',revision,historyRevision:21,state:{...current,closedDays:[],floorMonthSales:null,customers:current.customers.map(({photo,...row})=>typed?Object.fromEntries([...Object.entries(row).filter(([key])=>['id','name','kana','phone','castId','flagged','firstVisitDate','createdByUid','birthday','receiptRecipient','tags'].includes(key)),['npCustomerStub',true]]):({...row,bottleKeeps:row.bottleKeeps.map(({photo,...b})=>b)}))},liveScope:{commands:[...liveScopeCommands],closedDates:[],openingCashHints:[],omittedFields:['closedDays','customers.photo','customers.bottleKeeps.photo',...(typed?['customers.profile-details']:[])]}});
  await page.addInitScript(({uid,storeId})=>localStorage.setItem('np-pos.cloud-workspace.v1',JSON.stringify({uid,id:storeId})),{uid,storeId});
  await page.route('**/*',async route=>{
   const u=new URL(route.request().url()),json=(value,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(value)});
@@ -43,7 +43,7 @@ test('mobile V4 customer master pages load only targeted photos, edit safely and
  await page.getByRole('button',{name:/合成顧客32/}).click();const modal=page.locator('#dialog');
  await expect(modal.getByRole('heading',{name:'顧客詳細'})).toBeVisible();
  await expect(modal).toContainText('過去の来店・指名・売上履歴はこの画面に含まれません');
- await expect(modal.locator('img')).toHaveCount(2);
+ await expect(modal.locator('img')).toHaveCount(2);await expect(modal).toContainText('個別取得するメモ');
  expect(requests).toEqual([{id:target.id,revision:30}]);
  await modal.getByRole('button',{name:'編集',exact:true}).click();
  await expect(modal.locator('[name=profilePhoto]')).toHaveValue(portrait);

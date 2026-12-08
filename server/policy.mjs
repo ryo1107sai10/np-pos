@@ -1084,6 +1084,7 @@ export function validateSnapshot(state) {
   delete migrated.dailyPayByDate;
   delete migrated.auditLog;
   delete migrated.npActiveTicketRollup;delete migrated.npTargetedRollup;
+  for(const row of migrated.customers??[])delete row.npCustomerStub;
   for(const key of ['menu','stock','cast','tables','archivedCast','archivedStock','archivedTables'])for(const row of migrated[key]??[])delete row.npMasterStub;
   for(const ticket of allSnapshotTickets(migrated)){delete ticket.npTargetStub;delete ticket.npFloorQuote;}
   delete migrated.floorMonthSales;

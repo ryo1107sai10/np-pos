@@ -1,3 +1,6 @@
+import {writeConfigRuleRows} from './config-rule-ledger.mjs';
+import {getCalculationSettings} from '../docs/calculation-settings.mjs';
+import {writeProfileRows} from './customer-profiles.mjs';
 import {writeMasterCatalogRows} from './master-catalog.mjs';
 import {writeTargetedVisitRows} from './targeted-visit-scope.mjs';
 import {verifiedLiveScope} from '../docs/live-scope.mjs';
@@ -11,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
-import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, compactActiveTicketScope, compactTargetedTicketScope, readCatalogMaster, runScheduledAutoExtensions, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
+import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, compactActiveTicketScope, compactTargetedTicketScope, compactProfileRules, readConfigRule, readScopedCustomerProfile, readCatalogMaster, runScheduledAutoExtensions, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
 import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, maxMediaNormalizedStoreBytes, maxEntityNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
@@ -514,9 +517,9 @@ function denseCapacityFixture(dayCount=250,{castPay=false}={}){
 // were executed over HTTP. The marker is assembled by the actual scoped
 // encoder; each entity is produced by the canonical normalizer. No production
 // data or deployed endpoint participates in this optional stress test.
-async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false,nativeTickets=false,activeTicketMode=false,targetedTicketMode=false}={}){
+async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false,nativeTickets=false,activeTicketMode=false,targetedTicketMode=false,profileRuleMode=false}={}){
   const chronological=[...state.closedDays].reverse();
-  const beforeCatalog=targetedTicketMode?{...state,...Object.fromEntries(['archivedCast','archivedStock','archivedTables'].filter(key=>Object.hasOwn(state,key)).map(key=>[key,[]]))}:state;
+  const beforeCatalog=targetedTicketMode?{...state,...(profileRuleMode&&{customers:[]}),...Object.fromEntries(['archivedCast','archivedStock','archivedTables'].filter(key=>Object.hasOwn(state,key)).map(key=>[key,[]]))}:state;
   const noTickets=nativeTickets?{...beforeCatalog,tickets:[]}:beforeCatalog;
   const noSchedule=schedule?{...noTickets,attendances:[],shifts:[]}:noTickets;
   const noAttendance=attendance?{...noSchedule,...(state.staffLabor&&{staffLabor:{...state.staffLabor,attendance:[]}}),...(state.castAttendance&&{castAttendance:[]})}:noSchedule;
@@ -565,6 +568,7 @@ async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventor
         storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeTickets:true});
         storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeActiveTickets:true});
         if(targetedTicketMode)storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeTargetedTickets:true});
+        if(profileRuleMode)storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeProfileRules:true});
         storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true});
       }else storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeTickets:true});
       const writes=writeNativeTicketRows(db,storeId,storage,null,'1',[]);for(let i=0;i<writes.length;i+=4)await db.batch(writes.slice(i,i+4));
@@ -575,6 +579,7 @@ async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventor
           const writes=writeTargetedVisitRows(db,storeId,state,storage,'1',[]);for(let i=0;i<writes.length;i+=4)await db.batch(writes.slice(i,i+4));
           storage.masterChanges=Object.values(storage.masterRows).flat();storage.masterRemoved=[];
           const catalog=writeMasterCatalogRows(db,storeId,storage,'1',[]);for(let i=0;i<catalog.length;i+=4)await db.batch(catalog.slice(i,i+4));
+          if(profileRuleMode){storage.profileChanges=storage.profileRows;storage.profileRemoved=[];const profiles=writeProfileRows(db,storeId,storage,'1',[]);for(let i=0;i<profiles.length;i+=4)await db.batch(profiles.slice(i,i+4));storage.configRuleChanges=Object.values(storage.configRuleRows).flat().map(after=>({before:null,after}));storage.configRuleRemoved=[];const rules=writeConfigRuleRows(db,storeId,storage,'1',[]);for(let i=0;i<rules.length;i+=4)await db.batch(rules.slice(i,i+4));}
         }
       }
     }
@@ -1880,4 +1885,120 @@ test('V13 migrates an existing V12 closed catalog near its former live storage b
  assert.deepEqual((await readCatalogMaster(db,owner,id,{section:'archivedCast',recordId:target.id,revision:r.revision})).value,target);
  assert.equal(r.storage.masterCount,fixture.archivedCast.length+fixture.menu.length+fixture.tables.length+fixture.stock.length+fixture.cast.length+(fixture.archivedTables?.length??0)+(fixture.archivedStock?.length??0));
  t.diagnostic(JSON.stringify({oldLiveBytes:usage.liveBytes,newLiveBytes:r.storage.liveBytes,masterBytes:r.storage.masterBytes,migrationMs:Math.round(performance.now()-start)}));
+});
+
+const v14Photo='data:image/png;base64,'+'AAAA'.repeat(100);
+function profileFixture(count=2,legacy=false){
+ const s=denseNativeTicketFixture(1);
+ s.customers=Array.from({length:count},(_,i)=>({
+   id:'v14-customer-'+i,name:'合成顧客'+i,kana:'ごうせい'+i,phone:'090-0000-0000',castId:'cast1',flagged:false,firstVisitDate:'',createdByUid:owner.uid,
+   memo:'変更前',birthday:'2000-01-01',tags:['試験','顧客'],daysOff:['月'],anniversaries:[{monthDay:'02-01',label:'記念日'}],
+   bottleKeeps:[{name:'試験ボトル',quantity:2.5,unit:'本',expiresAt:'2027-01-01',...(i===0&&{photo:v14Photo})}],
+   ...(i===0&&{photo:v14Photo}),...(legacy&&i!==0&&{legacyExtension:{description:'合'.repeat(20000)}})
+  }));
+ return s;
+}
+
+test('V14 owner-only profile migration preserves exact V13 customer records and child/media relations',async t=>{
+ const {sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'V14顧客台帳移行')).store.id,fixture=profileFixture();
+ await seedDenseV3(db,id,fixture,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true,schedule:true,nativeTickets:true,activeTicketMode:true,targetedTicketMode:true});
+ const before=await readState(db,owner,id);
+ const check=await inspectClosedHistory(db,owner,id);assert.equal(check.profileRuleEligible,true);
+ await inviteMember(db,owner,id,staff.email,'admin');await listStores(db,staff);
+ const input={operationId:crypto.randomUUID(),expectedRevision:before.revision,reason:'顧客分割保存へ切替'};
+ await assert.rejects(compactProfileRules(db,staff,id,input),{code:'forbidden'});
+ const r=await compactProfileRules(db,owner,id,input);assert.equal(r.storage.customerProfileMode,true);
+ assert.equal((await compactProfileRules(db,owner,id,input)).revision,r.revision);
+ const after=await readState(db,owner,id);assert.deepEqual(after.state,before.state);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_customer_profiles WHERE store_id=?").get(id).n,2);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_customer_bottles WHERE store_id=?").get(id).n,2);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_customer_tags WHERE store_id=?").get(id).n,4);
+});
+
+test('V14 independent customer profiles exceed the former live budget with ID detail, media, first visit and targeted update',{skip:process.env.NP_POS_TEST_V14_PROFILE_D1!=='1'},async t=>{
+ const fixture=profileFixture(310,true),{proxy,db}=await capacityProxy(t),id=(await createStore(db,owner,'V14大容量顧客検証')).store.id;
+ const storage=await seedDenseV3(db,id,fixture,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true,schedule:true,nativeTickets:true,activeTicketMode:true,targetedTicketMode:true,profileRuleMode:true}),usage=storeStorageUsage(storage);
+ assert.ok(usage.customerProfileBytes>maxStoreSnapshotBytes);assert.ok(usage.liveBytes<maxStoreSnapshotBytes);
+ const root='http://localhost/?'+new URLSearchParams({storeId:id,liveScope:'1'}),timing={};
+ const call=async(url,options,key)=>{const start=performance.now(),res=await proxy.dispatchFetch(url,options),body=await res.text();assert.equal(res.ok,true,body.slice(0,1000));timing[key]=Math.round(performance.now()-start);return JSON.parse(body);};
+ let r=await call(root,{},'list');assert.ok(verifiedLiveScope(r));assert.equal(storageUsageModel(r.storage)?.customerProfileMode,true);assert.equal(storageUsageModel(r.storage)?.configRuleMode,true);assert.ok(r.liveScope.omittedFields.includes('customers.profile-details'));assert.equal(r.state.customers.length,310);assert.ok(r.state.customers.every(row=>row.npCustomerStub&&!Object.hasOwn(row,'memo')&&!row.legacyExtension));
+ const target=fixture.customers[0],large=fixture.customers.at(-1);
+ const detail=async customerId=>(await call(root+'&'+new URLSearchParams({customer:customerId,revision:String(r.revision)}),{},'detail')).customer;
+ const current=await detail(target.id);assert.equal(current.photo,target.photo);assert.deepEqual(current.bottleKeeps,target.bottleKeeps);assert.deepEqual(current.tags,target.tags);
+ assert.deepEqual((await detail(large.id)).legacyExtension,large.legacyExtension);
+ const send=async command=>r=await call(root,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})},command.type);
+ await send({type:'open',date:businessDate(),openingCash:10000});await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60',customerId:target.id});
+ assert.equal(r.state.customers.find(row=>row.id===target.id).firstVisitDate,r.state.day.date);assert.equal((await detail(target.id)).firstVisitDate,r.state.day.date);
+ await send({type:'saveCustomer',customerId:target.id,customer:{memo:'更新済み',tags:['変更','大容量'],bottleKeeps:[{...target.bottleKeeps[0],quantity:1.5}]}});
+ const edited=await detail(target.id);assert.equal(edited.memo,'更新済み');assert.equal(edited.photo,target.photo);assert.equal(edited.bottleKeeps[0].photo,v14Photo);assert.equal(edited.bottleKeeps[0].quantity,1.5);
+ await send({type:'saveCustomer',customerId:large.id,customer:{memo:'旧拡張保持'}});
+ assert.deepEqual((await detail(large.id)).legacyExtension,large.legacyExtension);
+ if(process.env.NP_POS_TEST_V14_PROFILE_RESTORE==='1'){
+  const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:3000}),recovered=await readState(restored.db,owner,id,undefined,{liveScope:true});
+  const restoredProfile=(await readScopedCustomerProfile(restored.db,owner,id,target.id,recovered.revision)).customer;assert.deepEqual(restoredProfile,edited);
+  assert.equal(restored.sqlite.prepare('SELECT COUNT(*) n FROM np_customer_profiles WHERE store_id=?').get(id).n,310);
+ }
+ t.diagnostic(JSON.stringify({profileBytes:usage.customerProfileBytes,liveBytes:usage.liveBytes,mediaBytes:usage.mediaBytes,count:usage.customerProfileCount,timing}));
+});
+
+function v14RuleFixture(){
+ let state=profileFixture(2),now=Date.now(),tomorrow=businessDate(now+86400000);
+ const item=state.menu.find(row=>row.id==='highball');
+ item.recipe=createDemo('closed').menu.find(row=>row.id==='highball').recipe;
+ item.optionGroups=[
+  {id:'z-group',name:'サイズ',required:true,choices:[{id:'z-choice',name:'大',priceDelta:150,recipeDelta:[{stockId:'soda',quantity:0.05}]},{id:'a-choice',name:'小',priceDelta:0,recipeDelta:[]}]},
+  {id:'a-group',name:'氷',required:false,choices:[{id:'normal',name:'普通',priceDelta:0,recipeDelta:[]}]}
+ ];
+ item.commission={fixed:35,rate:12.5,points:1.25};
+ state.cast.find(row=>row.id==='cast1').commissionOverride={fixed:120,rate:7.5,points:2.25};
+ const bundle=state.menu.find(row=>row.id==='oolong');bundle.bundleComponents=[{menuId:'water',quantity:1}];if(!state.menu.some(row=>row.id==='water'))delete bundle.bundleComponents;
+ const actor={id:owner.uid,label:owner.email,role:'admin'};
+ const step=command=>state=apply(state,command,now++,actor);
+ step({type:'saveMenuPrice',menuId:'highball',price:1800,effectiveFrom:tomorrow,reason:'翌営業日の合成料金'});
+ step({type:'saveCastRateSchedule',castId:'cast1',override:{fixed:430,rate:13.25,points:2.5},effectiveFrom:tomorrow,reason:'翌営業日の合成歩合'});
+ step({type:'saveCalculationSettings',settings:{...getCalculationSettings(state),serviceRateBps:500,castAllocation:{sales:{unit:10,mode:'round'}}},effectiveFrom:tomorrow,reason:'翌営業日の合成計算'});
+ step({type:'addCommissionCampaign',rule:{menuId:'castDrink',castId:'cast1',name:'合成キャンペーン',startDate:tomorrow,endDate:tomorrow,fixed:500,rate:4.5,points:2.25}});
+ return {state,tomorrow};
+}
+
+test('V14 typed option and effective-date price/commission relations migrate losslessly, activate and restore',async t=>{
+ const {state:fixture,tomorrow}=v14RuleFixture(),{sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'V14料金歩合移行試験')).store.id;
+ await seedDenseV3(db,id,fixture,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true,schedule:true,nativeTickets:true,activeTicketMode:true,targetedTicketMode:true});
+ const before=await readState(db,owner,id);
+ let r=await compactProfileRules(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:before.revision,reason:'商品・料金・歩合の関係化'});
+ assert.equal(r.storage.configRuleMode,true);assert.ok(r.storage.configRuleVersionCount>=3);
+ assert.deepEqual((await readState(db,owner,id)).state,before.state);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_menu_option_groups WHERE store_id=? AND record_id='highball'").get(id).n,2);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_menu_option_choices WHERE store_id=? AND record_id='highball'").get(id).n,3);
+ assert.equal(sqlite.prepare("SELECT quantity_units FROM np_menu_option_recipe_deltas WHERE store_id=? AND record_id='highball'").get(id).quantity_units,50000);
+ const root=sqlite.prepare("SELECT detail_json FROM np_master_catalog WHERE store_id=? AND section='menu' AND record_id='highball'").get(id);
+ assert.equal(Object.hasOwn(JSON.parse(root.detail_json),'optionGroups'),false);assert.equal(Object.hasOwn(JSON.parse(root.detail_json),'commission'),false);
+ const commission=sqlite.prepare("SELECT fixed_yen,rate_bps,points_milli FROM np_master_commission_rules WHERE store_id=? AND section='menu' AND record_id='highball'").get(id);assert.deepEqual({...commission},{fixed_yen:35,rate_bps:1250,points_milli:1250});
+ const version=fixture.menuPriceHistory.find(row=>row.menuId==='highball').versions[0];
+ assert.deepEqual((await readConfigRule(db,owner,id,{section:'menuPriceHistory',recordId:'highball',versionId:version.id,revision:r.revision})).value,version);
+ const send=async command=>r=await applyCommand(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:r.liveScope!=null,command});
+ await send({type:'open',date:tomorrow,openingCash:10000});
+ assert.equal(r.state.menu.find(row=>row.id==='highball').price,1800);
+ assert.deepEqual(r.state.cast.find(row=>row.id==='cast1').commissionOverride,{fixed:430,rate:13.25,points:2.5});
+ assert.equal(getCalculationSettings(r.state).serviceRateBps,500);
+ await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=r.state.tickets[0].id,soda=r.state.stock.find(row=>row.id==='soda').quantity;
+ await send({type:'order',ticketId,items:[{menuId:'highball',quantity:1,castIds:['cast1'],optionSelections:[{groupId:'z-group',choiceId:'z-choice'}],expectedUnitPrice:1950}]});
+ assert.equal(r.state.tickets[0].lines.at(-1).price,1950);assert.equal(r.state.stock.find(row=>row.id==='soda').quantity,soda-0.3);
+ await send({type:'settle',ticketId,payments:[{method:'cash',amount:quote(r.state,ticketId).remaining}]});await send({type:'depart',ticketId});await send({type:'close',actualCash:summary(r.state).expectedCash});
+ const last=await readState(db,owner,id),restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:1500});
+ assert.deepEqual((await readState(restored.db,owner,id)).state,last.state);
+});
+
+test('V14 migrates an existing V13 customer directory near the former 16 MiB live limit',{skip:process.env.NP_POS_TEST_V14_MIGRATION_D1!=='1'},async t=>{
+ const fixture=profileFixture(210,true),{db}=await capacityProxy(t),id=(await createStore(db,owner,'V13からV14の顧客移行')).store.id;
+ const before=await seedDenseV3(db,id,fixture,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true,schedule:true,nativeTickets:true,activeTicketMode:true,targetedTicketMode:true});
+ const usage=storeStorageUsage(before);assert.ok(usage.liveBytes>12*1024*1024&&usage.liveBytes<maxStoreSnapshotBytes);
+ const check=await inspectClosedHistory(db,owner,id);assert.equal(check.profileRuleEligible,true);
+ const start=performance.now(),r=await compactProfileRules(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:check.revision,reason:'既存V13顧客台帳を分割'});
+ assert.equal(r.storage.customerProfileMode,true);assert.ok(verifiedLiveScope(r));assert.ok(r.liveScope.omittedFields.includes('customers.profile-details'));
+ assert.equal(r.storage.customerProfileCount,210);assert.ok(r.storage.liveBytes<1024);
+ const target=fixture.customers.at(-1),actual=(await readScopedCustomerProfile(db,owner,id,target.id,r.revision)).customer;
+ assert.deepEqual(actual.legacyExtension,target.legacyExtension);assert.deepEqual(actual.bottleKeeps,target.bottleKeeps);
+ assert.equal(actual.memo,target.memo);assert.equal(actual.name,target.name);
+ t.diagnostic(JSON.stringify({oldLiveBytes:usage.liveBytes,newLiveBytes:r.storage.liveBytes,profileBytes:r.storage.customerProfileBytes,migrationMs:Math.round(performance.now()-start)}));
 });

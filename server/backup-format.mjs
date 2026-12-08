@@ -1,3 +1,6 @@
+import {configRuleTables} from './config-rule-ledger.mjs';
+import {masterRuleTables} from './master-rule-relations.mjs';
+import {profileTables} from './customer-profiles.mjs';
 import {masterTables} from './master-catalog.mjs';
 import {targetedVisitTables} from './targeted-visit-scope.mjs';
 import {openArchiveTables} from './active-ticket-scope.mjs';
@@ -42,6 +45,9 @@ export const backupColumns = Object.freeze({
   ...Object.fromEntries(liveTicketTables.map(({name,columns})=>[name,['store_id',...columns]])),
   ...Object.fromEntries(targetedVisitTables.map(({name,columns})=>[name,['store_id',...columns]])),
   ...Object.fromEntries(masterTables.map(({name,columns})=>[name,['store_id',...columns]])),
+  ...Object.fromEntries(masterRuleTables.map(({name,columns})=>[name,['store_id',...columns]])),
+  ...Object.fromEntries(profileTables.map(({name,columns})=>[name,['store_id',...columns]])),
+  ...Object.fromEntries(configRuleTables.map(({name,columns})=>[name,['store_id',...columns]])),
   [dailyWorkTable.name]:['store_id',...dailyWorkTable.columns],
   [shiftJournalTable.name]:['store_id',...shiftJournalTable.columns],
   [cashTable.name]:['store_id',...cashTable.columns],

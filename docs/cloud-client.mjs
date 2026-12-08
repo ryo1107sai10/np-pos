@@ -1049,7 +1049,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       const scope=activeScope;assertScope(scope);assertWorkspaceUnlocked();requireActor();assertNoPending();
       if(current.store?.role!=='admin'||current.restricted||scope.cold||!isOnline()||current.status!=='synced'||current.conflict)throw new CloudError('sync-required','同期済みの店舗管理者として操作してください。',409);
       if(expectedRevision!==current.revision||!Number.isSafeInteger(expectedRevision)||typeof reason!=='string'||!reason.trim()||reason.length>300||typeof operationId!=='string'||!/^[a-f0-9-]{36}$/i.test(operationId))throw new CloudError('revision-conflict','保存方式の最新確認と切替理由が必要です。',409);
-      const completed=()=>kind==='targeted-tickets'?current.storage?.targetedTicketMode===true:kind==='active-tickets'?current.storage?.activeTicketMode===true:kind==='tickets'?current.storage?.nativeTickets===true:kind==='schedule'?current.storage?.scheduleNormalized===true:kind==='attendance'?current.storage?.attendanceNormalized===true:kind==='relations'?current.storage?.relationalNormalized===true:kind==='entities'?current.storage?.entityNormalized===true:kind==='media'?current.storage?.mediaNormalized===true:kind==='inventory'?current.storage?.inventoryNormalized===true:kind==='operational'?current.storage?.typedNormalized===true:current.storage?.normalizedHistory===true;
+      const completed=()=>kind==='profile-rules'?current.storage?.customerProfileMode===true&&current.storage?.configRuleMode===true:kind==='targeted-tickets'?current.storage?.targetedTicketMode===true:kind==='active-tickets'?current.storage?.activeTicketMode===true:kind==='tickets'?current.storage?.nativeTickets===true:kind==='schedule'?current.storage?.scheduleNormalized===true:kind==='attendance'?current.storage?.attendanceNormalized===true:kind==='relations'?current.storage?.relationalNormalized===true:kind==='entities'?current.storage?.entityNormalized===true:kind==='media'?current.storage?.mediaNormalized===true:kind==='inventory'?current.storage?.inventoryNormalized===true:kind==='operational'?current.storage?.typedNormalized===true:current.storage?.normalizedHistory===true;
       const roleSerial=scope.roleSerial;stopRevisionWait();takingOrder=true;
       const verify=()=>{assertScope(scope);assertWorkspaceUnlocked();if(scope.roleSerial!==roleSerial||current.store?.role!=='admin')throw new CloudError('forbidden','店舗管理者の権限が必要です。',403);};
       try{
@@ -1339,6 +1339,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     compactOperationalLedger(input){return compactStorage(input,'operational');},
     compactOperationalRelations(input){return compactStorage(input,'relations');},
     compactActiveTicketScope(input){return compactStorage(input,'active-tickets');},
+    compactProfileRules(input){return compactStorage(input,'profile-rules');},
     compactTargetedTicketScope(input){return compactStorage(input,'targeted-tickets');},
     async focusTicket(id){
       const scope=activeScope;assertScope(scope);assertWorkspaceUnlocked();
@@ -1363,6 +1364,15 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       const params=new URLSearchParams({section,record:recordId,revision:String(revision)});
       const result=await request(`${storePath(scope)}/ledger/master-record?${params}`);assertScope(scope);assertWorkspaceUnlocked();
       if(current.store?.role!=='admin'||scope.roleSerial!==roleSerial||current.revision!==revision||result?.revision!==revision||result.section!==section||result.recordId!==recordId||result.value!==null&&result.value?.id!==recordId)throw new CloudError('revision-conflict','最新のマスター情報を取得してください。');
+      return result;
+    },
+    async readConfigRule({section,recordId,versionId=null,revision}){
+      const scope=activeScope;assertScope(scope);assertWorkspaceUnlocked();const roleSerial=scope.roleSerial;
+      if(current.store?.role!=='admin'||current.restricted||scope.cold||current.revision!==revision)throw new CloudError('config-rule-query','最新の店舗管理者の保存版で設定を検索してください。');
+      const params=new URLSearchParams({section,record:recordId,revision:String(revision)});
+      if(versionId)params.set('version',versionId);
+      const result=await request(`${storePath(scope)}/ledger/config-rule?${params}`);assertScope(scope);assertWorkspaceUnlocked();
+      if(current.store?.role!=='admin'||scope.roleSerial!==roleSerial||current.revision!==revision||result?.revision!==revision||result.section!==section||result.recordId!==recordId||result.versionId!==versionId||result.value!==null&&(typeof result.value!=='object'||Array.isArray(result.value)||versionId&&result.value.id!==versionId))throw new CloudError('revision-conflict','最新の設定情報を取得してください。');
       return result;
     },
     async readOperationalRecords(query){

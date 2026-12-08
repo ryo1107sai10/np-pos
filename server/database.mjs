@@ -1,3 +1,5 @@
+import {configRuleEntriesFromManifest,readConfigRuleRows,writeConfigRuleRows,readConfigRuleRecord} from './config-rule-ledger.mjs';
+import {profileEntryFromManifest,profileOmissionSql,customerProfileBytes,profileOmissionThreshold,readProfileRows,writeProfileRows,preserveProfileExtensions} from './customer-profiles.mjs';
 import {masterEntriesFromManifest,masterOmissionSql,masterArchivedBytes,masterOmissionThreshold,readMasterCatalogRows,writeMasterCatalogRows,readMasterRecord} from './master-catalog.mjs';
 import {prepareTargetedVisitScope,prepareTargetedCommand,focusTargetedVisit,finalizeTargetedCommand,writeTargetedVisitRows} from './targeted-visit-scope.mjs';
 import {prepareActiveArchive,writeActiveArchiveRows,appendActiveArchiveClose} from './active-ticket-scope.mjs';
@@ -343,12 +345,12 @@ export async function revokeInvite(db, actor, storeId, inviteId) {
 
 const inventoryMetadata='i.source_revision AS inventory_source_revision,i.ledger_revision AS inventory_ledger_revision,i.format_version AS inventory_format,i.supported AS inventory_supported,i.item_count AS inventory_item_count,i.movement_count AS inventory_movement_count';
 const inventoryColumns='a.inventory_source_revision,a.inventory_ledger_revision,a.inventory_format,a.inventory_supported,a.inventory_item_count,a.inventory_movement_count';
-function storedState(rows, revision, {omitExternalHistory=false,omitCustomerMedia=false,omitInventoryLedger=false,omitCashHistory=false,omitPayrollRecords=false,omitAttendanceRecords=false,omitSchedule=false,scheduleRows=[],omitTickets=false,ticketRows=[],omitActiveTickets=false,omitTargetedTickets=false,masterRows=[],omitMasterArchive=false}={}) {
+function storedState(rows, revision, {omitExternalHistory=false,omitCustomerMedia=false,omitInventoryLedger=false,omitCashHistory=false,omitPayrollRecords=false,omitAttendanceRecords=false,omitSchedule=false,scheduleRows=[],omitTickets=false,ticketRows=[],omitActiveTickets=false,omitTargetedTickets=false,masterRows=[],omitMasterArchive=false,profileRows=[],omitProfiles=false,configRuleRows=[]}={}) {
   const legacyRows = rows.filter(({section,position,row_kind})=>row_kind==null&&section === null && position != null);
   const sectionRows = rows.filter(({section,row_kind})=>row_kind==null&&section !== null && section !== undefined);
   const stored=decodeStoreSections(legacyRows,sectionRows,revision,{omitExternalHistory:omitExternalHistory&&isNormalizedManifest(legacyRows[0]?.payload),omitCustomerMedia,historyRows:rows.filter(row=>row.row_kind!=null&&row.row_kind!==customerMediaRowKind&&row.row_kind!==inventoryLedgerRowKind&&row.row_kind!==operationalRowKind&&row.row_kind!==cashRowKind),mediaRows:rows.filter(row=>row.row_kind===customerMediaRowKind),
     inventoryRows:rows.filter(row=>row.row_kind===inventoryLedgerRowKind).sort((a,b)=>a.position-b.position),omitInventory:omitInventoryLedger,
-    operationalRows:rows.filter(row=>row.row_kind===operationalRowKind),cashRows:rows.filter(row=>row.row_kind===cashRowKind),omitCashHistory,omitPayrollRecords,omitAttendanceRecords,omitSchedule,scheduleRows,omitTickets,ticketRows,omitActiveTickets,omitTargetedTickets,masterRows,omitMasterArchive,
+    operationalRows:rows.filter(row=>row.row_kind===operationalRowKind),cashRows:rows.filter(row=>row.row_kind===cashRowKind),omitCashHistory,omitPayrollRecords,omitAttendanceRecords,omitSchedule,scheduleRows,omitTickets,ticketRows,omitActiveTickets,omitTargetedTickets,masterRows,omitMasterArchive,profileRows,omitProfiles,configRuleRows,
     ledgerSourceRevision:rows[0]?.ledger_source_revision,ledgerFormat:rows[0]?.ledger_format,ledgerOmittedDays:rows[0]?.ledger_omitted_days});
   if(stored?.storage){
     stored.storage.archiveSourceRevision=rows[0]?.archive_source_revision;
@@ -393,9 +395,9 @@ function snapshotStatement(db, actor, storeId, since = null, pendingOperation = 
   const columns=`a.revision,a.role,a.profile_id,a.archive_source_revision,a.archive_revision,a.ledger_source_revision,a.ledger_revision,a.ledger_format,a.ledger_omitted_days,${inventoryColumns},a.is_v3,a.history_read_only,a.scope_selected,a.payroll_omitted,a.attendance_omitted,a.schedule_omitted,a.tickets_omitted${privateColumns}`;
   const marker=normalizedMarkerMatchSql('marker.payload');
   const metadata=`substr(marker.payload,${normalizedSectionManifestPrefix.length+1})`;
-  const payrollScope=payrollOmissionSql(metadata,'marker.payload'),attendanceScope=attendanceOmissionSql(metadata,'marker.payload'),scheduleScope=scheduleOmissionSql(metadata,'marker.payload'),ticketScope=nativeTicketOmissionSql(metadata,'marker.payload'),masterScope=masterOmissionSql(metadata,'marker.payload');
-  const guarded=`CASE WHEN ${marker} AND json_valid(${metadata}) THEN CASE WHEN (json_extract(${metadata},'$.totalBytes')>${maxFullStateBytes} OR ${payrollScope}=1 OR ${attendanceScope}=1 OR ${scheduleScope}=1 OR (${ticketScope}>0 OR ${masterScope}=1))${allowLiveScope?" AND NOT (m.role IN ('admin','manager','staff') AND p.profile_id IS NULL)":''} THEN 1 ELSE 0 END ELSE 0 END`;
-  const selected=selectLargeScope?`CASE WHEN ${marker} AND json_valid(${metadata}) AND m.role IN ('admin','manager','staff') AND p.profile_id IS NULL AND (json_extract(${metadata},'$.totalBytes')>=${liveScopeThreshold} OR ${payrollScope}=1 OR ${attendanceScope}=1 OR ${scheduleScope}=1 OR (${ticketScope}>0 OR ${masterScope}=1)) THEN 1 ELSE 0 END`:'0';
+  const payrollScope=payrollOmissionSql(metadata,'marker.payload'),attendanceScope=attendanceOmissionSql(metadata,'marker.payload'),scheduleScope=scheduleOmissionSql(metadata,'marker.payload'),ticketScope=nativeTicketOmissionSql(metadata,'marker.payload'),masterScope=masterOmissionSql(metadata,'marker.payload'),profileScope=profileOmissionSql(metadata,'marker.payload');
+  const guarded=`CASE WHEN ${marker} AND json_valid(${metadata}) THEN CASE WHEN (json_extract(${metadata},'$.totalBytes')>${maxFullStateBytes} OR ${payrollScope}=1 OR ${attendanceScope}=1 OR ${scheduleScope}=1 OR (${ticketScope}>0 OR ${masterScope}=1 OR ${profileScope}=1))${allowLiveScope?" AND NOT (m.role IN ('admin','manager','staff') AND p.profile_id IS NULL)":''} THEN 1 ELSE 0 END ELSE 0 END`;
+  const selected=selectLargeScope?`CASE WHEN ${marker} AND json_valid(${metadata}) AND m.role IN ('admin','manager','staff') AND p.profile_id IS NULL AND (json_extract(${metadata},'$.totalBytes')>=${liveScopeThreshold} OR ${payrollScope}=1 OR ${attendanceScope}=1 OR ${scheduleScope}=1 OR (${ticketScope}>0 OR ${masterScope}=1 OR ${profileScope}=1)) THEN 1 ELSE 0 END`:'0';
   const liveGate=`a.role IN ('admin','manager','staff','cast') AND (a.role='cast' OR ? IS NULL OR a.revision<>?) AND a.history_read_only=0`;
   const gate=liveGate+' AND a.scope_selected=0';
   return prepared(db, `WITH access AS (
@@ -447,7 +449,11 @@ async function parseAuthorizedSnapshot(db,actor,storeId,rows,since,pendingOperat
   const catalog=masterEntriesFromManifest(manifest),readCatalog=catalog.length&&first&&first.history_read_only!==1&&(since!==first.revision||first.role==='cast');
   const omitMasterArchive=Boolean(readCatalog&&(options.omitExternalHistory===true||first.scope_selected===1)&&masterArchivedBytes(catalog)>=masterOmissionThreshold);
   const masterRows=readCatalog?await readMasterCatalogRows(db,actor,storeId,{revision:first.revision,role:first.role,profileId:first.profile_id??null},catalog,{omitArchive:omitMasterArchive}):[];
-  const current=parseSnapshot(rows,since,pendingOperation,{...options,scheduleRows,ticketRows,masterRows,omitMasterArchive});
+  const profile=profileEntryFromManifest(manifest),readProfiles=profile&&first&&first.history_read_only!==1&&(since!==first.revision||first.role==='cast');
+  const omitProfiles=Boolean(readProfiles&&(options.omitExternalHistory===true||first.scope_selected===1)&&customerProfileBytes(profile)>=profileOmissionThreshold);
+  const profileRows=readProfiles?await readProfileRows(db,actor,storeId,{revision:first.revision,role:first.role,profileId:first.profile_id??null},profile,{omit:omitProfiles}):[];
+  const ruleEntries=configRuleEntriesFromManifest(manifest),configRuleRows=readProfiles?await readConfigRuleRows(db,actor,storeId,{revision:first.revision,role:first.role,profileId:first.profile_id??null},ruleEntries):[];
+  const current=parseSnapshot(rows,since,pendingOperation,{...options,scheduleRows,ticketRows,masterRows,omitMasterArchive,profileRows,omitProfiles,configRuleRows});
   if(current.storage?.payrollOmittedParts)await verifyOmittedPayrollParts(db,storeId,current.revision,current.storage.payrollOmittedParts);
   await prepareActiveAttendance(db,actor,storeId,current);
   await prepareActiveSchedule(db,actor,storeId,current);
@@ -591,7 +597,7 @@ async function scopedVisible(db,actor,storeId,current){
   const sales=roleGroupAllowed(current.state,current.role,'reports')?floorMonthSales:null;
   const state=projectState(projectScopedState(current.state,sales),current.role,actor.uid);state.floorMonthSales=sales;
   return {revision:current.revision,role:current.role,historyRevision:current.historyRevision,state,...(admin&&{storage:storeStorageUsage(current.storage)}),
-    liveScope:{commands,closedDates:admin||canOpen?[...current.storage.externalEntry.dates]:[],openingCashHints:canOpen?openingCashHints:[],...(todayReport&&{todayReport}),omittedFields:[...scopedOmissions,...(current.storage.inventoryOmitted?['movements']:[]),...(current.storage.cashOmitted?['cashMovements.history']:[]),...(current.storage.payrollOmittedParts?.length?['payroll.records.history']:[]),...(current.storage.attendanceOmittedParts?.length?['attendance.history']:[]),...(current.storage.scheduleOmitted?['work-schedule.history']:[]),...(current.storage.ticketsOmitted?['tickets.closed-cache']:[]),...(current.storage.activeTicketsOmitted?['tickets.completed-history']:[]),...(current.storage.targetedTicketsOmitted?['tickets.active-details']:[]),...(current.storage.mastersOmitted?['masters.archived-details']:[])]}};
+    liveScope:{commands,closedDates:admin||canOpen?[...current.storage.externalEntry.dates]:[],openingCashHints:canOpen?openingCashHints:[],...(todayReport&&{todayReport}),omittedFields:[...scopedOmissions,...(current.storage.inventoryOmitted?['movements']:[]),...(current.storage.cashOmitted?['cashMovements.history']:[]),...(current.storage.payrollOmittedParts?.length?['payroll.records.history']:[]),...(current.storage.attendanceOmittedParts?.length?['attendance.history']:[]),...(current.storage.scheduleOmitted?['work-schedule.history']:[]),...(current.storage.ticketsOmitted?['tickets.closed-cache']:[]),...(current.storage.activeTicketsOmitted?['tickets.completed-history']:[]),...(current.storage.targetedTicketsOmitted?['tickets.active-details']:[]),...(current.storage.mastersOmitted?['masters.archived-details']:[]),...(current.storage.profilesOmitted?['customers.profile-details']:[])],...(current.storage.profileEntry&&{customerProfileMode:true})}};
 }
 
 function autoExtensionDue(state, now) {
@@ -625,7 +631,10 @@ async function scheduledExtensionSnapshot(db, storeId, {omitHistory=true}={}) {
   const catalog=masterEntriesFromManifest(rows.find(row=>row.row_kind==null&&row.section===null&&row.position===0)?.payload);
   const omitMasterArchive=Boolean(omitHistory&&masterArchivedBytes(catalog)>=masterOmissionThreshold);
   const masterRows=await readMasterCatalogRows(db,null,storeId,{revision},catalog,{omitArchive:omitMasterArchive});
-  const current={...storedState(rows,revision,{masterRows,omitMasterArchive,ticketRows,omitTickets:rows[0].tickets_omitted===1,omitActiveTickets:rows[0].tickets_omitted===2,omitTargetedTickets:rows[0].tickets_omitted===3,scheduleRows,omitSchedule:rows[0].schedule_omitted===1,omitExternalHistory:omitHistory,omitCustomerMedia:omitHistory,omitInventoryLedger:omitHistory,omitCashHistory:omitHistory,omitPayrollRecords:rows[0].payroll_omitted===1,omitAttendanceRecords:rows[0].attendance_omitted===1}),revision,role:'admin',historyRevision:rows[0].ledger_revision};
+  const profile=profileEntryFromManifest(rows.find(row=>row.row_kind==null&&row.section===null&&row.position===0)?.payload),omitProfiles=Boolean(omitHistory&&customerProfileBytes(profile)>=profileOmissionThreshold);
+  const profileRows=await readProfileRows(db,null,storeId,{revision},profile,{omit:omitProfiles});
+  const ruleEntries=configRuleEntriesFromManifest(rows.find(row=>row.row_kind==null&&row.section===null&&row.position===0)?.payload),configRuleRows=await readConfigRuleRows(db,null,storeId,{revision},ruleEntries);
+  const current={...storedState(rows,revision,{masterRows,omitMasterArchive,profileRows,omitProfiles,configRuleRows,ticketRows,omitTickets:rows[0].tickets_omitted===1,omitActiveTickets:rows[0].tickets_omitted===2,omitTargetedTickets:rows[0].tickets_omitted===3,scheduleRows,omitSchedule:rows[0].schedule_omitted===1,omitExternalHistory:omitHistory,omitCustomerMedia:omitHistory,omitInventoryLedger:omitHistory,omitCashHistory:omitHistory,omitPayrollRecords:rows[0].payroll_omitted===1,omitAttendanceRecords:rows[0].attendance_omitted===1}),revision,role:'admin',historyRevision:rows[0].ledger_revision};
   if(current.storage?.payrollOmittedParts)await verifyOmittedPayrollParts(db,storeId,revision,current.storage.payrollOmittedParts);
   if(current.storage?.attendanceOmittedParts)await prepareActiveAttendance(db,null,storeId,current);
   await prepareActiveSchedule(db,null,storeId,current);
@@ -677,12 +686,12 @@ async function readVisibleState(db, actor, storeId,{liveScope=false,focusTicketI
 }
 
 async function prefersOperationalScope(db,actor,storeId){
- const row=await resultRow(db,`SELECT CASE WHEN json_valid(substr(c.payload,${operationalManifestPrefix.length+1})) THEN json_extract(substr(c.payload,${operationalManifestPrefix.length+1}),'$.totalBytes') ELSE NULL END AS total,${payrollOmissionSql(`substr(c.payload,${operationalManifestPrefix.length+1})`,'c.payload')} AS payroll_omitted,${attendanceOmissionSql(`substr(c.payload,${operationalManifestPrefix.length+1})`,'c.payload')} AS attendance_omitted,${scheduleOmissionSql(`substr(c.payload,${operationalManifestPrefix.length+1})`,'c.payload')} AS schedule_omitted,${nativeTicketOmissionSql(`substr(c.payload,${operationalManifestPrefix.length+1})`,'c.payload')} AS tickets_omitted,${masterOmissionSql(`substr(c.payload,${operationalManifestPrefix.length+1})`,'c.payload')} AS masters_omitted
+ const row=await resultRow(db,`SELECT CASE WHEN json_valid(substr(c.payload,${operationalManifestPrefix.length+1})) THEN json_extract(substr(c.payload,${operationalManifestPrefix.length+1}),'$.totalBytes') ELSE NULL END AS total,${payrollOmissionSql(`substr(c.payload,${operationalManifestPrefix.length+1})`,'c.payload')} AS payroll_omitted,${attendanceOmissionSql(`substr(c.payload,${operationalManifestPrefix.length+1})`,'c.payload')} AS attendance_omitted,${scheduleOmissionSql(`substr(c.payload,${operationalManifestPrefix.length+1})`,'c.payload')} AS schedule_omitted,${nativeTicketOmissionSql(`substr(c.payload,${operationalManifestPrefix.length+1})`,'c.payload')} AS tickets_omitted,${masterOmissionSql(`substr(c.payload,${operationalManifestPrefix.length+1})`,'c.payload')} AS masters_omitted,${profileOmissionSql(`substr(c.payload,${operationalManifestPrefix.length+1})`,'c.payload')} AS profiles_omitted
  FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role IN ('admin','manager','staff')
  LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid
- JOIN np_state_chunks c ON c.store_id=s.id AND c.position=0 AND substr(c.payload,1,${operationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10))
+ JOIN np_state_chunks c ON c.store_id=s.id AND c.position=0 AND substr(c.payload,1,${operationalManifestPrefix.length}) IN ('NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10))
  WHERE s.id=? AND p.profile_id IS NULL`,actor.uid,storeId);
- return Number.isSafeInteger(row?.total)&&(row.total>=liveScopeThreshold||row.payroll_omitted===1||row.attendance_omitted===1||row.schedule_omitted===1||row.tickets_omitted>0||row.masters_omitted===1);
+ return Number.isSafeInteger(row?.total)&&(row.total>=liveScopeThreshold||row.payroll_omitted===1||row.attendance_omitted===1||row.schedule_omitted===1||row.tickets_omitted>0||row.masters_omitted===1||row.profiles_omitted===1);
 }
 
 export async function readState(db, actor, storeId, since,{liveOrderPatch,historyRevision,liveScope,focusTicketId=null}={}) {
@@ -694,7 +703,7 @@ export async function readState(db, actor, storeId, since,{liveOrderPatch,histor
   let current = await snapshot(db, actor, storeId, since,null,{omitExternalHistory:wantsPatch||bounded,omitCustomerMedia:bounded,selectLargeScope:liveScope===true&&!bounded,allowHistoryReadOnly:true,allowLiveScope:liveScope===true});
   const now = Date.now();
   if(current.storage?.historyOmitted){
-    if(liveScope===true&&(current.storage.totalBytes>=liveScopeThreshold||current.storage.payrollOmittedParts?.length||current.storage.attendanceOmittedParts?.length||current.storage.scheduleOmitted||current.storage.ticketsOmitted||current.storage.activeTicketsOmitted||current.storage.mastersOmitted)&&canUseLiveScope(current)){
+    if(liveScope===true&&(current.storage.totalBytes>=liveScopeThreshold||current.storage.payrollOmittedParts?.length||current.storage.attendanceOmittedParts?.length||current.storage.scheduleOmitted||current.storage.ticketsOmitted||current.storage.activeTicketsOmitted||current.storage.mastersOmitted||current.storage.profilesOmitted)&&canUseLiveScope(current)){
       if(autoExtensionDue(current.state,now))return saveAutoExtensionSync(db,actor,storeId,current,now);
       if(focusTicketId)await focusTargetedVisit(db,actor,storeId,current,focusTicketId);
       return scopedVisible(db,actor,storeId,current);
@@ -839,6 +848,8 @@ function writeSnapshot(db, storeId, state, storage, previousStorage, revision, c
   statements.push(...writeActiveArchiveRows(db,storeId,state,previousState,storage,previousStorage,currentOperation,conditionArgs));
   statements.push(...writeTargetedVisitRows(db,storeId,state,storage,currentOperation,conditionArgs));
   statements.push(...writeMasterCatalogRows(db,storeId,storage,currentOperation,conditionArgs));
+  statements.push(...writeProfileRows(db,storeId,storage,currentOperation,conditionArgs));
+  statements.push(...writeConfigRuleRows(db,storeId,storage,currentOperation,conditionArgs));
   statements.push(prepared(db,`UPDATE np_stores SET revision = ? WHERE id = ? AND ${currentOperation}`,revision,storeId,...conditionArgs));
   return statements;
 }
@@ -929,8 +940,8 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   const canRebaseOrder = operation === 'command' && allowConcurrentOrder === true && expectedRevision > 0 && isConcurrentOrder(value);
   const wantsPatch=canRebaseOrder&&liveOrderPatch===true&&Number.isSafeInteger(historyRevision)&&historyRevision>=0;
   const wantsScope=operation==='command'&&liveScope===true;
-  const compactingMedia=operation==='compact-media',compactingEntities=operation==='compact-entities',compactingInventory=operation==='compact-inventory',compactingOperational=operation==='compact-operational',compactingRelations=operation==='compact-relations',compactingAttendance=operation==='compact-attendance',compactingSchedule=operation==='compact-schedule',compactingTickets=operation==='compact-tickets',compactingActiveTickets=operation==='compact-active-tickets',compactingTargetedTickets=operation==='compact-targeted-tickets',compactingScoped=compactingTargetedTickets||compactingActiveTickets||compactingTickets||compactingSchedule||compactingMedia||compactingEntities||compactingInventory||compactingOperational||compactingRelations||compactingAttendance;
-  const patchOptions={omitExternalHistory:wantsPatch||wantsScope||compactingScoped,omitCustomerMedia:wantsScope||compactingTargetedTickets||compactingActiveTickets||compactingTickets||compactingSchedule||compactingEntities||compactingInventory||compactingOperational||compactingRelations||compactingAttendance,allowLiveScope:wantsScope||compactingScoped};
+  const compactingMedia=operation==='compact-media',compactingEntities=operation==='compact-entities',compactingInventory=operation==='compact-inventory',compactingOperational=operation==='compact-operational',compactingRelations=operation==='compact-relations',compactingAttendance=operation==='compact-attendance',compactingSchedule=operation==='compact-schedule',compactingTickets=operation==='compact-tickets',compactingActiveTickets=operation==='compact-active-tickets',compactingTargetedTickets=operation==='compact-targeted-tickets',compactingProfileRules=operation==='compact-profile-rules',compactingScoped=compactingProfileRules||compactingTargetedTickets||compactingActiveTickets||compactingTickets||compactingSchedule||compactingMedia||compactingEntities||compactingInventory||compactingOperational||compactingRelations||compactingAttendance;
+  const patchOptions={omitExternalHistory:wantsPatch||wantsScope||compactingScoped,omitCustomerMedia:wantsScope||compactingProfileRules||compactingTargetedTickets||compactingActiveTickets||compactingTickets||compactingSchedule||compactingEntities||compactingInventory||compactingOperational||compactingRelations||compactingAttendance,allowLiveScope:wantsScope||compactingScoped};
   // Scope orders formerly loaded every complete live snapshot concurrently,
   // and then loaded it again after waiting. Authorize membership with a
   // small read before the advisory lane instead. The complete, revision-
@@ -982,7 +993,11 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     requireCondition(store.owner_uid===actor.uid,403,'forbidden','店舗作成者のみ保存方式を切り替えられます。');
     requireCondition(store.revision===current.revision&&current.revision===expectedRevision,409,'revision-conflict','最新版を再取得してください。');
     requireCondition(current.revision>0&&current.state.day.status==='closed',409,'history-compaction-closed','営業を閉店してから保存方式を切り替えてください。');
-    if(compactingTargetedTickets){
+    if(compactingProfileRules){
+      requireCondition(scoped&&canUseLiveScope(current)&&current.storage.ticketEntry?.targeted&&!current.storage.profileEntry,409,'customer-profile-compaction-unavailable','V13の閉店店舗のみ切り替えできます。');
+      await scopeFacts(db,actor,storeId,current);
+      if(current.storage.ticketsOmitted)await verifyClosedTicketCache(db,actor,storeId,current);
+    }else if(compactingTargetedTickets){
       requireCondition(scoped&&canUseLiveScope(current)&&current.storage.activeTicketMode&&!current.storage.ticketEntry.targeted,409,'targeted-ticket-compaction-unavailable','V12の閉店店舗のみ切り替えできます。');
       await scopeFacts(db,actor,storeId,current);
       if(current.storage.ticketsOmitted)await verifyClosedTicketCache(db,actor,storeId,current);
@@ -1096,6 +1111,11 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     next={...current.state};event={action:'compactStateEntities',businessDate:next.day.date,target:{kind:'store',id:storeId,label:'個別レコード保存方式'},before:{format:4},after:{format:5},reason:value.reason};
   }else if(compactingMedia){
     next={...current.state};event={action:'compactCustomerMedia',businessDate:next.day.date,target:{kind:'store',id:storeId,label:'顧客画像の保存方式'},before:{format:3},after:{format:4},reason:value.reason};
+  }else if(compactingProfileRules){
+    next={...current.state};
+    if(current.storage.attendanceOmittedParts?.length)next=finalizeAttendanceScope(current,current.state,next,current.storage.attendanceActiveRows??[],null,value).next;
+    if(current.storage.scheduleOmitted)next=finalizeScheduleScope(current,current.state,next,current.storage.scheduleActiveRows??[],null,value).next;
+    event={action:'compactProfileRules',businessDate:next.day.date,target:{kind:'store',id:storeId,label:'顧客・商品設定の独立台帳'},before:{format:13},after:{format:14},reason:value.reason};
   }else if(compactingTargetedTickets){
     next={...current.state};
     if(current.storage.attendanceOmittedParts?.length)next=finalizeAttendanceScope(current,current.state,next,current.storage.attendanceActiveRows??[],null,value).next;
@@ -1193,6 +1213,10 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
       }
       throw new ApiError(422, 'rejected-command', error.message);
     }
+    if(current.storage?.profileEntry&&value.type==='saveCustomer'&&value.customerId){
+      const previous=source.customers.find(row=>row.id===value.customerId);
+      next.customers=next.customers.map(row=>row.id===value.customerId?preserveProfileExtensions(previous,row):row);
+    }
     if(movementContext){
       requireCondition(next.movements.length>=movementContext.length&&JSON.stringify(next.movements.slice(next.movements.length-movementContext.length))===JSON.stringify(movementContext),
         409,'inventory-scope','取消時の在庫履歴が変更されました。');
@@ -1243,8 +1267,9 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   delete next.npActiveTicketRollup;delete next.npTargetedRollup;
   const encodeState=finalizeTargetedCommand(current,next);
   const activeArchiveClose=scoped&&current.storage?.activeTicketsOmitted&&value.type==='close'?current.storage.activeArchiveRollup:null;
-  const storage = encodeStoreSections(encodeState,{previousStorage:current.storage,compact:operation==='compact-history',preserveExternalHistory:partial,appendExternalDay:scoped&&value.type==='close',replaceExternalHeader:registerContext,replaceExternalTender:tenderContext,allowLargeHistory:scoped,normalizeMedia:compactingMedia,normalizeEntities:compactingEntities,preserveCustomerMedia:current.storage?.mediaOmitted===true,editCustomerMediaId,scopedCancellation:scoped&&operation==='command'?scopedCancellationMutation(current.state,value):null,normalizeInventory:compactingInventory,appendInventory:current.storage?.inventoryOmitted===true,normalizeOperational:compactingOperational,normalizeRelations:compactingRelations,normalizeAttendance:compactingAttendance,normalizeSchedule:compactingSchedule,normalizeTickets:compactingTickets,normalizeActiveTickets:compactingActiveTickets,normalizeTargetedTickets:compactingTargetedTickets,activeArchiveClose,ticketReset:current.storage?.ticketsOmitted===true&&operation==='command'&&value.type==='open',schedulePatches,payrollRecordPatch,attendanceRecordPatches,cashMutation:operation==='command'?value:null});
+  const storage = encodeStoreSections(encodeState,{previousStorage:current.storage,compact:operation==='compact-history',preserveExternalHistory:partial,appendExternalDay:scoped&&value.type==='close',replaceExternalHeader:registerContext,replaceExternalTender:tenderContext,allowLargeHistory:scoped,normalizeMedia:compactingMedia,normalizeEntities:compactingEntities,preserveCustomerMedia:current.storage?.mediaOmitted===true,editCustomerMediaId,scopedCancellation:scoped&&operation==='command'?scopedCancellationMutation(current.state,value):null,normalizeInventory:compactingInventory,appendInventory:current.storage?.inventoryOmitted===true,normalizeOperational:compactingOperational,normalizeRelations:compactingRelations,normalizeAttendance:compactingAttendance,normalizeSchedule:compactingSchedule,normalizeTickets:compactingTickets,normalizeActiveTickets:compactingActiveTickets,normalizeTargetedTickets:compactingTargetedTickets,normalizeProfileRules:compactingProfileRules,activeArchiveClose,ticketReset:current.storage?.ticketsOmitted===true&&operation==='command'&&value.type==='open',schedulePatches,payrollRecordPatch,attendanceRecordPatches,cashMutation:operation==='command'?value:null});
   const replacement=storage.replacedExternalHeader??storage.replacedExternalTender;
+  if(compactingProfileRules)event.after={...event.after,customerCount:storage.profileEntry.recordCount};
   if(compactingActiveTickets||compactingTargetedTickets)event.after={...event.after,ticketCount:storage.ticketEntry.ticketCount};
   if(compactingTickets)event.after={...event.after,ticketCount:storage.ticketEntry.ticketCount,lineCount:storage.ticketEntry.lineCount,paymentCount:storage.ticketEntry.paymentCount};
   if(compactingSchedule)event.after={...event.after,recordCount:storage.scheduleEntries.reduce((sum,p)=>sum+p.recordCount,0)};
@@ -1352,6 +1377,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   // V6 has a separately advancing canonical inventory projection. Re-read
   // the bounded live state (without inventory payloads) to verify the exact
   // committed fence and ensure no appended rows masquerade as full history.
+  if(storage.profileEntry&&customerProfileBytes(storage.profileEntry)>=profileOmissionThreshold)return readVisibleState(db,actor,storeId,{liveScope:true,focusTicketId:value.ticketId??null});
   if(storage.masterEntries?.length&&masterArchivedBytes(storage.masterEntries)>=masterOmissionThreshold)return readVisibleState(db,actor,storeId,{liveScope:true,focusTicketId:value.ticketId??null});
   if(storage.ticketEntry?.targeted&&storage.ticketEntry.dayStatus==='open'&&activeTicketBytes(storage.ticketEntry)>=targetedTicketThreshold)return readVisibleState(db,actor,storeId,{liveScope:true,focusTicketId:value.ticketId??(value.type==='seat'?next.tickets.at(-1)?.id:null)});
   if(scoped&&storage.inventoryNormalized)return readVisibleState(db,actor,storeId,{liveScope:true});
@@ -1507,7 +1533,8 @@ export async function inspectClosedHistory(db,actor,storeId){
   }
   const targetedTicketFields={targetedTicketMode:usage?.targetedTicketMode===true,targetedTicketEligible:usage?.activeTicketMode===true&&!usage.targetedTicketMode&&activeTicketFields.activeTicketReason==='active-ticket-already-normalized'&&owner&&current.state?.day.status==='closed'&&canUseLiveScope(current),activeTicketBytes:usage?.activeTicketBytes??null};
   if(targetedTicketFields.targetedTicketEligible&&current.storage.ticketsOmitted){try{await verifyClosedTicketCache(db,actor,storeId,current);}catch(error){if(error instanceof ApiError)targetedTicketFields.targetedTicketEligible=false;else throw error;}}
-  const base={revision:current.revision,closedDays,historyBytes,owner,normalized,...targetedTicketFields,aggregateBytes:usage?.bytes??0,maxBytes:usage?.maxBytes??null,...inventoryFields,...operationalFields,...relationFields,...attendanceFields,...scheduleFields,...ticketFields,...activeTicketFields,
+  const profileRuleFields={customerProfileMode:usage?.customerProfileMode===true,profileRuleEligible:usage?.targetedTicketMode===true&&!usage.customerProfileMode&&owner&&current.state?.day.status==='closed'&&canUseLiveScope(current),...(usage?.customerProfileMode&&{customerProfileBytes:usage.customerProfileBytes,customerProfileCount:usage.customerProfileCount,customerProfileMaxBytes:usage.customerProfileMaxBytes,configRuleMode:usage.configRuleMode,configRuleBytes:usage.configRuleBytes,configRuleMaxBytes:usage.configRuleMaxBytes,configRuleCount:usage.configRuleCount,configRuleVersionCount:usage.configRuleVersionCount})};
+  const base={revision:current.revision,closedDays,historyBytes,owner,normalized,...profileRuleFields,...targetedTicketFields,aggregateBytes:usage?.bytes??0,maxBytes:usage?.maxBytes??null,...inventoryFields,...operationalFields,...relationFields,...attendanceFields,...scheduleFields,...ticketFields,...activeTicketFields,
     ...(normalized&&{liveBytes:usage.liveBytes,liveMaxBytes:usage.liveMaxBytes,historyMaxBytes:usage.historyMaxBytes,fullStateMaxBytes:usage.fullStateMaxBytes,fullStateAvailable:usage.fullStateAvailable}),
     ...(usage?.mediaNormalized&&{mediaNormalized:true,mediaBytes:usage.mediaBytes,mediaCount:usage.mediaCount,mediaMaxBytes:usage.mediaMaxBytes}),
     ...(usage?.entityNormalized&&{entityNormalized:true,entityRowsCount:usage.entityRowsCount}),...(usage?.masterCatalog&&{masterCatalog:true,masterBytes:usage.masterBytes,masterMaxBytes:usage.masterMaxBytes,masterActiveBytes:usage.masterActiveBytes,masterActiveMaxBytes:usage.masterActiveMaxBytes,masterCount:usage.masterCount})};
@@ -1587,13 +1614,26 @@ export function compactTargetedTicketScope(db,actor,storeId,{operationId,expecte
  requireCondition(Number.isSafeInteger(expectedRevision)&&expectedRevision>0&&typeof reason==='string'&&reason.trim().length>0&&reason.length<=300,400,'invalid-targeted-ticket-compaction','保存番号と対象伝票処理への切替理由を入力してください。');
  return saveOperation(db,actor,storeId,{operationId,expectedRevision,operation:'compact-targeted-tickets',value:{type:'compactTargetedTicketScope',reason:reason.trim()}});
 }
+export function compactProfileRules(db,actor,storeId,{operationId,expectedRevision,reason}={}){
+ requireCondition(Number.isSafeInteger(expectedRevision)&&expectedRevision>0&&typeof reason==='string'&&reason.trim().length>0&&reason.length<=300,400,'invalid-profile-rule-compaction','保存番号と切替理由を入力してください。');
+ return saveOperation(db,actor,storeId,{operationId,expectedRevision,operation:'compact-profile-rules',value:{type:'compactProfileRules',reason:reason.trim()}});
+}
+export async function readConfigRule(db,actor,storeId,{section,recordId,versionId=null,revision}={}){
+ enforceRouteMfa(actor,{method:'GET',kind:'store',section:'ledger'});
+ const access=adminRequired(memberRequired(await findMembership(db,actor,storeId)));enforceAdminMfa(actor,access.role);
+ requireCondition(!access.profile_id&&Number.isSafeInteger(revision)&&access.revision===revision,409,'config-rule-stale','最新の保存番号を指定してください。');
+ const marker=await resultRow(db,'SELECT payload FROM np_state_chunks WHERE store_id=? AND position=0',storeId);
+ requireCondition(profileEntryFromManifest(marker?.payload),409,'config-rule-query','対象設定の保存方式を確認してください。');
+ const value=await readConfigRuleRecord(db,actor,storeId,{role:'admin',revision,profileId:null},section,recordId,versionId);
+ return {revision,section,recordId,versionId,value};
+}
 export async function readCatalogMaster(db,actor,storeId,{section,recordId,revision}={}){
  enforceRouteMfa(actor,{method:'GET',kind:'store',section:'ledger'});
  const access=adminRequired(memberRequired(await findMembership(db,actor,storeId)));enforceAdminMfa(actor,access.role);
  requireCondition(!access.profile_id&&Number.isSafeInteger(revision)&&access.revision===revision,409,'master-catalog-stale','最新の保存番号を指定してください。');
  const marker=await resultRow(db,'SELECT payload FROM np_state_chunks WHERE store_id=? AND position=0',storeId);
- requireCondition(masterEntriesFromManifest(marker?.payload).some(e=>e.name===section),409,'master-catalog-query','対象マスターの保存方式を確認してください。');
- const value=await readMasterRecord(db,actor,storeId,{role:'admin',revision,profileId:null},section,recordId);
+ const entry=masterEntriesFromManifest(marker?.payload).find(e=>e.name===section);requireCondition(entry,409,'master-catalog-query','対象マスターの保存方式を確認してください。');
+ const value=await readMasterRecord(db,actor,storeId,{role:'admin',revision,profileId:null},section,recordId,{extended:Boolean(entry.ruleCounts)});
  return {revision,section,recordId,value};
 }
 export async function readOperationalRecords(db,actor,storeId,query){

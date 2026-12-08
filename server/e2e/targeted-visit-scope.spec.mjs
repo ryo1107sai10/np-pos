@@ -1,14 +1,17 @@
 import {test,expect} from '@playwright/test';
 import {createDemo,apply,businessDate,quote,summary} from '../../docs/engine.mjs';
-for(const width of [390,1440])test(`V13 demo master catalog lookup and capacity (${width}px)`,async({page,baseURL})=>{
+for(const width of [390,1440])test(`V14 demo master and rule catalog lookup and capacity (${width}px)`,async({page,baseURL})=>{
  await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());
  await page.setViewportSize({width,height:900});await page.goto('/#tickets');
  await page.getByRole('button',{name:'締め済み履歴を分割表示'}).click();
- const modal=page.locator('#dialog');await modal.getByRole('button',{name:'保存方式の事前確認'}).click();await expect(modal).toContainText('合計1232 MiB');
+ const modal=page.locator('#dialog');await modal.getByRole('button',{name:'保存方式の事前確認'}).click();await expect(modal).toContainText('合計1232 MiB');await expect(modal).toContainText('合計1376 MiB');
  const panel=modal.getByRole('region',{name:'店舗マスターの個別閲覧'});
  await panel.locator('[name=masterRecordId]').fill('highball');await panel.getByRole('button',{name:'マスターを検索'}).click();
  await expect(panel).toContainText('ハイボール ／ ID：highball');await expect(panel).toContainText('recipe');
  await panel.locator('[name=masterSection]').selectOption('tables');await panel.locator('[name=masterRecordId]').fill('a1');await panel.getByRole('button',{name:'マスターを検索'}).click();await expect(panel).toContainText('A-01 ／ ID：a1');
+ const rules=modal.getByRole('region',{name:'料金・歩合設定の個別閲覧'});
+ await rules.getByRole('button',{name:'設定を検索'}).click();await expect(rules).toContainText('設定ID：store');await expect(rules).toContainText('serviceRateBps');
+ await rules.locator('[name=ruleRecordId]').fill('not-found');await rules.getByRole('button',{name:'設定を検索'}).click();await expect(rules).toContainText('対象の設定が見つかりません');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
 });
 test('V13 scoped mobile floor hydrates only the selected active receipt and can switch selection',async({page,baseURL})=>{

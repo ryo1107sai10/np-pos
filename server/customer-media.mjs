@@ -1,3 +1,4 @@
+import {readProfileTarget} from './customer-profiles.mjs';
 import {ApiError,requireCondition} from './policy.mjs';
 import {prepared,readRows} from './db-queries.mjs';
 import {isAssignedCustomer,isCustomerPhoto,customerPhotoMax} from '../docs/customers.mjs';
@@ -134,7 +135,8 @@ export async function readScopedCustomerMedia(db,actor,storeId,current,customerI
      LEFT JOIN np_customer_media h ON h.store_id=s.id AND h.customer_id=?
      WHERE s.id=? AND s.revision=? AND p.profile_id IS NULL ORDER BY h.slot`,actor.uid,role,customerId,storeId,revision);
   requireCondition(rows.length>0,409,'revision-conflict','顧客情報が更新されました。最新の内容をご確認ください。');
-  const result=structuredClone(customer),refs=[...storage.mediaRefs.values()].filter(ref=>ref.id===customerId),seen=new Set();
+  const hydrated=storage.profilesOmitted?await readProfileTarget(db,actor,storeId,current,customerId):customer;
+  const result=structuredClone(hydrated),refs=[...storage.mediaRefs.values()].filter(ref=>ref.id===customerId),seen=new Set();
   for(const row of rows){
     if(row.slot===null&&row.payload===null)continue;
     const ref=storage.mediaRefs.get(key(customerId,row.slot));
@@ -147,7 +149,7 @@ export async function readScopedCustomerMedia(db,actor,storeId,current,customerI
   return result;
 }
 
-const mediaMarkerMatchSql=payload=>`substr(${payload},1,${customerMediaManifestPrefix.length}) IN ('NP-POS-SECTIONS-V4'||char(10),'NP-POS-SECTIONS-V5'||char(10),'NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10))`;
+const mediaMarkerMatchSql=payload=>`substr(${payload},1,${customerMediaManifestPrefix.length}) IN ('NP-POS-SECTIONS-V4'||char(10),'NP-POS-SECTIONS-V5'||char(10),'NP-POS-SECTIONS-V7'||char(10),'NP-POS-SECTIONS-V8'||char(10),'NP-POS-SECTIONS-V9'||char(10),'NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10))`;
 export const customerMediaBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND ${mediaMarkerMatchSql('marker.payload')})`;
 export function customerMediaEntityReadSql(condition='1'){
   return `SELECT h.store_id,NULL AS section,NULL AS position,json_array(h.customer_id,h.slot,h.payload) AS payload,'${customerMediaRowKind}' AS row_kind FROM access a JOIN np_customer_media h ON h.store_id=a.id AND (${condition}) WHERE EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND ${mediaMarkerMatchSql('marker.payload')})`;

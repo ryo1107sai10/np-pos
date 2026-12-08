@@ -1175,3 +1175,125 @@ CREATE TABLE IF NOT EXISTS np_master_recipe (
  FOREIGN KEY(store_id,stock_section,stock_id) REFERENCES np_master_catalog(store_id,section,record_id) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX IF NOT EXISTS np_master_recipe_stock ON np_master_recipe(store_id,stock_id);
+-- Customer identity and search data have independent typed rows. Photos
+-- remain in np_customer_media; only their lengths are stored here.
+CREATE TABLE IF NOT EXISTS np_customer_profiles (
+ store_id TEXT NOT NULL REFERENCES np_stores(id) ON DELETE CASCADE,
+ customer_id TEXT NOT NULL CHECK(length(customer_id) BETWEEN 1 AND 128),
+ ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+ name TEXT NOT NULL,
+ kana TEXT,
+ phone TEXT,
+ cast_id TEXT,
+ flagged INTEGER CHECK(flagged IS NULL OR flagged IN (0,1)),
+ first_visit_date TEXT,
+ created_by_uid TEXT,
+ created_at INTEGER,
+ updated_at INTEGER,
+ birthday TEXT,
+ memo TEXT,
+ email TEXT,
+ receipt_recipient TEXT,
+ credit_enabled INTEGER CHECK(credit_enabled IS NULL OR credit_enabled IN (0,1)),
+ credit_limit_yen INTEGER,
+ photo_length INTEGER,
+ key_order TEXT NOT NULL CHECK(json_valid(key_order)),
+ legacy_detail TEXT NOT NULL CHECK(json_valid(legacy_detail)),
+ logical_bytes INTEGER NOT NULL CHECK(logical_bytes>0),
+ stored_bytes INTEGER NOT NULL CHECK(stored_bytes>0),
+ tag_count INTEGER NOT NULL CHECK(tag_count>=0),
+ day_count INTEGER NOT NULL CHECK(day_count>=0),
+ anniversary_count INTEGER NOT NULL CHECK(anniversary_count>=0),
+ bottle_count INTEGER NOT NULL CHECK(bottle_count>=0),
+ PRIMARY KEY(store_id,customer_id)
+);
+CREATE INDEX IF NOT EXISTS np_customer_profile_order ON np_customer_profiles(store_id,ordinal);
+CREATE INDEX IF NOT EXISTS np_customer_profile_name ON np_customer_profiles(store_id,name,customer_id);
+CREATE INDEX IF NOT EXISTS np_customer_profile_owner ON np_customer_profiles(store_id,created_by_uid,customer_id);
+CREATE TABLE IF NOT EXISTS np_customer_tags (
+ store_id TEXT NOT NULL,customer_id TEXT NOT NULL,ordinal INTEGER NOT NULL CHECK(ordinal>=0),tag TEXT NOT NULL,
+ PRIMARY KEY(store_id,customer_id,ordinal),
+ FOREIGN KEY(store_id,customer_id) REFERENCES np_customer_profiles(store_id,customer_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS np_customer_days_off (
+ store_id TEXT NOT NULL,customer_id TEXT NOT NULL,ordinal INTEGER NOT NULL CHECK(ordinal>=0),weekday TEXT NOT NULL,
+ PRIMARY KEY(store_id,customer_id,ordinal),
+ FOREIGN KEY(store_id,customer_id) REFERENCES np_customer_profiles(store_id,customer_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS np_customer_anniversaries (
+ store_id TEXT NOT NULL,customer_id TEXT NOT NULL,ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+ month_day TEXT NOT NULL,label TEXT NOT NULL,key_order TEXT NOT NULL CHECK(json_valid(key_order)),
+ PRIMARY KEY(store_id,customer_id,ordinal),
+ FOREIGN KEY(store_id,customer_id) REFERENCES np_customer_profiles(store_id,customer_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS np_customer_bottles (
+ store_id TEXT NOT NULL,customer_id TEXT NOT NULL,ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+ name TEXT NOT NULL,quantity_text TEXT NOT NULL,unit TEXT,expires_at TEXT,photo_length INTEGER,
+ key_order TEXT NOT NULL CHECK(json_valid(key_order)),legacy_detail TEXT NOT NULL CHECK(json_valid(legacy_detail)),
+ PRIMARY KEY(store_id,customer_id,ordinal),
+ FOREIGN KEY(store_id,customer_id) REFERENCES np_customer_profiles(store_id,customer_id) ON DELETE CASCADE
+);
+-- Current menu options, recipe adjustments, fixed bundles and commissions
+-- are related to the master by its stable identity, not duplicated in JSON.
+CREATE TABLE IF NOT EXISTS np_menu_option_groups (
+ store_id TEXT NOT NULL,section TEXT NOT NULL CHECK(section='menu'),record_id TEXT NOT NULL,group_id TEXT NOT NULL,
+ ordinal INTEGER NOT NULL CHECK(ordinal>=0),name TEXT NOT NULL,required INTEGER NOT NULL CHECK(required IN(0,1)),key_order TEXT NOT NULL CHECK(json_valid(key_order)),
+ PRIMARY KEY(store_id,record_id,group_id),UNIQUE(store_id,record_id,ordinal),
+ FOREIGN KEY(store_id,section,record_id) REFERENCES np_master_catalog(store_id,section,record_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS np_menu_option_choices (
+ store_id TEXT NOT NULL,record_id TEXT NOT NULL,group_id TEXT NOT NULL,choice_id TEXT NOT NULL,
+ ordinal INTEGER NOT NULL CHECK(ordinal>=0),name TEXT NOT NULL,price_delta_yen INTEGER NOT NULL,key_order TEXT NOT NULL CHECK(json_valid(key_order)),
+ PRIMARY KEY(store_id,record_id,group_id,choice_id),UNIQUE(store_id,record_id,group_id,ordinal),
+ FOREIGN KEY(store_id,record_id,group_id) REFERENCES np_menu_option_groups(store_id,record_id,group_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS np_menu_option_recipe_deltas (
+ store_id TEXT NOT NULL,record_id TEXT NOT NULL,group_id TEXT NOT NULL,choice_id TEXT NOT NULL,ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+ stock_section TEXT NOT NULL CHECK(stock_section='stock'),stock_id TEXT NOT NULL,quantity_units INTEGER NOT NULL CHECK(quantity_units<>0),key_order TEXT NOT NULL CHECK(json_valid(key_order)),
+ PRIMARY KEY(store_id,record_id,group_id,choice_id,ordinal),UNIQUE(store_id,record_id,group_id,choice_id,stock_id),
+ FOREIGN KEY(store_id,record_id,group_id,choice_id) REFERENCES np_menu_option_choices(store_id,record_id,group_id,choice_id) ON DELETE CASCADE,
+ FOREIGN KEY(store_id,stock_section,stock_id) REFERENCES np_master_catalog(store_id,section,record_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS np_menu_option_recipe_stock ON np_menu_option_recipe_deltas(store_id,stock_id);
+CREATE TABLE IF NOT EXISTS np_menu_bundle_components (
+ store_id TEXT NOT NULL,section TEXT NOT NULL CHECK(section='menu'),record_id TEXT NOT NULL,ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+ component_section TEXT NOT NULL CHECK(component_section='menu'),component_id TEXT NOT NULL,quantity INTEGER NOT NULL CHECK(quantity>0),key_order TEXT NOT NULL CHECK(json_valid(key_order)),
+ PRIMARY KEY(store_id,record_id,ordinal),UNIQUE(store_id,record_id,component_id),
+ FOREIGN KEY(store_id,section,record_id) REFERENCES np_master_catalog(store_id,section,record_id) ON DELETE CASCADE,
+ FOREIGN KEY(store_id,component_section,component_id) REFERENCES np_master_catalog(store_id,section,record_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE TABLE IF NOT EXISTS np_master_commission_rules (
+ store_id TEXT NOT NULL,section TEXT NOT NULL CHECK(section IN('menu','cast')),record_id TEXT NOT NULL,
+ fixed_yen INTEGER,rate_bps INTEGER,points_milli INTEGER,value_kind TEXT NOT NULL CHECK(value_kind IN('object','null')),key_order TEXT NOT NULL CHECK(json_valid(key_order)),
+ PRIMARY KEY(store_id,section,record_id),
+ FOREIGN KEY(store_id,section,record_id) REFERENCES np_master_catalog(store_id,section,record_id) ON DELETE CASCADE
+);
+-- Effective-date prices, cast rates and calculation revisions are stored as
+-- parent books and independently keyed version rows. Historical campaigns
+-- are separate typed records instead of an embedded state-wide array.
+CREATE TABLE IF NOT EXISTS np_config_rule_books (
+ store_id TEXT NOT NULL REFERENCES np_stores(id) ON DELETE CASCADE,
+ section TEXT NOT NULL CHECK(section IN('menuPriceHistory','castRateHistory','calculationRuleHistory','calculationSettings','commissionCampaigns')),
+ subject_id TEXT NOT NULL,ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+ baseline_price_yen INTEGER,applied_date TEXT,activated_through TEXT,active_version_id TEXT,
+ menu_id TEXT,cast_id TEXT,display_name TEXT,start_date TEXT,end_date TEXT,created_at INTEGER,cancelled_at INTEGER,cancel_reason TEXT,
+ fixed_yen INTEGER,rate_bps INTEGER,points_milli INTEGER,
+ value_kind TEXT,value_key_order TEXT,value_fixed_yen INTEGER,value_rate_bps INTEGER,value_points_milli INTEGER,
+ service_rate_bps INTEGER,service_rounding TEXT,tax_rounding TEXT,service_base TEXT,price_mode TEXT,service_rounding_unit INTEGER,
+ sales_discount_mode TEXT,allow_service_exclusion INTEGER,allow_tax_override INTEGER,allow_line_discount INTEGER,allocation_json TEXT, value_legacy_json TEXT,
+ key_order TEXT NOT NULL CHECK(json_valid(key_order)),legacy_detail TEXT NOT NULL CHECK(json_valid(legacy_detail)),version_count INTEGER NOT NULL CHECK(version_count>=0),
+ logical_bytes INTEGER NOT NULL CHECK(logical_bytes>0),
+ PRIMARY KEY(store_id,section,subject_id),UNIQUE(store_id,section,ordinal)
+);
+CREATE INDEX IF NOT EXISTS np_config_rule_books_subject ON np_config_rule_books(store_id,section,subject_id);
+CREATE TABLE IF NOT EXISTS np_config_rule_versions (
+ store_id TEXT NOT NULL,section TEXT NOT NULL,subject_id TEXT NOT NULL,version_id TEXT NOT NULL,ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+ kind TEXT,display_name TEXT,effective_from TEXT,applied_date TEXT,price_yen INTEGER,target_id TEXT,recorded_at INTEGER,actor_id TEXT,actor_label TEXT,actor_role TEXT,actor_key_order TEXT,reason TEXT,source TEXT,
+ value_kind TEXT,value_key_order TEXT,value_fixed_yen INTEGER,value_rate_bps INTEGER,value_points_milli INTEGER,
+ service_rate_bps INTEGER,service_rounding TEXT,tax_rounding TEXT,service_base TEXT,price_mode TEXT,service_rounding_unit INTEGER,
+ sales_discount_mode TEXT,allow_service_exclusion INTEGER,allow_tax_override INTEGER,allow_line_discount INTEGER,allocation_json TEXT,value_legacy_json TEXT,
+ key_order TEXT NOT NULL CHECK(json_valid(key_order)),legacy_detail TEXT NOT NULL CHECK(json_valid(legacy_detail)),logical_bytes INTEGER NOT NULL CHECK(logical_bytes>0),
+ PRIMARY KEY(store_id,section,subject_id,version_id),UNIQUE(store_id,section,subject_id,ordinal),
+ FOREIGN KEY(store_id,section,subject_id) REFERENCES np_config_rule_books(store_id,section,subject_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS np_config_rule_effective ON np_config_rule_versions(store_id,section,subject_id,effective_from,ordinal);
