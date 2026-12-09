@@ -19,7 +19,7 @@ export function renderFloorQueue(state,selectedDate,api,now=Date.now()) {
   const selected=all.filter(row=>row.date===selectedDate);
   const waiting=selected.filter(row=>row.status==='waiting').sort((a,b)=>a.arrivedAt-b.arrivedAt||a.createdAt-b.createdAt||a.id.localeCompare(b.id));
   const booked=selected.filter(row=>row.status==='reserved').sort((a,b)=>a.startAt-b.startAt);
-  const history=selected.filter(row=>!isActiveBooking(row)).sort((a,b)=>b.updatedAt-a.updatedAt);
+  const history=[...selected.filter(row=>!isActiveBooking(row)),...(api.history?.records??[]).filter(row=>!selected.some(s=>s.id===row.id))].sort((a,b)=>b.updatedAt-a.updatedAt);
   const older=all.filter(row=>row.date<state.day.date && row.status==='reserved' && row.date!==selectedDate).sort((a,b)=>b.startAt-a.startAt);
   const available=state.day.status==='open' && selectedDate===state.day.date;
   const hasVacancy=state.tables.some(table=>!state.tickets.some(t=>['open','paid'].includes(t.status)&&t.tableIds.includes(table.id)));
@@ -38,7 +38,7 @@ export function renderFloorQueue(state,selectedDate,api,now=Date.now()) {
   return `<div class="form-grid"><label class="field"><span>営業日</span><input name="floorQueueDate" type="date" value="${escape(selectedDate)}" required></label></div>
     <p class="field-help">予約日時は日本時間で登録し、店舗の営業日切替時刻に基づいて表示します。待機は受付順です。予約の卓は確保予定のため、延長中の利用と重なる場合は卓変更してください。</p>
     <div class="ops-actions">${button('予約を登録','floor-booking-new',{glyph:'plus',tone:'secondary'})}${button('待機客を受付','floor-wait-new',{glyph:'users',tone:'secondary',disabled:!available})}</div>
-    ${section('待機中',waiting,true)}${section('未受付の予約',booked)}${section('受付・終了履歴',history)}
+    ${section('待機中',waiting,true)}${section('未受付の予約',booked)}${section('受付・終了履歴',history)}${api.history?.loading?'<p role="status">履歴を取得中…</p>':''}${api.history?.error?`<p role="alert">${escape(api.history.error)}</p>`:''}${api.history?.nextAfter!=null?button('さらに過去の履歴を取得','floor-booking-more',{tone:'secondary',disabled:api.history.loading}):''}
     ${older.length?`<details><summary>以前の営業日の未処理予約（${older.length}組）</summary>${section('未処理の予約',older)}</details>`:''}`;
 }
 
