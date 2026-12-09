@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
-import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, compactActiveTicketScope, compactTargetedTicketScope, compactProfileRules, readConfigRule, readScopedCustomerProfile, readCatalogMaster, runScheduledAutoExtensions, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
+import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, compactActiveTicketScope, compactTargetedTicketScope, compactProfileRules, compactConfigRuleScope, readConfigRule, readScopedCustomerProfile, readCatalogMaster, runScheduledAutoExtensions, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
 import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, maxMediaNormalizedStoreBytes, maxEntityNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
@@ -517,9 +517,10 @@ function denseCapacityFixture(dayCount=250,{castPay=false}={}){
 // were executed over HTTP. The marker is assembled by the actual scoped
 // encoder; each entity is produced by the canonical normalizer. No production
 // data or deployed endpoint participates in this optional stress test.
-async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false,nativeTickets=false,activeTicketMode=false,targetedTicketMode=false,profileRuleMode=false}={}){
+async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false,nativeTickets=false,activeTicketMode=false,targetedTicketMode=false,profileRuleMode=false,targetedConfigRules=false}={}){
   const chronological=[...state.closedDays].reverse();
   const beforeCatalog=targetedTicketMode?{...state,...(profileRuleMode&&{customers:[]}),...Object.fromEntries(['archivedCast','archivedStock','archivedTables'].filter(key=>Object.hasOwn(state,key)).map(key=>[key,[]]))}:state;
+  if(targetedConfigRules)for(const k of ['menuPriceHistory','castRateHistory','calculationRuleHistory','calculationSettings','commissionCampaigns'])delete beforeCatalog[k];
   const noTickets=nativeTickets?{...beforeCatalog,tickets:[]}:beforeCatalog;
   const noSchedule=schedule?{...noTickets,attendances:[],shifts:[]}:noTickets;
   const noAttendance=attendance?{...noSchedule,...(state.staffLabor&&{staffLabor:{...state.staffLabor,attendance:[]}}),...(state.castAttendance&&{castAttendance:[]})}:noSchedule;
@@ -569,6 +570,7 @@ async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventor
         storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeActiveTickets:true});
         if(targetedTicketMode)storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeTargetedTickets:true});
         if(profileRuleMode)storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeProfileRules:true});
+        if(targetedConfigRules)storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeConfigRuleScope:true});
         storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true});
       }else storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeTickets:true});
       const writes=writeNativeTicketRows(db,storeId,storage,null,'1',[]);for(let i=0;i<writes.length;i+=4)await db.batch(writes.slice(i,i+4));
@@ -2001,4 +2003,151 @@ test('V14 migrates an existing V13 customer directory near the former 16 MiB liv
  assert.deepEqual(actual.legacyExtension,target.legacyExtension);assert.deepEqual(actual.bottleKeeps,target.bottleKeeps);
  assert.equal(actual.memo,target.memo);assert.equal(actual.name,target.name);
  t.diagnostic(JSON.stringify({oldLiveBytes:usage.liveBytes,newLiveBytes:r.storage.liveBytes,profileBytes:r.storage.customerProfileBytes,migrationMs:Math.round(performance.now()-start)}));
+});
+
+function v15RuleFixture(count=40){
+ const {state,tomorrow}=v14RuleFixture(),book=state.menuPriceHistory.find(row=>row.menuId==='highball'),future=book.versions[0];
+ const past=state.day.date;
+ const history=Array.from({length:count},(_,i)=>({...future,id:'menu-price-version-'+(i+1),price:book.baselinePrice,effectiveFrom:past,at:future.at-count+i,legacyExtension:{description:'合'.repeat(20000)}}));
+ const futureVersion={...future,id:'menu-price-version-'+(count+1)};
+ const later=businessDate(Date.parse(tomorrow+'T18:00:00+09:00')+86400000);
+ const rejected={...future,id:'menu-price-version-'+(count+2),price:9999,effectiveFrom:later,at:future.at+1};
+ const cancelled={kind:'cancel',id:'menu-price-version-'+(count+3),menuId:'highball',name:future.name,targetId:rejected.id,effectiveFrom:later,appliedDate:book.activatedThrough,at:future.at+2,actor:future.actor,reason:'合成予約の取消',source:'manual'};
+ book.versions=[...history,futureVersion,rejected,cancelled];book.activeVersionId=history.at(-1).id;
+ return {state,tomorrow,later,history,futureVersion,cancelled};
+}
+const v15SeedModes={media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true,schedule:true,nativeTickets:true,activeTicketMode:true,targetedTicketMode:true,profileRuleMode:true};
+
+test('V15 owner-only rule-scope migration and effective-day activation keep every historical row',async t=>{
+ const {state:fixture,tomorrow,later,history,futureVersion,cancelled}=v15RuleFixture(),{sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'V15料金台帳移行')).store.id;
+ const legacy=await seedDenseV3(db,id,fixture,v15SeedModes),before=storeStorageUsage(legacy);
+ assert.ok(before.configRuleBytes>2*1024*1024);assert.equal(before.configRuleMaxBytes,16*1024*1024);
+ const check=await inspectClosedHistory(db,owner,id);assert.equal(check.configRuleScopeEligible,true);
+ await inviteMember(db,owner,id,staff.email,'admin');await listStores(db,staff);
+ const input={operationId:crypto.randomUUID(),expectedRevision:check.revision,reason:'適用日別台帳へ'};
+ await assert.rejects(compactConfigRuleScope(db,staff,id,input),{code:'forbidden'});
+ let r=await compactConfigRuleScope(db,owner,id,input);assert.equal((await compactConfigRuleScope(db,owner,id,input)).revision,r.revision);
+ assert.equal(r.storage.targetedConfigRules,true);assert.equal(r.storage.configRuleMaxBytes,128*1024*1024);
+ assert.ok(verifiedLiveScope(r));assert.equal(storageUsageModel(r.storage)?.targetedConfigRules,true);assert.ok(r.liveScope.omittedFields.includes('settings.rule-history'));
+ assert.equal(r.state.menuPriceHistory[0].versions.length,1);assert.equal(r.state.menuPriceHistory[0].versions[0].id,history.at(-1).id);assert.equal(r.storage.fullStateAvailable,false);
+ const query={section:'menuPriceHistory',recordId:'highball',revision:r.revision};
+ const effective=await readConfigRule(db,owner,id,{...query,effectiveDate:later});assert.equal(effective.value.versionId,futureVersion.id);assert.equal(effective.value.effectiveValue,1800);
+ const early=await readConfigRule(db,owner,id,{...query,effectiveDate:'2000-01-01'});assert.equal(early.value.source,'baseline');assert.equal(early.value.effectiveValue,fixture.menuPriceHistory[0].baselinePrice);
+ const firstPage=(await readConfigRule(db,owner,id,{...query,page:true})).value;assert.equal(firstPage.versions.length,20);assert.equal(firstPage.versions[0].id,cancelled.id);assert.notEqual(firstPage.nextBefore,null);
+ const secondPage=(await readConfigRule(db,owner,id,{...query,page:true,before:firstPage.nextBefore})).value;assert.equal(secondPage.versions.length,20);assert.ok(secondPage.versions.every(v=>!firstPage.versions.some(p=>p.id===v.id)));
+ const filtered=(await readConfigRule(db,owner,id,{...query,page:true,start:later,end:later})).value;assert.equal(filtered.versions.length,2);assert.ok(filtered.versions.every(v=>!v.pending));
+ await assert.rejects(readConfigRule(db,owner,id,{...query,revision:r.revision-1,effectiveDate:later}),{code:'config-rule-stale'});
+ const initialVersionRows=sqlite.prepare('SELECT * FROM np_config_rule_versions WHERE store_id=? ORDER BY section,subject_id,ordinal').all(id);
+ const send=async command=>r=await applyCommand(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true,command});
+ await send({type:'open',date:later,openingCash:10000});assert.equal(r.state.menu.find(row=>row.id==='highball').price,1800);assert.equal(r.state.menuPriceHistory[0].versions[0].id,futureVersion.id);assert.equal(getCalculationSettings(r.state).serviceRateBps,500);assert.equal(r.state.cast.find(row=>row.id==='cast1').commissionOverride.fixed,430);
+ await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=r.state.tickets[0].id;
+ await send({type:'order',ticketId,items:[{menuId:'highball',quantity:1,castIds:['cast1'],optionSelections:[{groupId:'z-group',choiceId:'z-choice'}],expectedUnitPrice:1950}]});
+ assert.equal(r.state.tickets[0].lines.at(-1).price,1950);assert.equal(r.state.tickets[0].lines.at(-1).menuPriceBasis.versionId,futureVersion.id);
+ await send({type:'settle',ticketId,payments:[{method:'cash',amount:quote(r.state,ticketId).remaining}]});await send({type:'depart',ticketId});await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});
+ assert.deepEqual(sqlite.prepare('SELECT * FROM np_config_rule_versions WHERE store_id=? ORDER BY section,subject_id,ordinal').all(id),initialVersionRows);
+ const direct=await readConfigRule(db,owner,id,{section:'menuPriceHistory',recordId:'highball',versionId:history[0].id,revision:r.revision});assert.deepEqual(direct.value,history[0]);
+ assert.deepEqual((await readConfigRule(db,owner,id,{section:'menuPriceHistory',recordId:'highball',versionId:cancelled.id,revision:r.revision})).value,cancelled);
+ const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:1600});
+ assert.deepEqual(restored.sqlite.prepare('SELECT * FROM np_config_rule_versions WHERE store_id=? ORDER BY section,subject_id,ordinal').all(id),initialVersionRows);
+});
+
+test('V15 targeted append and cancellation use canonical version IDs without rewriting older history',async t=>{
+ const {state:fixture,tomorrow,later,history}=v15RuleFixture(),{sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'V15設定追加・取消')).store.id;
+ await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true});
+ const originals=sqlite.prepare('SELECT * FROM np_config_rule_versions WHERE store_id=? ORDER BY section,subject_id,ordinal').all(id);
+ let r=await readState(db,owner,id,undefined,{liveScope:true});assert.ok(verifiedLiveScope(r));assert.ok(r.liveScope.commands.includes('saveMenuPrice'));
+ const send=async (command,operationId=crypto.randomUUID())=>{const input={operationId,expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true,command};r=await applyCommand(db,owner,id,input);return input;};
+ const nextPriceId='menu-price-version-'+(history.length+4);
+ const saved=await send({type:'saveMenuPrice',menuId:'highball',price:2100,effectiveFrom:later,reason:'追加予約'});
+ assert.equal((await applyCommand(db,owner,id,saved)).revision,r.revision);
+ assert.equal((await readConfigRule(db,owner,id,{section:'menuPriceHistory',recordId:'highball',versionId:nextPriceId,revision:r.revision})).value.price,2100);
+ await send({type:'cancelMenuPrice',menuId:'highball',versionId:nextPriceId,reason:'追加予約取消'});
+ const beforeReject=r.revision;
+ await assert.rejects(applyCommand(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true,command:{type:'cancelMenuPrice',menuId:'highball',versionId:nextPriceId,reason:'二重取消'}}),{code:'config-rule-cancel'});
+ assert.equal((await readState(db,owner,id,undefined,{liveScope:true})).revision,beforeReject);
+ await send({type:'saveMenuPrice',menuId:'oolong',price:1234,effectiveFrom:tomorrow,reason:'別商品の予約'});
+ await send({type:'saveCastRateSchedule',castId:'cast1',override:{fixed:800},effectiveFrom:later,reason:'個人歩合予約'});
+ await send({type:'cancelCastRateSchedule',castId:'cast1',versionId:'cast-rate-version-2',reason:'歩合予約取消'});
+ await send({type:'saveCalculationSettings',effectiveFrom:later,settings:{...getCalculationSettings(r.state),serviceRateBps:700},reason:'計算設定予約'});
+ await send({type:'open',date:later,openingCash:10000});
+ assert.equal(r.state.menu.find(row=>row.id==='highball').price,1800);assert.equal(r.state.menu.find(row=>row.id==='oolong').price,1234);
+ assert.equal(r.state.cast.find(row=>row.id==='cast1').commissionOverride.fixed,430);assert.equal(getCalculationSettings(r.state).serviceRateBps,700);
+ for(const row of originals){const restored=sqlite.prepare('SELECT * FROM np_config_rule_versions WHERE store_id=? AND section=? AND subject_id=? AND version_id=?').get(id,row.section,row.subject_id,row.version_id);assert.deepEqual(restored,row);}
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM np_config_rule_versions WHERE store_id=?').get(id).n,originals.length+6);
+ const backup=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:1600});
+ assert.deepEqual(backup.sqlite.prepare('SELECT * FROM np_config_rule_versions WHERE store_id=? ORDER BY section,subject_id,ordinal').all(id),sqlite.prepare('SELECT * FROM np_config_rule_versions WHERE store_id=? ORDER BY section,subject_id,ordinal').all(id));
+});
+
+test('V15 real local D1 rule journal exceeds former sixteen and twenty-four MiB limits with targeted activation, writes and recovery',{skip:process.env.NP_POS_TEST_V15_RULE_D1!=='1'},async t=>{
+ const {state:fixture,tomorrow,later,history,futureVersion}=v15RuleFixture(450),{proxy,db}=await capacityProxy(t),id=(await createStore(db,owner,'V15大容量料金歩合')).store.id;
+ const storage=await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true}),usage=storeStorageUsage(storage);
+ assert.ok(usage.configRuleBytes>maxFullStateBytes);assert.equal(usage.configRuleMaxBytes,128*1024*1024);
+ const root='http://localhost/?'+new URLSearchParams({storeId:id,liveScope:'1'}),timing={},wire={};
+ const call=async(url,opts,key)=>{const start=performance.now(),res=await proxy.dispatchFetch(url,opts),body=await res.text();assert.equal(res.ok,true,body.slice(0,1000));timing[key]=Math.round(performance.now()-start);wire[key]=Buffer.byteLength(body);return JSON.parse(body);};
+ let r=await call(root,{},'floor');assert.ok(verifiedLiveScope(r));assert.equal(storageUsageModel(r.storage)?.targetedConfigRules,true);assert.ok(r.liveScope.omittedFields.includes('settings.rule-history'));assert.equal(r.state.menuPriceHistory[0].versions.length,1);assert.ok(wire.floor<256*1024);
+ const effective=(await readConfigRule(db,owner,id,{section:'menuPriceHistory',recordId:'highball',effectiveDate:later,revision:r.revision})).value;assert.equal(effective.effectiveValue,1800);
+ const firstPage=(await readConfigRule(db,owner,id,{section:'menuPriceHistory',recordId:'highball',page:true,revision:r.revision})).value;assert.equal(firstPage.versions.length,20);assert.notEqual(firstPage.nextBefore,null);
+ const legacy=history[0];assert.deepEqual((await readConfigRule(db,owner,id,{section:'menuPriceHistory',recordId:'highball',versionId:legacy.id,revision:r.revision})).value,legacy);
+ const send=async command=>r=await call(root,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})},command.type);
+ await send({type:'saveMenuPrice',menuId:'highball',price:9999,effectiveFrom:later,reason:'大容量で個別追加'});
+ await send({type:'cancelMenuPrice',menuId:'highball',versionId:'menu-price-version-'+(history.length+4),reason:'個別追加を取消'});
+ await send({type:'open',date:later,openingCash:10000});assert.equal(r.state.menu.find(row=>row.id==='highball').price,1800);assert.equal(r.state.menuPriceHistory[0].versions[0].id,futureVersion.id);
+ await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=r.state.tickets[0].id;
+ await send({type:'order',ticketId,items:[{menuId:'highball',quantity:1,castIds:['cast1'],optionSelections:[{groupId:'z-group',choiceId:'z-choice'}],expectedUnitPrice:1950}]});
+ assert.equal(r.state.tickets[0].lines.at(-1).price,1950);
+ await send({type:'settle',ticketId,payments:[{method:'cash',amount:quote(r.state,ticketId).remaining}]});await send({type:'depart',ticketId});await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});
+ assert.deepEqual((await readConfigRule(db,owner,id,{section:'menuPriceHistory',recordId:'highball',versionId:legacy.id,revision:r.revision})).value,legacy);
+ if(process.env.NP_POS_TEST_V15_RULE_RESTORE==='1'){
+  const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:3500}),recovered=await readState(restored.db,owner,id,undefined,{liveScope:true});
+  assert.deepEqual((await readConfigRule(restored.db,owner,id,{section:'menuPriceHistory',recordId:'highball',versionId:legacy.id,revision:recovered.revision})).value,legacy);
+  assert.equal(restored.sqlite.prepare('SELECT COUNT(*) n FROM np_config_rule_versions WHERE store_id=?').get(id).n,r.storage.configRuleVersionCount);
+ }
+ t.diagnostic(JSON.stringify({ruleBytes:usage.configRuleBytes,liveBytes:usage.liveBytes,versionCount:usage.configRuleVersionCount,timing,wire}));
+});
+
+test('V15 migrates a large V14 price journal without rewriting versions',{skip:process.env.NP_POS_TEST_V15_MIGRATION_D1!=='1'},async t=>{
+ const {state:fixture,history}=v15RuleFixture(210),{db}=await capacityProxy(t),id=(await createStore(db,owner,'V14からV15へ既存料金台帳移行')).store.id;
+ const storage=await seedDenseV3(db,id,fixture,v15SeedModes),usage=storeStorageUsage(storage);assert.ok(usage.configRuleBytes>12*1024*1024&&usage.configRuleBytes<16*1024*1024);
+ const check=await inspectClosedHistory(db,owner,id);assert.equal(check.configRuleScopeEligible,true);
+ const start=performance.now(),r=await compactConfigRuleScope(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:check.revision,reason:'適用日別に移行'});
+ assert.equal(r.storage.configRuleBytes,usage.configRuleBytes);assert.equal(r.storage.configRuleVersionCount,usage.configRuleVersionCount);assert.ok(verifiedLiveScope(r));
+ const actual=(await readConfigRule(db,owner,id,{section:'menuPriceHistory',recordId:'highball',versionId:history[0].id,revision:r.revision})).value;assert.deepEqual(actual,history[0]);
+ t.diagnostic(JSON.stringify({ruleBytes:usage.configRuleBytes,versionCount:usage.configRuleVersionCount,ms:Math.round(performance.now()-start)}));
+});
+
+test('V15 scheduled automatic extension uses the active price without loading old rule versions',async t=>{
+ const fixture=v15RuleFixture(),now=Date.now(),{sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'V15自動延長と料金版')).store.id;
+ const actor={id:owner.uid,label:owner.email,role:'admin'};
+ let state=apply(fixture.state,{type:'saveMenuPrice',menuId:'extend30',price:2400,effectiveFrom:fixture.tomorrow,reason:'自動延長の新料金'},now+10,actor);
+ const version=state.menuPriceHistory.find(row=>row.menuId==='extend30').versions.at(-1);
+ state.autoExtensionSettings={enabled:true,menuId:'extend30',effectiveAt:now-7200000};
+ await seedDenseV3(db,id,state,{...v15SeedModes,targetedConfigRules:true});
+ let r=await readState(db,owner,id,undefined,{liveScope:true});
+ const send=async command=>r=await applyCommand(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true,command});
+ await send({type:'open',date:fixture.tomorrow,openingCash:10000});
+ await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+ const before=sqlite.prepare('SELECT COUNT(*) n FROM np_config_rule_versions WHERE store_id=?').get(id).n;
+ await runScheduledAutoExtensions(db,{now:r.state.tickets[0].endsAt+1000,limit:12});
+ r=await readState(db,owner,id,undefined,{liveScope:true});assert.ok(r.liveScope.omittedFields.includes('settings.rule-history'));
+ const extension=r.state.tickets[0].lines.find(line=>line.menuId==='extend30');assert.ok(extension);assert.equal(extension.price,2400);assert.equal(extension.menuPriceBasis.versionId,version.id);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM np_config_rule_versions WHERE store_id=?').get(id).n,before);
+});
+
+test('V15 creates previously absent rule sections and preserves frozen earlier order prices',async t=>{
+ const {state:fixture,tomorrow,later}=v15RuleFixture(),{db}=memoryDatabase(t),id=(await createStore(db,owner,'V15新設定と確定明細')).store.id;
+ delete fixture.castRateHistory;delete fixture.calculationRuleHistory;delete fixture.calculationSettings;
+ await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true});
+ let r=await readState(db,owner,id,undefined,{liveScope:true});
+ const send=async command=>r=await applyCommand(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true,command});
+ await send({type:'saveCastRateSchedule',castId:'cast1',override:{fixed:550},effectiveFrom:tomorrow,reason:'初めての個別歩合'});
+ await send({type:'saveCalculationSettings',effectiveFrom:tomorrow,settings:{...getCalculationSettings(r.state),serviceRateBps:600},reason:'初めての計算設定予約'});
+ await send({type:'open',date:later,openingCash:10000});
+ assert.equal(r.state.cast.find(row=>row.id==='cast1').commissionOverride.fixed,550);assert.equal(getCalculationSettings(r.state).serviceRateBps,600);
+ await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=r.state.tickets[0].id;
+ const order=price=>({type:'order',ticketId,items:[{menuId:'highball',quantity:1,castIds:['cast1'],optionSelections:[{groupId:'z-group',choiceId:'z-choice'}],expectedUnitPrice:price}]});
+ await send(order(1950));const prior=r.state.tickets[0].lines.at(-1);
+ await send({type:'saveMenuPrice',menuId:'highball',price:2000,effectiveFrom:later,reason:'営業中の新規注文料金変更'});
+ await send(order(2150));
+ const lines=r.state.tickets[0].lines.filter(line=>line.menuId==='highball');
+ assert.equal(lines.length,2);assert.deepEqual(lines[0],prior);assert.equal(lines[1].price,2150);assert.notEqual(lines[0].menuPriceBasis.versionId,lines[1].menuPriceBasis.versionId);
 });

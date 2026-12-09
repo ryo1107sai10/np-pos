@@ -1971,7 +1971,7 @@ export function previewRefundAuthorization(state,action,now=Date.now(),actor=dem
     line:line?{id:line.id,name:line.name,quantity:line.quantity,...(action.refundQuantity!==undefined&&{refundQuantity:result.quantityChange.refundQuantity,remainingQuantity:result.quantityChange.remainingQuantity})}:null,stockReturns,additional:{cashDrawerDelta:summary(copy).expectedCash-summary(state).expectedCash,payrollCorrections:(copy.payrollCorrections??[]).filter(row=>!(state.payrollCorrections??[]).some(old=>old.id===row.id)).map(({id,at,actor,...row})=>row),...(part&&['rows','tenderRows'].includes(action.method)&&{paymentAllocation:result.paymentChange.allocation,paymentReductions:result.paymentChange.reductions,...(result.paymentChange.terminalEvidence&&{paymentTerminalEvidence:result.paymentChange.terminalEvidence})}),...(part&&action.method==='tenderRows'&&{tenderAllocation:result.tenderAllocation,depositReductions:result.depositChange.reductions})}};
 }
 
-export function apply(state, action, now = Date.now(), actor = demoActor) {
+export function apply(state, action, now = Date.now(), actor = demoActor, context = null) {
   const archivedCash=archivedCashCommands.includes(action?.type);
   if(archivedCash){
     assert(actor.role==='admin'&&!actor.profileId,'締め後の入出金訂正には店舗管理者の権限が必要です。');
@@ -1981,7 +1981,7 @@ export function apply(state, action, now = Date.now(), actor = demoActor) {
   assert(roleAllowsCommand(state,actor.role,action,actor.profileId),['saveStaffRate','savePayrollRate'].includes(action.type)
     ? '時給を変更する権限がありません。' : '店舗設定でこの役職には操作が許可されていません。');
   const authenticatedActor = {id:actor.id,label:actor.label,role:actor.role,...(actor.profileId && {profileId:actor.profileId})};
-  const next = reduce(state, action, now, authenticatedActor);
+  const next = reduce(state, action, now, authenticatedActor, context);
   assertTerminalPlanLocks(state,next,action,{quote,fees:getSettlementPaymentFees});
   reconcileCoupons(next,action,now,authenticatedActor);
   invalidateGuestSessions(next,now);
@@ -2087,7 +2087,7 @@ function settleOpenTicket(next,ticket,action,now,actor){
   else delete ticket.individualCheckout;
 }
 
-function reduce(state, action, now, actor) {
+function reduce(state, action, now, actor, context = null) {
   const next = structuredClone(state);
   if(terminalPaymentCommands.includes(action.type)){applyTerminalPaymentCommand(next,action,now,actor,{quote,fees:getSettlementPaymentFees,canWaive:canWaivePaymentFee,createId:prefix=>createId(next,prefix),pause:pauseVisitAutoExtension,resume:resumeVisitAutoExtension});return next;}
   if(refundApprovalCommands.includes(action.type)){applyRefundApproval(next,action,now,actor,{createId:prefix=>createId(next,prefix),preview:previewRefundAuthorization,execute:executeAuthorizedRefund});return next;}
@@ -2229,14 +2229,14 @@ function reduce(state, action, now, actor) {
   }
   if(action.type==='saveMenuPrice'||action.type==='cancelMenuPrice'){
     assert(actor.role==='admin','メニュー料金の変更・予約取消は店舗管理者のみ操作できます。');
-    const minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state,now)),id=createMenuPriceVersionId(next);
+    const minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state,now)),id=context?.menuPriceVersionId??createMenuPriceVersionId(next);
     if(action.type==='saveMenuPrice')recordMenuPrice(next,{menuId:action.menuId,price:action.price,effectiveFrom:action.effectiveFrom,minimumDate,reason:action.reason,actor,at:now,id});
     else cancelMenuPrice(next,{menuId:action.menuId,versionId:action.versionId,reason:action.reason,actor,at:now,id});
     return next;
   }
   if(action.type==='saveCastRateSchedule'||action.type==='cancelCastRateSchedule'){
     assert(actor.role==='admin','個人歩合の変更・予約取消は店舗管理者のみ操作できます。');
-    const minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state,now)),id=createCastRateVersionId(next);
+    const minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state,now)),id=context?.castRateVersionId??createCastRateVersionId(next);
     if(action.type==='saveCastRateSchedule')recordCastRate(next,{castId:action.castId,override:action.override,effectiveFrom:action.effectiveFrom,minimumDate,reason:action.reason,actor,at:now,id});
     else cancelCastRate(next,{castId:action.castId,versionId:action.versionId,reason:action.reason,actor,at:now,id});
     return next;

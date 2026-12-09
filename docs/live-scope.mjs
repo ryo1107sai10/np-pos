@@ -31,7 +31,7 @@ const reportOperations=new Set(['open','close','recordCashMovement','editCashMov
 const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
 const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands,'saveManagedAttendance','reviewCastAttendance','saveShift','removeShift']);
 const todayOnly=new Set([...managerOperations,'approveDiscount','rejectDiscount','setTicketCustomer','setTicketCompanion']);
-const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo','movements','cashMovements.history','payroll.records.history','attendance.history','work-schedule.history','tickets.closed-cache','tickets.completed-history','tickets.active-details','masters.archived-details','customers.profile-details']);
+const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo','movements','cashMovements.history','payroll.records.history','attendance.history','work-schedule.history','tickets.closed-cache','tickets.completed-history','tickets.active-details','masters.archived-details','customers.profile-details','settings.rule-history']);
 const natural=value=>Number.isSafeInteger(value)&&value>=0;
 const activeTicketCommands=new Set(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion']);
 export function verifiedLiveScope(result){
@@ -47,6 +47,7 @@ export function verifiedLiveScope(result){
     ||(['archivedCast','archivedStock','archivedTables'].some(section=>state[section]?.some(row=>row.npMasterStub===true)&&!scope.omittedFields?.includes('masters.archived-details')))
     ||(scope.omittedFields?.includes('masters.archived-details')&&scope.commands.some(type=>(!activeTicketCommands.has(type)&&!(type==='saveCustomer'&&(scope.customerProfileMode===true||scope.omittedFields.includes('customers.profile-details'))))||type==='editTicketLine'))
     ||(scope.customerProfileMode!==undefined&&scope.customerProfileMode!==true)
+    || (scope.omittedFields?.includes('settings.rule-history')&&scope.commands.some(type=>!((activeTicketCommands.has(type)&&type!=='editTicketLine')||['saveCustomer','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule'].includes(type))))
     ||(!scope.omittedFields?.includes('customers.profile-details')&&state.customers?.some(row=>row.npCustomerStub===true))
     ||(scope.omittedFields?.includes('customers.profile-details')&&(!Array.isArray(state.customers)||state.customers.some(row=>row.npCustomerStub===true&&(!row.id||typeof row.name!=='string'||Object.hasOwn(row,'memo')||Object.hasOwn(row,'photo')||Object.hasOwn(row,'bottleKeeps')))))
     ||(!scope.omittedFields?.includes('tickets.active-details')&&state.tickets.some(t=>Object.hasOwn(t,'npTargetStub')||Object.hasOwn(t,'npFloorQuote')))
@@ -84,12 +85,12 @@ export function scopedCommandAllowed(scope,state,command){
   if(['saveMenuPrice','cancelMenuPrice'].includes(command.type)){
     if(scope.role!=='admin'||!validMenuPriceCommand(command)||!state.menu.some(row=>row.id===command.menuId))return false;
     if(command.type==='saveMenuPrice'&&command.effectiveFrom<calculationRuleMinimumDate(state,operationBusinessDate(state)))return false;
-    if(command.type==='cancelMenuPrice'&&!pendingMenuPriceVersions(menuPriceBook(state,command.menuId)).some(row=>row.id===command.versionId))return false;
+    if(command.type==='cancelMenuPrice'&&!scope.omittedFields?.includes('settings.rule-history')&&!pendingMenuPriceVersions(menuPriceBook(state,command.menuId)).some(row=>row.id===command.versionId))return false;
   }
   if(['saveCastRateSchedule','cancelCastRateSchedule'].includes(command.type)){
     if(scope.role!=='admin'||!validCastRateCommand(command)||!state.cast.some(row=>row.id===command.castId))return false;
     if(command.type==='saveCastRateSchedule'&&command.effectiveFrom<calculationRuleMinimumDate(state,operationBusinessDate(state)))return false;
-    if(command.type==='cancelCastRateSchedule'&&!pendingCastRateVersions(castRateBook(state,command.castId)).some(row=>row.id===command.versionId))return false;
+    if(command.type==='cancelCastRateSchedule'&&!scope.omittedFields?.includes('settings.rule-history')&&!pendingCastRateVersions(castRateBook(state,command.castId)).some(row=>row.id===command.versionId))return false;
   }
   // Hardware-confirmed multi-step settlement and names/notes for new customer
   // master records are outside this scoped mutation path.

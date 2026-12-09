@@ -63,15 +63,15 @@ import { formatAutoExtensionCountdown, renderAutoExtensionBadge, renderAutoExten
 import { formatVisitEndCountdown, getVisitEndNotices, recordVisitEndAnnouncements, renderVisitEndNotices, visitEndNoticesKey } from './visit-end-notices.mjs';
 import { canWaivePaymentFee, depositGrossAmount, getCardFee, getCardFeeSettings, getDepositPaymentTerms } from './card-fee.mjs';
 import { getSettlementPaymentFees } from './engine.mjs';
-import { getMonthlyReportSales, getReportDates, getReportPeriod } from './report-period.mjs';
+import { getMonthlyReportSales, getReportDates, getReportPeriod, isReportDate } from './report-period.mjs';
 import { buildDailyReportCsv, buildRegisterCloseCsv } from './report-export.mjs';
 import { buildFreeeCsv, buildFreeeExpenseCsv, getFreeeExpenses, readFreeeExpenseFields, renderFreeeExpenseFields } from './freee-export.mjs';
 import { accountingCsvColumns, accountingCsvEditor, accountingCsvPreview, buildCustomAccountingCsv, readAccountingCsvEditor } from './accounting-csv.mjs';
 import { bindLayoutEditor, commitLayoutFields, floorLayoutStage, handleLayoutEditorAction, layoutAreaTabs, newLayoutDraft, renderLayoutEditor } from './floor-layout.mjs';
 import { renderLayoutTransfer } from './layout-transfer.mjs';
 import { catalogDeletionBlocker, getOrderCategories, getStoreSettings, stockDeletionBlocker } from './store-settings.mjs';
-import {menuPriceBook,effectiveMenuPriceVersions,pendingMenuPriceVersions} from './menu-price-history.mjs';
-import {castRateBook,pendingCastRateVersions} from './cast-rate-history.mjs';
+import {menuPriceBook,effectiveMenuPriceVersions,pendingMenuPriceVersions,menuPriceVersionAt} from './menu-price-history.mjs';
+import {castRateBook,pendingCastRateVersions,castRateVersionAt} from './cast-rate-history.mjs';
 import {castRateFields,castRateLabel,renderCastRateSettings} from './cast-rate-ui.mjs';
 import { commitStoreSettingsEditor, handleStoreSettingsEditorAction, renderStoreSettingsEditor } from './store-settings-editor.mjs';
 import { openBarcodeScanner } from './barcode-scanner.mjs';
@@ -1327,7 +1327,7 @@ function render({ preserveFocus = false } = {}) {
   const splitUsage=storage?.normalizedHistory&&Number.isSafeInteger(storage.liveBytes);
   const capacityBanner = cloudState.store && storage?.warning === true
     ? `<p class="notice" role="status">保存容量が上限に近づいています（全データ ${size(storage.bytes)} / ${size(storage.maxBytes)}${splitUsage?`、営業・設定 ${size(storage.liveBytes)} / ${size(storage.liveMaxBytes)}、締め済み履歴 ${size(storage.normalizedHistoryBytes)} / ${size(storage.historyMaxBytes)} ${storage.mediaNormalized?`、顧客写真 ${size(storage.mediaBytes)} / ${size(storage.mediaMaxBytes)}`:''}${storage.inventoryNormalized?`、在庫履歴 ${size(storage.inventoryBytes)} / ${size(storage.inventoryMaxBytes)}`:''}${storage.typedNormalized?`、入出金履歴 ${size(storage.cashBytes)} / ${size(storage.cashMaxBytes)}`:''}`:''}）。営業データを消さずに管理者へご相談ください。</p>` : '';
-  const scopeBanner=cloudState.liveScope?`<section class="panel" aria-label="営業限定モード"><h3>営業限定モード（履歴は分割取得）</h3><p>営業に必要な最新データを取得しています。対応操作はオンラインで確定できます。締め済み履歴は保持されています。${cloudState.liveScope.omittedFields?.includes('movements')?' 入出庫履歴も独立台帳に保存し、必要なページだけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('cashMovements.history')?' 入出金履歴は営業日単位で取得しています。':''}${cloudState.liveScope.omittedFields?.includes('attendance.history')?' 勤怠は直近・未退勤・確認待ちのみ表示し、履歴の検索と訂正・対象月の給与試算は業務台帳の個別閲覧から行います。':''}${cloudState.liveScope.omittedFields?.includes('masters.archived-details')?' 退役マスターの詳細は対象IDごとに取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.active-details')?' 利用中の卓一覧は要約表示し、選択した伝票の明細だけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.completed-history')?' 退店済み伝票は全件取得せず、売上・決済・レジ残高を独立集計しています。管理者は業務台帳の「本日完了伝票一覧」から明細を選択できます。':''}${cloudState.liveScope.omittedFields?.includes('tickets.closed-cache')?' 締め済みの大容量伝票を別保存しています。履歴から個別に確認でき、開店すると通常営業を再開できます。閉店伝票の一括取得が必要な変更は制限しています。':''}${cloudState.liveScope.omittedFields?.includes('work-schedule.history')?' 日別勤務集計と過去・将来のシフトは業務台帳で対象日を指定して取得できます。':''}${cloudState.liveScope.omittedFields?.includes('payroll.records.history')?' 給与履歴は全件取得せず、締め済み履歴の「業務台帳の個別閲覧」から対象者・月の閲覧と下書き・確定ができます。一部の履歴全量を必要とする操作は制限されます。':''}</p>
+  const scopeBanner=cloudState.liveScope?`<section class="panel" aria-label="営業限定モード"><h3>営業限定モード（履歴は分割取得）</h3><p>営業に必要な最新データを取得しています。対応操作はオンラインで確定できます。締め済み履歴は保持されています。${cloudState.liveScope.omittedFields?.includes('settings.rule-history')?' 料金・歩合は適用中の設定だけを取得します。以前の版と予約の取消は、料金・歩合設定の個別閲覧をご利用ください。':''}${cloudState.liveScope.omittedFields?.includes('movements')?' 入出庫履歴も独立台帳に保存し、必要なページだけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('cashMovements.history')?' 入出金履歴は営業日単位で取得しています。':''}${cloudState.liveScope.omittedFields?.includes('attendance.history')?' 勤怠は直近・未退勤・確認待ちのみ表示し、履歴の検索と訂正・対象月の給与試算は業務台帳の個別閲覧から行います。':''}${cloudState.liveScope.omittedFields?.includes('masters.archived-details')?' 退役マスターの詳細は対象IDごとに取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.active-details')?' 利用中の卓一覧は要約表示し、選択した伝票の明細だけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.completed-history')?' 退店済み伝票は全件取得せず、売上・決済・レジ残高を独立集計しています。管理者は業務台帳の「本日完了伝票一覧」から明細を選択できます。':''}${cloudState.liveScope.omittedFields?.includes('tickets.closed-cache')?' 締め済みの大容量伝票を別保存しています。履歴から個別に確認でき、開店すると通常営業を再開できます。閉店伝票の一括取得が必要な変更は制限しています。':''}${cloudState.liveScope.omittedFields?.includes('work-schedule.history')?' 日別勤務集計と過去・将来のシフトは業務台帳で対象日を指定して取得できます。':''}${cloudState.liveScope.omittedFields?.includes('payroll.records.history')?' 給与履歴は全件取得せず、締め済み履歴の「業務台帳の個別閲覧」から対象者・月の閲覧と下書き・確定ができます。一部の履歴全量を必要とする操作は制限されます。':''}</p>
     ${cloudState.status==='synced'?'<p class="form-hint">端末PINを設定すると、通信断の際に通常注文を送信待ちとして保持できます。</p>':`<p class="notice" role="status">表示は最後に取得した保存版です。${cloudState.scopedOfflineReady&&navigator.onLine===false?'通常注文のみ送信待ちに保存できます。売上・在庫・会計の確定は再接続後です。':'同期が完了するまで営業操作はできません。'}</p>`}
     ${cloudState.coldOffline?'':`<div class="actions">${page==='floor'&&canOpenPage('reports')?button('本営業日の日報','navigate',{id:'reports',glyph:'chart',tone:'primary'}):''}${button('締め済み履歴を分割表示','archive-open',{glyph:'history'})}${page==='floor'?button('締め済み期間集計','archive-open-period',{glyph:'calendar',tone:'primary'}):''}${currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.liveScope?.omittedFields?.includes('payroll.records.history')?button('日付指定の給与集計','archive-payroll-range-open',{glyph:'calendar'}):''}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'})}</div>`}</section>`:'';
   const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + scopeBanner + offlineRestartNotice();
@@ -2467,38 +2467,72 @@ async function loadMasterCatalogLookup(){
  finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
 }
 const configRuleLabels={menuPriceHistory:'商品料金履歴',castRateHistory:'キャスト歩合履歴',calculationRuleHistory:'会計計算ルール履歴',calculationSettings:'現行の会計計算ルール',commissionCampaigns:'歩合キャンペーン'};
+const configHistorySections=['menuPriceHistory','castRateHistory','calculationRuleHistory'];
 function renderConfigRuleLookup(active){
  if(cloudState.store&&!cloudState.storage?.configRuleMode&&!active.capacity?.configRuleMode)return '';
- const model=active.ruleLookup??{},section=model.section??'calculationSettings';
- const options=Object.entries(configRuleLabels).map(([key,label])=>`<option value="${key}"${key===section?' selected':''}>${label}</option>`).join('');
- const value=model.value,result=value?`<p role="status">設定ID：${escape(model.recordId)}${model.versionId?' ／ 版ID：'+escape(model.versionId):''}</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;">${escape(JSON.stringify(value,null,2))}</pre>`:model.searched?'<p role="status">対象の設定が見つかりません。</p>':'';
- return `<section class="panel" aria-label="料金・歩合設定の個別閲覧" style="margin-top:12px"><h3>料金・歩合設定の個別閲覧（V14）</h3><p class="form-hint">商品ID・キャストID・キャンペーンIDで指定します。会計計算ルールは store を指定してください。履歴の版IDを指定するとその版だけを読み込みます。</p><div class="form-grid"><label class="field"><span>設定の種類</span><select name="ruleSection">${options}</select></label><label class="field"><span>設定ID</span><input name="ruleRecordId" maxlength="256" value="${escape(model.recordId??'store')}" placeholder="例：store または highball"></label><label class="field"><span>版ID（任意）</span><input name="ruleVersionId" maxlength="256" value="${escape(model.versionId??'')}"></label></div><div class="actions">${button('設定を検索','archive-rule-search',{tone:'primary',disabled:active.loading})}</div>${model.error?`<p class="notice" role="alert">${escape(model.error)}</p>`:''}${result}</section>`;
+ const model=active.ruleLookup??{},section=model.section??'calculationSettings',options=Object.entries(configRuleLabels).map(([key,label])=>`<option value="${key}"${key===section?' selected':''}>${label}</option>`).join('');
+ const value=model.value;
+ const canCancel=type=>permittedAction(type==='menuPriceHistory'?'menu-price-cancel':'cast-rate-cancel');
+ let result=value?`<p role="status">設定ID：${escape(model.recordId)}${model.versionId?' ／ 版ID：'+escape(model.versionId):''}${model.effectiveDate?' ／ 適用営業日：'+escape(model.effectiveDate):''}</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;">${escape(JSON.stringify(value,null,2))}</pre>`:model.searched?'<p role="status">対象の設定が見つかりません。</p>':'';
+ if(model.page&&value){
+  const rows=value.versions??[],pending=rows.some(r=>r.pending)&&(section==='menuPriceHistory'||section==='castRateHistory')&&canCancel(section);
+  result=`<p role="status">設定ID：${escape(model.recordId)} ／ ${rows.length}件を表示</p>${pending?`<label class="field"><span>予約取消理由（取消時必須）</span><input name="ruleCancelReason" maxlength="120" placeholder="例：予定変更"></label>`:''}${rows.map(r=>`<div class="payroll-edit-section" style="overflow-wrap:anywhere"><strong>${escape(r.effectiveFrom)} ｜ ${r.kind==='cancel'?'取消記録':r.pending?'未適用予約':'履歴'}</strong><p class="field-help">${escape(r.id)} ｜ ${escape(r.reason??'')}</p><div class="actions">${button('版の詳細','archive-rule-version',{id:r.id,tone:'quiet'})}${pending&&r.pending?button('予約を取り消す','archive-rule-cancel',{id:r.id,tone:'quiet'}):''}</div></div>`).join('')||'<p class="notice">対象期間の履歴がありません。</p>'}${value.nextBefore!==null?button('次の20件','archive-rule-next',{tone:'quiet'}):''}`;
+ }
+ return `<section class="panel" aria-label="料金・歩合設定の個別閲覧" style="margin-top:12px"><h3>料金・歩合設定の個別閲覧（V15）</h3><p class="form-hint">商品ID・キャストID・キャンペーンIDで指定します。会計計算ルールは store を指定してください。版IDまたは適用営業日を指定すると、該当する設定だけを読み込みます。</p><div class="form-grid"><label class="field"><span>設定の種類</span><select name="ruleSection">${options}</select></label><label class="field"><span>設定ID</span><input name="ruleRecordId" maxlength="256" value="${escape(model.recordId??'store')}" placeholder="例：store または highball"></label><label class="field"><span>版ID（任意）</span><input name="ruleVersionId" maxlength="256" value="${escape(model.versionId??'')}"></label><label class="field"><span>適用営業日（任意）</span><input type="date" name="ruleEffectiveDate" value="${escape(model.effectiveDate??'')}"></label></div><div class="actions">${button('設定を検索','archive-rule-search',{tone:'primary',disabled:active.loading})}</div><div class="form-grid"><label class="field"><span>履歴開始日（任意）</span><input type="date" name="ruleStart" value="${escape(model.start??'')}"></label><label class="field"><span>履歴終了日（任意）</span><input type="date" name="ruleEnd" value="${escape(model.end??'')}"></label></div><div class="actions">${button('設定履歴を一覧','archive-rule-page',{tone:'quiet',disabled:active.loading})}</div>${model.error?`<p class="notice" role="alert">${escape(model.error)}</p>`:''}${result}</section>`;
 }
-async function loadConfigRuleLookup(){
+async function loadConfigRuleLookup({page=false,next=false,versionOverride=null}={}){
  const active=modal;if(active?.type!=='archive-history'||active.loading||!permittedAction('archive-search'))return;
- const section=dialog.querySelector('[name=ruleSection]')?.value,recordId=dialog.querySelector('[name=ruleRecordId]')?.value.trim(),versionId=dialog.querySelector('[name=ruleVersionId]')?.value.trim()||null;
- if(!Object.hasOwn(configRuleLabels,section)||!recordId){active.ruleLookup={section,recordId,versionId,error:'設定の種類とIDを入力してください。'};paintDialog();return;}
- active.loading=true;active.ruleLookup={section,recordId,versionId};
+ const prev=active.ruleLookup??{},get=name=>dialog.querySelector('[name='+name+']')?.value.trim()||null;
+ const section=next||versionOverride?prev.section:get('ruleSection'),recordId=next||versionOverride?prev.recordId:get('ruleRecordId');
+ const versionId=page?null:versionOverride??get('ruleVersionId'),effectiveDate=page||versionOverride?null:get('ruleEffectiveDate');
+ const start=page?(next?prev.start:get('ruleStart')):null,end=page?(next?prev.end:get('ruleEnd')):null;
+ const before=next?prev.value?.nextBefore??null:null,query={section,recordId,versionId,effectiveDate,page,start,end,before};
+ if(!Object.hasOwn(configRuleLabels,section)||!recordId||versionId&&effectiveDate||(page||effectiveDate)&&!configHistorySections.includes(section)||effectiveDate&&!isReportDate(effectiveDate)||start&&!isReportDate(start)||end&&!isReportDate(end)||start&&end&&start>end){
+  active.ruleLookup={...query,error:'設定の種類・ID・期間を確認してください。版IDと適用日はどちらか一方を指定します。'};paintDialog();return;
+ }
+ active.loading=true;active.ruleLookup=query;
  try{
   let value;
-  if(cloudState.store)value=(await cloud.readConfigRule({section,recordId,versionId,revision:cloudState.revision})).value;
-  else{const book=section==='calculationSettings'?recordId==='store'?getCalculationSettings(state):null:section==='calculationRuleHistory'?recordId==='store'?state[section]:null:(state[section]??[]).find(row=>(row.menuId??row.castId??row.id)===recordId);value=versionId?book?.versions?.find(row=>row.id===versionId)??null:book??null;}
-  if(modal===active)active.ruleLookup={section,recordId,versionId,value,searched:true};
- }catch(error){if(modal===active)active.ruleLookup={section,recordId,versionId,error:error.message};}
+  const revision=cloudState.revision;
+  if(cloudState.store)value=(await cloud.readConfigRule({...query,revision})).value;
+  else{
+   const book=section==='calculationSettings'?recordId==='store'?getCalculationSettings(state):null:section==='calculationRuleHistory'?recordId==='store'?state[section]:null:(state[section]??[]).find(row=>(row.menuId??row.castId??row.id)===recordId);
+   if(page){
+    const pending=new Set((section==='menuPriceHistory'?pendingMenuPriceVersions(book):section==='castRateHistory'?pendingCastRateVersions(book):[]).map(r=>r.id));
+    const rows=(book?.versions??[]).map((r,ordinal)=>({id:r.id,ordinal,kind:r.kind??'calculation',effectiveFrom:r.effectiveFrom,at:r.at,name:r.name,reason:r.reason,pending:pending.has(r.id)})).filter(r=>(!start||r.effectiveFrom>=start)&&(!end||r.effectiveFrom<=end)&&(before===null||r.ordinal<before)).reverse();
+    const versions=rows.slice(0,20);value={versions,nextBefore:rows.length>20?versions.at(-1).ordinal:null,start,end,before};
+   }else if(effectiveDate&&book){
+    const version=section==='menuPriceHistory'?menuPriceVersionAt(book,effectiveDate):section==='castRateHistory'?castRateVersionAt(book,effectiveDate):calculationRuleAt(book,effectiveDate);
+    const effectiveValue=version?(section==='menuPriceHistory'?version.price:section==='castRateHistory'?version.override:version.settings):(section==='menuPriceHistory'?book.baselinePrice:book.baseline);
+    value={effectiveDate,source:version?'version':'baseline',versionId:version?.id??null,effectiveValue,version:version??null};
+   }else value=versionId?book?.versions?.find(row=>row.id===versionId)??null:book??null;
+  }
+  if(modal===active)active.ruleLookup={...query,value,searched:true,revision};
+ }catch(error){if(modal===active)active.ruleLookup={...query,error:error.message};}
  finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
 }
+async function cancelConfigRuleFromPage(versionId){
+ const active=modal,model=active?.ruleLookup;
+ if(active?.type!=='archive-history'||!model?.page||!model.value?.versions?.some(r=>r.id===versionId&&r.pending)||active.loading||!['menuPriceHistory','castRateHistory'].includes(model.section)||cloudState.store&&model.revision!==cloudState.revision)return;
+ const menu=model.section==='menuPriceHistory';
+ if(!permittedAction(menu?'menu-price-cancel':'cast-rate-cancel'))return;
+ const reason=dialog.querySelector('[name=ruleCancelReason]')?.value.trim();
+ if(!reason||reason.length>120){model.error='取消理由を120文字以内で入力してください。';paintDialog();return;}
+ if(!window.confirm('この未適用予約を取り消しますか？ 過去の伝票・歩合は変更しません。'))return;
+ await commit(menu?{type:'cancelMenuPrice',menuId:model.recordId,versionId,reason}:{type:'cancelCastRateSchedule',castId:model.recordId,versionId,reason},'設定の予約を取り消しました。');
+}
 async function compactStorageFromArchive(kind){
-  const media=kind==='media',entities=kind==='entities',inventory=kind==='inventory',operational=kind==='operational',relations=kind==='relations',attendance=kind==='attendance',schedule=kind==='schedule',tickets=kind==='tickets',activeTickets=kind==='active-tickets',targetedTickets=kind==='targeted-tickets',profileRules=kind==='profile-rules';
-  const active=modal;if(active?.type!=='archive-history'||active.loading||!cloudState.store||cloudState.status!=='synced'||cloudState.pending||!(profileRules?active.capacity?.profileRuleEligible:targetedTickets?active.capacity?.targetedTicketEligible:activeTickets?active.capacity?.activeTicketEligible:tickets?active.capacity?.ticketEligible:schedule?active.capacity?.scheduleEligible:attendance?active.capacity?.attendanceEligible:relations?active.capacity?.relationsEligible:operational?active.capacity?.typedEligible:entities?active.capacity?.entityEligible:media?active.capacity?.mediaEligible:inventory?active.capacity?.inventoryEligible:active.capacity?.eligible)||!permittedAction('archive-search'))return;
-  const reason=dialog.querySelector(profileRules?'[name=profileRuleCompactionReason]':targetedTickets?'[name=targetedTicketCompactionReason]':activeTickets?'[name=activeTicketCompactionReason]':tickets?'[name=ticketCompactionReason]':schedule?'[name=scheduleCompactionReason]':attendance?'[name=attendanceCompactionReason]':relations?'[name=relationsCompactionReason]':operational?'[name=operationalCompactionReason]':entities?'[name=entityCompactionReason]':media?'[name=mediaCompactionReason]':inventory?'[name=inventoryCompactionReason]':'[name=historyCompactionReason]')?.value.trim()??'';
+  const media=kind==='media',entities=kind==='entities',inventory=kind==='inventory',operational=kind==='operational',relations=kind==='relations',attendance=kind==='attendance',schedule=kind==='schedule',tickets=kind==='tickets',activeTickets=kind==='active-tickets',targetedTickets=kind==='targeted-tickets',profileRules=kind==='profile-rules',configScope=kind==='config-rule-scope';
+  const active=modal;if(active?.type!=='archive-history'||active.loading||!cloudState.store||cloudState.status!=='synced'||cloudState.pending||!(configScope?active.capacity?.configRuleScopeEligible:profileRules?active.capacity?.profileRuleEligible:targetedTickets?active.capacity?.targetedTicketEligible:activeTickets?active.capacity?.activeTicketEligible:tickets?active.capacity?.ticketEligible:schedule?active.capacity?.scheduleEligible:attendance?active.capacity?.attendanceEligible:relations?active.capacity?.relationsEligible:operational?active.capacity?.typedEligible:entities?active.capacity?.entityEligible:media?active.capacity?.mediaEligible:inventory?active.capacity?.inventoryEligible:active.capacity?.eligible)||!permittedAction('archive-search'))return;
+  const reason=dialog.querySelector(configScope?'[name=configRuleScopeReason]':profileRules?'[name=profileRuleCompactionReason]':targetedTickets?'[name=targetedTicketCompactionReason]':activeTickets?'[name=activeTicketCompactionReason]':tickets?'[name=ticketCompactionReason]':schedule?'[name=scheduleCompactionReason]':attendance?'[name=attendanceCompactionReason]':relations?'[name=relationsCompactionReason]':operational?'[name=operationalCompactionReason]':entities?'[name=entityCompactionReason]':media?'[name=mediaCompactionReason]':inventory?'[name=inventoryCompactionReason]':'[name=historyCompactionReason]')?.value.trim()??'';
   if(!reason||reason.length>300){active.capacityError='切替理由を300文字以内で入力してください。';paintDialog();return;}
   const revision=active.capacity.revision;
   if(revision!==cloudState.revision){active.capacityError='保存番号が更新されました。保存方式の事前確認を再実行してください。';paintDialog();return;}
-  const title=profileRules?'V14顧客・商品設定台帳':targetedTickets?'V13利用中の対象伝票台帳':activeTickets?'V12対象伝票台帳':tickets?'V11営業伝票専用台帳':schedule?'V10日別勤務・シフト台帳':attendance?'V9勤怠台帳':relations?'V8関連レコード':operational?'業務台帳':entities?'個別レコード':media?'顧客写真':inventory?'在庫台帳':'締め済み履歴';
+  const title=configScope?'V15料金・歩合の適用日別台帳':profileRules?'V14顧客・商品設定台帳':targetedTickets?'V13利用中の対象伝票台帳':activeTickets?'V12対象伝票台帳':tickets?'V11営業伝票専用台帳':schedule?'V10日別勤務・シフト台帳':attendance?'V9勤怠台帳':relations?'V8関連レコード':operational?'業務台帳':entities?'個別レコード':media?'顧客写真':inventory?'在庫台帳':'締め済み履歴';
   if(!window.confirm(`全端末を最新版に更新し、独立バックアップを確認しましたか？ ${title}の保存方式を切り替えます。`))return;
   const attempt=active.mediaAttempt?.kind===kind&&active.mediaAttempt.revision===revision&&active.mediaAttempt.reason===reason?active.mediaAttempt:{kind,revision,reason,operationId:crypto.randomUUID()};
   active.mediaAttempt=attempt;active.loading=true;active.capacityError='';paintDialog();
-  try{await (profileRules?cloud.compactProfileRules:targetedTickets?cloud.compactTargetedTicketScope:activeTickets?cloud.compactActiveTicketScope:tickets?cloud.compactNativeTickets:schedule?cloud.compactWorkSchedule:attendance?cloud.compactAttendanceLedger:relations?cloud.compactOperationalRelations:operational?cloud.compactOperationalLedger:entities?cloud.compactStateEntities:media?cloud.compactCustomerMedia:inventory?cloud.compactInventoryLedger:cloud.compactClosedHistory)({expectedRevision:revision,reason,operationId:attempt.operationId});
+  try{await (configScope?cloud.compactConfigRuleScope:profileRules?cloud.compactProfileRules:targetedTickets?cloud.compactTargetedTicketScope:activeTickets?cloud.compactActiveTicketScope:tickets?cloud.compactNativeTickets:schedule?cloud.compactWorkSchedule:attendance?cloud.compactAttendanceLedger:relations?cloud.compactOperationalRelations:operational?cloud.compactOperationalLedger:entities?cloud.compactStateEntities:media?cloud.compactCustomerMedia:inventory?cloud.compactInventoryLedger:cloud.compactClosedHistory)({expectedRevision:revision,reason,operationId:attempt.operationId});
     if(modal===active&&dialog.open){active.capacity=await cloud.inspectClosedHistory();active.mediaAttempt=null;toast(`${title}の保存方式を切り替えました。`);}}
   catch(error){if(modal===active&&dialog.open)active.capacityError=`${error.message}　保存方式の事前確認から現在の状態を確認してください。`;}
   finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
@@ -3212,7 +3246,7 @@ function paintDialog(layoutFileInput) {
     }
     case 'cast-rate-settings':
       modal.rateCastId=state.cast.some(row=>row.id===modal.rateCastId)||castRateBook(state,modal.rateCastId)?modal.rateCastId:state.cast[0]?.id??state.castRateHistory?.[0]?.castId;
-      present('適用日別のキャスト歩合',renderCastRateSettings(state,modal,{escape,label,button,operationReason,permittedAction}),state.cast.some(row=>row.id===modal.rateCastId)?'個人歩合の適用日を保存':null,{style:'ops-modal'});return;
+      present('適用日別のキャスト歩合',renderCastRateSettings(state,modal,{escape,label,button,operationReason,permittedAction,historyOmitted:cloudState.liveScope?.omittedFields?.includes('settings.rule-history')}),state.cast.some(row=>row.id===modal.rateCastId)?'個人歩合の適用日を保存':null,{style:'ops-modal'});return;
     case 'cast-rate-cancel': {
       const person=state.cast.find(row=>row.id===modal.rateCastId),row=pendingCastRateVersions(castRateBook(state,modal.rateCastId)).find(row=>row.id===modal.rateVersionId);
       if(!person||!row){present('個人歩合の予約取消','<p class="form-copy">対象の未適用予約が更新されています。</p>',null);return;}
@@ -4710,7 +4744,7 @@ function renderBillingSettings(tab) {
 
 function renderMenuPriceSettings(){
   const item=state.menu.find(row=>row.id===modal.priceMenuId),minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state));
-  const book=menuPriceBook(state,modal.priceMenuId),selectable=[...state.menu,...(state.menuPriceHistory??[]).filter(book=>!state.menu.some(item=>item.id===book.menuId)).map(book=>({id:book.menuId,name:book.versions.at(-1).name,category:'削除済み',archived:true}))];
+  const book=menuPriceBook(state,modal.priceMenuId),selectable=[...state.menu,...(state.menuPriceHistory??[]).filter(book=>!state.menu.some(item=>item.id===book.menuId)).map(book=>({id:book.menuId,name:book.versions.at(-1)?.name??book.menuId,category:'削除済み',archived:true}))];
   if(!item&&!book)return '<p class="notice">メニューを先に登録してください。</p>';
   const effective=effectiveMenuPriceVersions(book),pending=new Set(pendingMenuPriceVersions(book).map(row=>row.id)),latest=new Set(effective.map(row=>row.id)),cancelled=new Set((book?.versions??[]).filter(row=>row.kind==='cancel').map(row=>row.targetId));
   const limit=modal.priceHistoryLimit??50,versions=[...(book?.versions??[])].reverse(),rows=versions.slice(0,limit).map(row=>{
@@ -4723,7 +4757,7 @@ function renderMenuPriceSettings(){
     ${label('適用開始営業日',`<input type="date" name="priceScheduleDate" min="${escape(minimumDate)}" value="${escape(modal.priceDraft?.date??minimumDate)}" required>`)}
     ${label('新しい基準料金（円）',`<input type="number" name="priceScheduleAmount" min="0" max="100000000" step="1" inputmode="numeric" value="${escape(modal.priceDraft?.price??item.price)}" required>`)}
     ${operationReason({title:'料金変更・予約理由'})}`:'<p class="ops-highlight">削除済みメニューの履歴です。新たな料金変更は登録できません。</p>'}
-    <section class="payroll-edit-section"><h3>このメニューの料金変更履歴</h3><p class="field-help">同日の版は新しいものが有効になります。未適用の予約は取り消せます。同日差替前の版は復活しません。正の料金を適用した商品はレシートに印字されます。</p>${book?`<p class="field-help">記録開始時の基準料金：${yen(book.baselinePrice)}</p>`:''}${rows||'<p class="field-help">まだ料金の変更履歴はありません。</p>'}${versions.length>limit?button('さらに履歴を表示','menu-price-history-more',{tone:'quiet'}):''}</section>`;
+    <section class="payroll-edit-section"><h3>このメニューの料金変更履歴</h3>${cloudState.liveScope?.omittedFields?.includes('settings.rule-history')?'<p class="notice">ここには現在の適用版のみ表示します。過去の版・予約は「締め済み履歴を分割表示」の料金・歩合設定の個別閲覧から確認できます。</p>':''}<p class="field-help">同日の版は新しいものが有効になります。未適用の予約は取り消せます。同日差替前の版は復活しません。正の料金を適用した商品はレシートに印字されます。</p>${book?`<p class="field-help">記録開始時の基準料金：${yen(book.baselinePrice)}</p>`:''}${rows||'<p class="field-help">まだ料金の変更履歴はありません。</p>'}${versions.length>limit?button('さらに履歴を表示','menu-price-history-more',{tone:'quiet'}):''}</section>`;
 }
 function renderCalculationSettings() {
   const settings = getCalculationSettings(state),minimumDate=calculationRuleMinimumDate(state,operationBusinessDate(state)),history=state.calculationRuleHistory;
@@ -4766,7 +4800,7 @@ function renderCalculationSettings() {
     <p class="field-help">明細ごとの調整は、管理者が理由を入力して新規注文や会計前の明細に適用します。</p>
     <details class="payroll-edit-section"><summary>複数キャストに分ける場合の端数設定</summary>
       <p class="field-help">丸めはキャストごとの成績に適用します。お客様の会計額と商品の入出庫数は変わりません。</p>${shareRules}</details>
-      ${operationReason({title:'計算設定の変更・予約理由'})}<section class="payroll-edit-section"><h3>適用日と変更履歴</h3><p class="field-help">初期値は記録開始時の設定です。過去の伝票はそれぞれ保存した元の計算条件を使います。予約を変更するには同じ適用日で新たに設定を保存します。</p>${historyRows||'<p class="field-help">まだ適用日付きの記録がありません。</p>'}</section>`;
+      ${operationReason({title:'計算設定の変更・予約理由'})}<section class="payroll-edit-section"><h3>適用日と変更履歴</h3><p class="field-help">初期値は記録開始時の設定です。過去の伝票はそれぞれ保存した元の計算条件を使います。予約を変更するには同じ適用日で新たに設定を保存します。</p>${cloudState.liveScope?.omittedFields?.includes('settings.rule-history')?'<p class="notice">適用中の版のみ表示しています。過去と予約は料金・歩合設定の個別閲覧で確認できます。</p>':''}${historyRows||'<p class="field-help">まだ適用日付きの記録がありません。</p>'}</section>`;
 }
 
 function renderPayment(entry,index) {
@@ -5222,6 +5256,9 @@ function clickAction(target) {
   }
   if(action.startsWith('archive-')&&modal?.type==='archive-history'&&!modal.loading){
     if(action==='archive-rule-search'){void loadConfigRuleLookup();return;}
+    if(action==='archive-rule-page'||action==='archive-rule-next'){void loadConfigRuleLookup({page:true,next:action==='archive-rule-next'});return;}
+    if(action==='archive-rule-version'){void loadConfigRuleLookup({versionOverride:id});return;}
+    if(action==='archive-rule-cancel'){void cancelConfigRuleFromPage(id);return;}
     if(action==='archive-master-search'){void loadMasterCatalogLookup();return;}
     const result=modal.result;
     if(action==='archive-storage-check'){void inspectArchiveCapacity();return;}
@@ -5233,7 +5270,7 @@ function clickAction(target) {
       modal.operational={...model,kind:action==='archive-completed-lines'?'line':'payment',target:id,recordId:'',after:null,result:null,error:''};paintDialog();void loadOperationalLookup(false);return;
     }
     if(action==='archive-operational-search'||action==='archive-operational-next'||action==='archive-operational-example'){void loadOperationalLookup(action==='archive-operational-next',action==='archive-operational-example'?id:null);return;}
-    if(['archive-profile-rules-compact','archive-targeted-tickets-compact','archive-media-compact','archive-history-compact','archive-entities-compact','archive-inventory-compact','archive-operational-compact','archive-relations-compact','archive-attendance-compact','archive-schedule-compact','archive-tickets-compact','archive-active-tickets-compact'].includes(action)){void compactStorageFromArchive(action==='archive-profile-rules-compact'?'profile-rules':action==='archive-targeted-tickets-compact'?'targeted-tickets':action==='archive-active-tickets-compact'?'active-tickets':action==='archive-tickets-compact'?'tickets':action==='archive-schedule-compact'?'schedule':action==='archive-attendance-compact'?'attendance':action==='archive-relations-compact'?'relations':action==='archive-operational-compact'?'operational':action==='archive-entities-compact'?'entities':action==='archive-media-compact'?'media':action==='archive-inventory-compact'?'inventory':'history');return;}
+    if(['archive-config-rule-scope-compact','archive-profile-rules-compact','archive-targeted-tickets-compact','archive-media-compact','archive-history-compact','archive-entities-compact','archive-inventory-compact','archive-operational-compact','archive-relations-compact','archive-attendance-compact','archive-schedule-compact','archive-tickets-compact','archive-active-tickets-compact'].includes(action)){void compactStorageFromArchive(action==='archive-config-rule-scope-compact'?'config-rule-scope':action==='archive-profile-rules-compact'?'profile-rules':action==='archive-targeted-tickets-compact'?'targeted-tickets':action==='archive-active-tickets-compact'?'active-tickets':action==='archive-tickets-compact'?'tickets':action==='archive-schedule-compact'?'schedule':action==='archive-attendance-compact'?'attendance':action==='archive-relations-compact'?'relations':action==='archive-operational-compact'?'operational':action==='archive-entities-compact'?'entities':action==='archive-media-compact'?'media':action==='archive-inventory-compact'?'inventory':'history');return;}
     if(action==='archive-period'){
       const start=dialog.querySelector('[name="archiveStart"]')?.value||'',end=dialog.querySelector('[name="archiveEnd"]')?.value||'';
       void loadArchivePeriod(start,end);return;

@@ -6,7 +6,9 @@ export const nativeTicketManifestPrefix='NP-POS-SECTIONS-VB\n';
 export const activeTicketManifestPrefix='NP-POS-SECTIONS-VC\n';
 export const targetedTicketManifestPrefix='NP-POS-SECTIONS-VD\n';
 export const profileRuleManifestPrefix='NP-POS-SECTIONS-VE\n';
-export const isProfileRuleManifest=value=>typeof value==='string'&&value.startsWith(profileRuleManifestPrefix);
+export const targetedConfigRuleManifestPrefix='NP-POS-SECTIONS-VF\n';
+export const isTargetedConfigRuleManifest=value=>typeof value==='string'&&value.startsWith(targetedConfigRuleManifestPrefix);
+export const isProfileRuleManifest=value=>typeof value==='string'&&(value.startsWith(profileRuleManifestPrefix)||isTargetedConfigRuleManifest(value));
 export const isTargetedTicketManifest=value=>typeof value==='string'&&(value.startsWith(targetedTicketManifestPrefix)||isProfileRuleManifest(value));
 export const isActiveTicketManifest=value=>typeof value==='string'&&(value.startsWith(activeTicketManifestPrefix)||isTargetedTicketManifest(value));
 export const isNativeTicketManifest=value=>typeof value==='string'&&(value.startsWith(nativeTicketManifestPrefix)||isActiveTicketManifest(value));
@@ -170,11 +172,11 @@ export function nativeTicketEntryFromManifest(manifest){
  let entries;try{entries=JSON.parse(manifest.slice(nativeTicketManifestPrefix.length)).entries.filter(entry=>entry.external==='live-ticket-ledger');}catch{throw fail();}
  if(entries.length!==1||!validNativeTicketEntry(entries[0])||Boolean(entries[0].active)!==isActiveTicketManifest(manifest)||Boolean(entries[0].targeted)!==isTargetedTicketManifest(manifest))throw fail();return entries[0];
 }
-export const nativeTicketOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10)) AND json_valid(${metadata}) THEN
+export const nativeTicketOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10)) AND json_valid(${metadata}) THEN
  CASE WHEN EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='closed' AND json_extract(value,'$.bytes')>=${closedTicketOmissionThreshold}) THEN 1
- WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10)) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.active.recordBytes')+MAX(0,json_extract(value,'$.active.ticketCount')-1)+2>=${targetedTicketThreshold}) THEN 3
- WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10)) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.bytes')>=${activeTicketOmissionThreshold} AND json_extract(value,'$.ticketCount')>json_extract(value,'$.active.ticketCount')) THEN 2 ELSE 0 END ELSE 0 END`;
-export const nativeTicketBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10)))`;
+ WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10)) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.active.recordBytes')+MAX(0,json_extract(value,'$.active.ticketCount')-1)+2>=${targetedTicketThreshold}) THEN 3
+ WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10)) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.bytes')>=${activeTicketOmissionThreshold} AND json_extract(value,'$.ticketCount')>json_extract(value,'$.active.ticketCount')) THEN 2 ELSE 0 END ELSE 0 END`;
+export const nativeTicketBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10)))`;
 const canOmit=entry=>entry?.dayStatus==='closed'&&entry.bytes>=closedTicketOmissionThreshold;
 export function encodeNativeTickets(values,day,previous,{reset=false,activeMode=false,activate=false,targeted=false,activateTargeted=false}={}){
  if(!Array.isArray(values))throw unsupported();
@@ -240,7 +242,7 @@ export function decodeNativeTickets(entry,raw,{omitted=false,singleTicketId=null
   return rows;
  }catch(error){if(error?.code==='native-ticket-incomplete')throw error;throw fail();}
 }
-const marker=alias=>`EXISTS(SELECT 1 FROM np_state_chunks c WHERE c.store_id=${alias}.id AND c.position=0 AND substr(c.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10)))`;
+const marker=alias=>`EXISTS(SELECT 1 FROM np_state_chunks c WHERE c.store_id=${alias}.id AND c.position=0 AND substr(c.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10)))`;
 const accessSql=(actor,current)=>actor?`SELECT s.id FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role=?
  LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid WHERE s.id=? AND s.revision=? AND p.profile_id IS ?`:`SELECT id FROM np_stores WHERE id=? AND revision=?`;
 const accessArgs=(actor,storeId,current)=>actor?[actor.uid,current.role,storeId,current.revision,current.profileId??null]:[storeId,current.revision];

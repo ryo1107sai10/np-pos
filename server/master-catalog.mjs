@@ -73,7 +73,7 @@ export const masterArchivedBytes=entries=>masterBytes((entries??[]).filter(p=>ar
 export function validMasterEntry(e){return masterSections.includes(e?.name)&&e.external==='master-catalog'&&e.count===0&&e.reversed===false&&[e.recordCount,e.recordBytes,e.recipeCount,e.bytes].every(natural)&&e.bytes===2+e.recordBytes+Math.max(0,e.recordCount-1)&&(e.recordCount===0)===(e.recordBytes===0)&&(!archivedMaster(e.name)||e.recipeCount===0)&&(e.ruleCounts===undefined||masterRuleSections.includes(e.name)&&Array.isArray(e.ruleCounts)&&e.ruleCounts.length===5&&e.ruleCounts.every(natural));}
 export function validMasterEntries(entries){return Array.isArray(entries)&&new Set(entries.map(p=>p.name)).size===entries.length&&entries.every(validMasterEntry)&&masterBytes(entries)<=maxMasterBytes&&masterActiveBytes(entries)<=maxMasterActiveBytes;}
 export function masterEntriesFromManifest(manifest){
- if(typeof manifest!=='string'||!['NP-POS-SECTIONS-VD\n','NP-POS-SECTIONS-VE\n'].some(prefix=>manifest.startsWith(prefix)))return [];
+ if(typeof manifest!=='string'||!['NP-POS-SECTIONS-VD\n','NP-POS-SECTIONS-VE\n','NP-POS-SECTIONS-VF\n'].some(prefix=>manifest.startsWith(prefix)))return [];
  let entries;try{entries=JSON.parse(manifest.slice(19)).entries.filter(e=>e.external==='master-catalog');}catch{throw fail();}
  check(validMasterEntries(entries)&&['menu','cast','stock','tables'].every(k=>entries.some(e=>e.name===k)));return entries;
 }
@@ -94,8 +94,8 @@ export function encodeMasterSection(name,values,previous,{extended=false}={}){
 }
 const sqlRoot=(alias,archived)=>`json_array(${masterCatalogTable.columns.map(c=>archived&&['key_order','detail_json'].includes(c)?`CASE WHEN ${alias}.section LIKE 'archived%' THEN NULL ELSE ${alias}.${c} END`:`${alias}.${c}`).join(',')})`;
 const sqlRecipes=alias=>`json(COALESCE((SELECT json_group_array(json_array(${masterRecipeTable.columns.join(',')})) FROM (SELECT ${masterRecipeTable.columns.join(',')} FROM np_master_recipe r WHERE r.store_id=${alias}.store_id AND r.section=${alias}.section AND r.record_id=${alias}.record_id ORDER BY r.ordinal)),'[]'))`;
-export const masterOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,19) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10)) AND json_valid(${metadata}) AND (SELECT COALESCE(SUM(json_extract(value,'$.bytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='master-catalog' AND json_extract(value,'$.name') LIKE 'archived%')>=${masterOmissionThreshold} THEN 1 ELSE 0 END`;
-export const masterBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10)))";
+export const masterOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,19) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10)) AND json_valid(${metadata}) AND (SELECT COALESCE(SUM(json_extract(value,'$.bytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='master-catalog' AND json_extract(value,'$.name') LIKE 'archived%')>=${masterOmissionThreshold} THEN 1 ELSE 0 END`;
+export const masterBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10)))";
 export async function readMasterCatalogRows(db,actor,storeId,current,entries,{omitArchive=false}={}){
  if(!entries.length)return [];
  const access=actor?`SELECT s.id FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role=? LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid WHERE s.id=? AND s.revision=? AND p.profile_id IS ?`:'SELECT id FROM np_stores WHERE id=? AND revision=?';
