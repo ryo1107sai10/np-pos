@@ -26,12 +26,12 @@ export const liveScopeCommands=Object.freeze([
   'saveCustomer','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings',...archivedCashCommands,
   ...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands,'saveManagedAttendance','reviewCastAttendance','saveShift','removeShift',
 ]);
-const allowed=new Set(liveScopeCommands);
+const allowed=new Set([...liveScopeCommands,'saveRolePolicy','saveControls']);
 const reportOperations=new Set(['open','close','recordCashMovement','editCashMovement','voidCashMovement']);
 const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
-const adminOperations=new Set(['approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands,'saveManagedAttendance','reviewCastAttendance','saveShift','removeShift']);
+const adminOperations=new Set(['saveRolePolicy','saveControls','approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands,'saveManagedAttendance','reviewCastAttendance','saveShift','removeShift']);
 const todayOnly=new Set([...managerOperations,'approveDiscount','rejectDiscount','setTicketCustomer','setTicketCompanion']);
-const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo','movements','cashMovements.history','payroll.records.history','attendance.history','work-schedule.history','tickets.closed-cache','tickets.completed-history','tickets.active-details','masters.archived-details','customers.profile-details','settings.rule-history']);
+const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo','movements','cashMovements.history','payroll.records.history','attendance.history','work-schedule.history','tickets.closed-cache','tickets.completed-history','tickets.active-details','masters.archived-details','customers.profile-details','settings.rule-history','masters.active-extra','settings.legacy-details']);
 const natural=value=>Number.isSafeInteger(value)&&value>=0;
 const activeTicketCommands=new Set(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion']);
 export function verifiedLiveScope(result){
@@ -47,7 +47,10 @@ export function verifiedLiveScope(result){
     ||(['archivedCast','archivedStock','archivedTables'].some(section=>state[section]?.some(row=>row.npMasterStub===true)&&!scope.omittedFields?.includes('masters.archived-details')))
     ||(scope.omittedFields?.includes('masters.archived-details')&&scope.commands.some(type=>(!activeTicketCommands.has(type)&&!(type==='saveCustomer'&&(scope.customerProfileMode===true||scope.omittedFields.includes('customers.profile-details'))))||type==='editTicketLine'))
     ||(scope.customerProfileMode!==undefined&&scope.customerProfileMode!==true)
-    || (scope.omittedFields?.includes('settings.rule-history')&&scope.commands.some(type=>!((activeTicketCommands.has(type)&&type!=='editTicketLine')||['saveCustomer','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule'].includes(type))))
+    ||(scope.masterIntegrityMode!==undefined&&scope.masterIntegrityMode!==true)
+    ||((scope.omittedFields?.includes('masters.active-extra')||scope.omittedFields?.includes('settings.legacy-details')||scope.commands.some(type=>['saveRolePolicy','saveControls'].includes(type)))&&scope.masterIntegrityMode!==true)
+    ||(scope.omittedFields?.includes('masters.active-extra')&&scope.commands.includes('saveLayout'))
+    || (scope.omittedFields?.includes('settings.rule-history')&&scope.commands.some(type=>!((activeTicketCommands.has(type)&&type!=='editTicketLine')||['saveCustomer','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule'].includes(type)||scope.masterIntegrityMode===true&&['saveRolePolicy','saveControls'].includes(type))))
     ||(!scope.omittedFields?.includes('customers.profile-details')&&state.customers?.some(row=>row.npCustomerStub===true))
     ||(scope.omittedFields?.includes('customers.profile-details')&&(!Array.isArray(state.customers)||state.customers.some(row=>row.npCustomerStub===true&&(!row.id||typeof row.name!=='string'||Object.hasOwn(row,'memo')||Object.hasOwn(row,'photo')||Object.hasOwn(row,'bottleKeeps')))))
     ||(!scope.omittedFields?.includes('tickets.active-details')&&state.tickets.some(t=>Object.hasOwn(t,'npTargetStub')||Object.hasOwn(t,'npFloorQuote')))
@@ -62,7 +65,7 @@ export function verifiedLiveScope(result){
     ||scope.commands.some(type=>!roleAllowsCommand(state,role,{type},undefined)))return null;
   const todayReport=scope.todayReport==null?null:verifyScopedTodayReport(scope.todayReport,state,role,reports);
   if(scope.todayReport!=null&&!todayReport)return null;
-  return {role,commands:[...scope.commands],closedDates:[...scope.closedDates].sort(),openingCashHints:scope.openingCashHints.map(({date,actualCash})=>({date,actualCash})),...(scope.omittedFields&&{omittedFields:[...scope.omittedFields]}),...(scope.customerProfileMode===true&&{customerProfileMode:true}),todayReport};
+  return {role,commands:[...scope.commands],closedDates:[...scope.closedDates].sort(),openingCashHints:scope.openingCashHints.map(({date,actualCash})=>({date,actualCash})),...(scope.omittedFields&&{omittedFields:[...scope.omittedFields]}),...(scope.customerProfileMode===true&&{customerProfileMode:true}),...(scope.masterIntegrityMode===true&&{masterIntegrityMode:true}),todayReport};
 }
 
 export function scopedOpeningCash(state,scope,date){
