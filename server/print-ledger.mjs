@@ -8,7 +8,7 @@ export const maxPrintLedgerBytes=128*1024*1024,printOmissionThreshold=512*1024;
 export const printDocumentTable={name:'np_print_documents',columns:['document_id','ordinal','business_date','ticket_id','kind','version','issue_number','person_index','recorded_at','delivery_status','logical_bytes','node_count']};
 export const printNodeTable={name:'np_print_document_nodes',columns:['document_id','node_id','parent_id','property_key','node_kind','value_text']};
 export const printLedgerTables=[printDocumentTable,printNodeTable];
-export const printLedgerBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19)='NP-POS-SECTIONS-VI'||char(10))";
+export const printLedgerBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)))";
 const bytes=x=>new TextEncoder().encode(x).byteLength,natural=x=>Number.isSafeInteger(x)&&x>=0,same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const fail=()=>new ApiError(503,'print-ledger-incomplete','印刷履歴の独立台帳を確認できません。元の記録は保持されています。');
 const invalid=()=>new ApiError(422,'print-ledger-unavailable','印刷履歴を独立保存できません。元の記録は保持されています。');
@@ -18,7 +18,7 @@ const id=x=>typeof x==='string'&&x.length>0&&x.length<=128&&!/[\u0000-\u001f]/.t
 const makeEntry=(recordCount,recordBytes,nodeCount)=>({name:'printDocuments',external:'print-ledger',count:0,reversed:false,recordCount,recordBytes,nodeCount,bytes:recordBytes+Math.max(0,recordCount-1)+2});
 export function validPrintEntry(e){return e?.name==='printDocuments'&&e.external==='print-ledger'&&e.count===0&&e.reversed===false&&[e.recordCount,e.recordBytes,e.nodeCount].every(natural)&&(e.recordCount===0)===(e.recordBytes===0)&&e.nodeCount>=e.recordCount&&e.bytes===makeEntry(e.recordCount,e.recordBytes,e.nodeCount).bytes&&e.bytes<=maxPrintLedgerBytes;}
 export function printEntryFromManifest(manifest){
- if(typeof manifest!=='string'||!manifest.startsWith('NP-POS-SECTIONS-VI\n'))return null;
+ if(typeof manifest!=='string'||!['NP-POS-SECTIONS-VI\n','NP-POS-SECTIONS-VJ\n'].some(prefix=>manifest.startsWith(prefix)))return null;
  let found;try{found=JSON.parse(manifest.slice(19)).entries.filter(e=>e.external==='print-ledger');}catch{throw fail();}
  check(found.length<=1&&(!found.length||validPrintEntry(found[0])));return found[0]??null;
 }

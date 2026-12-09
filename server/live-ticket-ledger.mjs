@@ -1,3 +1,4 @@
+import {mergedLegacyOrder} from './archive-line-extensions.mjs';
 import {ApiError,requireCondition} from './policy.mjs';
 import {readRows,prepared,resultRow} from './db-queries.mjs';
 import {isReportDate} from '../docs/report-period.mjs';
@@ -10,7 +11,9 @@ export const targetedConfigRuleManifestPrefix='NP-POS-SECTIONS-VF\n';
 export const masterIntegrityManifestPrefix='NP-POS-SECTIONS-VG\n';
 export const deepRelationsManifestPrefix='NP-POS-SECTIONS-VH\n';
 export const printLedgerManifestPrefix='NP-POS-SECTIONS-VI\n';
-export const isPrintLedgerManifest=value=>typeof value==='string'&&value.startsWith(printLedgerManifestPrefix);
+export const streamedArchiveManifestPrefix='NP-POS-SECTIONS-VJ\n';
+export const isStreamedArchiveManifest=value=>typeof value==='string'&&value.startsWith(streamedArchiveManifestPrefix);
+export const isPrintLedgerManifest=value=>typeof value==='string'&&(value.startsWith(printLedgerManifestPrefix)||isStreamedArchiveManifest(value));
 export const isDeepRelationsManifest=value=>typeof value==='string'&&(value.startsWith(deepRelationsManifestPrefix)||isPrintLedgerManifest(value));
 export const isMasterIntegrityManifest=value=>typeof value==='string'&&(value.startsWith(masterIntegrityManifestPrefix)||isDeepRelationsManifest(value));
 export const isTargetedConfigRuleManifest=value=>typeof value==='string'&&(value.startsWith(targetedConfigRuleManifestPrefix)||isMasterIntegrityManifest(value));
@@ -154,14 +157,25 @@ function encodeTicket(value,ordinal){
 // printing or receipt mutations. Carry their immutable native cells by
 // reference only; no normal order rewrites them. A command trying to edit
 // a projected old line fails closed and must use the full-record path.
-function encodeProjectedTicket(value,ordinal,prior){
+function encodeProjectedTicket(value,ordinal,prior,streamedArchiveMode=false){
  const row=encodeTicket(value,ordinal);let delta=0;
  const priorLines=new Map(prior.records.filter(r=>r.projectedLegacy).map(r=>[r.key,r]));
  row.records=row.records.map(record=>{
   if(record.kind!=='line'||!priorLines.has(record.key))return record;
   const old=priorLines.get(record.key);priorLines.delete(record.key);
-  requireCondition(record.ordinal===old.ordinal&&exactValue(record.value??value.lines[record.ordinal],old.value),409,'native-ticket-projected-edit','旧追加情報がある注文明細は明細別に確認してください。元データは保持されています。');
-  delta+=old.omittedBytes;return old;
+  const current=value.lines[record.ordinal];requireCondition(record.ordinal===old.ordinal,409,'native-ticket-projected-edit','旧追加情報がある明細の順序は変更できません。');
+  delta+=old.omittedBytes;
+  if(exactValue(current,old.value))return old;
+  requireCondition(streamedArchiveMode,409,'native-ticket-projected-edit','旧追加情報がある注文明細は明細別に確認してください。元データは保持されています。');
+  const [oldStart,oldStop]=old.legacyRange??[],count=oldStop-oldStart;
+  const keyIndex=liveLineTable.columns.indexOf('key_order'),countIndex=liveLineTable.columns.indexOf('field_count'),order=mergedLegacyOrder(JSON.parse(old.tuple[keyIndex]),Object.keys(current));
+  const successors=new Set(order.slice(order.indexOf('legacyExtension')+1));
+  const after=record.cells.findIndex(([parent,field])=>parent===0&&successors.has(field)),insertAt=after<0?record.cells.length:after;
+  requireCondition(natural(oldStart)&&natural(oldStop)&&count>0&&insertAt>=1&&record.cells.length+count<=maxFields,409,'native-ticket-projected-edit','明細の独立項目を確認してください。');
+  const tuple=[...record.tuple];tuple[keyIndex]=JSON.stringify(order);tuple[countIndex]=record.cells.length+count;tuple[tuple.length-1]+=old.omittedBytes;
+  requireCondition(tuple.at(-1)<=maxEntityBytes,413,'native-ticket-query-size','個別明細の保存上限を超えています。');
+  const sparseCells=record.cells.map((cell,i)=>{const [parent,...tail]=cell;return [i<insertAt?i:i+count,parent===null?null:parent<insertAt?parent:parent+count,...tail];});
+  return {...record,value:current,tuple,projectedLegacy:true,omittedBytes:old.omittedBytes,logicalFieldCount:record.cells.length+count,legacyRange:[insertAt,insertAt+count],oldLegacyRange:[oldStart,oldStop],sparseCells};
  });
  if(priorLines.size)throw scopeFail();
  row.logicalBytes+=delta;row.records[0].tuple[row.records[0].tuple.length-1]=row.logicalBytes;
@@ -196,16 +210,16 @@ export function nativeTicketEntryFromManifest(manifest){
  let entries;try{entries=JSON.parse(manifest.slice(nativeTicketManifestPrefix.length)).entries.filter(entry=>entry.external==='live-ticket-ledger');}catch{throw fail();}
  if(entries.length!==1||!validNativeTicketEntry(entries[0])||Boolean(entries[0].active)!==isActiveTicketManifest(manifest)||Boolean(entries[0].targeted)!==isTargetedTicketManifest(manifest))throw fail();return entries[0];
 }
-export const nativeTicketOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)) AND json_valid(${metadata}) THEN
+export const nativeTicketOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)) AND json_valid(${metadata}) THEN
  CASE WHEN EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='closed' AND json_extract(value,'$.bytes')>=${closedTicketOmissionThreshold}) THEN 1
- WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.active.recordBytes')+MAX(0,json_extract(value,'$.active.ticketCount')-1)+2>=${targetedTicketThreshold}) THEN 3
- WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.bytes')>=${activeTicketOmissionThreshold} AND json_extract(value,'$.ticketCount')>json_extract(value,'$.active.ticketCount')) THEN 2 ELSE 0 END ELSE 0 END`;
-export const nativeTicketBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)))`;
+ WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.active.recordBytes')+MAX(0,json_extract(value,'$.active.ticketCount')-1)+2>=${targetedTicketThreshold}) THEN 3
+ WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.bytes')>=${activeTicketOmissionThreshold} AND json_extract(value,'$.ticketCount')>json_extract(value,'$.active.ticketCount')) THEN 2 ELSE 0 END ELSE 0 END`;
+export const nativeTicketBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)))`;
 const canOmit=entry=>entry?.dayStatus==='closed'&&entry.bytes>=closedTicketOmissionThreshold;
-export function encodeNativeTickets(values,day,previous,{reset=false,activeMode=false,activate=false,targeted=false,activateTargeted=false}={}){
+export function encodeNativeTickets(values,day,previous,{reset=false,activeMode=false,activate=false,targeted=false,activateTargeted=false,preserveClosedCache=false}={}){
  if(!Array.isArray(values))throw unsupported();
  if(previous?.ticketsOmitted){
-  if((activate||activateTargeted)&&!reset&&values.length===0&&day.status==='closed'&&day.date===previous.ticketEntry.businessDate){
+  if((activate||activateTargeted||preserveClosedCache)&&!reset&&values.length===0&&day.status==='closed'&&day.date===previous.ticketEntry.businessDate){
    return {entry:entryFromStats(currentStats(previous.ticketEntry),day,nativeTicketStats([]),targeted),rows:[],changes:[],removed:[],reset:false,closedOmitted:true};
   }
   if(!reset||values.length||day.status!=='open'||day.date<=previous.ticketEntry.businessDate)throw scopeFail();
@@ -220,7 +234,7 @@ export function encodeNativeTickets(values,day,previous,{reset=false,activeMode=
  const rows=values.map((value,index)=>{
   const prior=old.get(value?.id);
   const position=scoped?prior?.ordinal??ordinal++:index;
-  return prior&&prior.ordinal===position&&exactValue(prior.value,value)?prior:prior?.projectedLegacy?encodeProjectedTicket(JSON.parse(JSON.stringify(value)),position,prior):encodeTicket(JSON.parse(JSON.stringify(value)),position);
+  return prior&&prior.ordinal===position&&exactValue(prior.value,value)?prior:prior?.projectedLegacy?encodeProjectedTicket(JSON.parse(JSON.stringify(value)),position,prior,previous?.streamedArchiveMode===true):encodeTicket(JSON.parse(JSON.stringify(value)),position);
  });
  if(new Set(rows.map(row=>row.id)).size!==rows.length)throw unsupported();
  for(const row of rows){const prior=old.get(row.id);old.delete(row.id);if(prior===row)continue;
@@ -266,7 +280,7 @@ export function decodeNativeTickets(entry,raw,{omitted=false,singleTicketId=null
   return rows;
  }catch(error){if(error?.code==='native-ticket-incomplete')throw error;throw fail();}
 }
-const marker=alias=>`EXISTS(SELECT 1 FROM np_state_chunks c WHERE c.store_id=${alias}.id AND c.position=0 AND substr(c.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)))`;
+const marker=alias=>`EXISTS(SELECT 1 FROM np_state_chunks c WHERE c.store_id=${alias}.id AND c.position=0 AND substr(c.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)))`;
 const accessSql=(actor,current)=>actor?`SELECT s.id FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role=?
  LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid WHERE s.id=? AND s.revision=? AND p.profile_id IS ?`:`SELECT id FROM np_stores WHERE id=? AND revision=?`;
 const accessArgs=(actor,storeId,current)=>actor?[actor.uid,current.role,storeId,current.revision,current.profileId??null]:[storeId,current.revision];
@@ -355,13 +369,28 @@ export function writeNativeTicketRows(db,storeId,storage,previous,condition,args
   const rows=removed.filter(r=>tableFor(r.kind)===table).map(entityKey);
   out.push(...deletes(db,storeId,table.name,table.key,rows,condition,args));
  }
- const replaced=ticketChanges.filter(p=>p.before&&(!p.after||!same(p.before.cells,p.after.cells))).map(p=>[p.before.ticketId,p.before.kind,p.before.key]);
+ // Move the preserved subtree out of the way inside the same guarded
+ // transaction. Insert the known cells with the new gap, then put those
+ // exact old values back into their relative ordinal positions.
+ const preserved=ticketChanges.filter(p=>p.after?.sparseCells&&p.before?.projectedLegacy&&(!same(p.before.cells,p.after.cells)||!same(p.before.legacyRange,p.after.legacyRange)));
+ const stageOffset=maxFields;
+ for(const p of preserved){
+  const r=p.after,[start,stop]=r.oldLegacyRange;
+  out.push(prepared(db,`UPDATE np_live_visit_fields SET ordinal=ordinal+?,parent_ordinal=CASE WHEN parent_ordinal=0 THEN 0 ELSE parent_ordinal+? END WHERE store_id=? AND ticket_id=? AND record_kind='line' AND record_key=? AND ordinal>=? AND ordinal<? AND ${condition}`,stageOffset,stageOffset,storeId,r.ticketId,r.key,start,stop,...args));
+  out.push(prepared(db,`DELETE FROM np_live_visit_fields WHERE store_id=? AND ticket_id=? AND record_kind='line' AND record_key=? AND ordinal<? AND ${condition}`,storeId,r.ticketId,r.key,stageOffset,...args));
+ }
+ const replaced=ticketChanges.filter(p=>p.before&&!preserved.includes(p)&&(!p.after||!same(p.before.cells,p.after.cells))).map(p=>[p.before.ticketId,p.before.kind,p.before.key]);
  out.push(...deletes(db,storeId,liveFieldTable.name,['ticket_id','record_kind','record_key'],replaced,condition,args));
  for(const table of [liveVisitTable,liveLineTable,liveTenderTable]){
   const rows=ticketChanges.filter(p=>p.after&&tableFor(p.after.kind)===table).map(p=>p.after.tuple);out.push(...batchRows(db,storeId,table,rows,condition,args));
  }
- const cells=ticketChanges.filter(p=>p.after&&(!p.before||!same(p.before.cells,p.after.cells))).flatMap(p=>p.after.cells.map((cell,i)=>[p.after.ticketId,p.after.kind,p.after.key,i,...cell]));
- out.push(...batchRows(db,storeId,liveFieldTable,cells,condition,args));return out;
+ const cells=ticketChanges.filter(p=>p.after&&(!p.before||!same(p.before.cells,p.after.cells)||preserved.includes(p))).flatMap(p=>preserved.includes(p)?p.after.sparseCells.map(cell=>[p.after.ticketId,p.after.kind,p.after.key,...cell]):p.after.cells.map((cell,i)=>[p.after.ticketId,p.after.kind,p.after.key,i,...cell]));
+ out.push(...batchRows(db,storeId,liveFieldTable,cells,condition,args));
+ for(const p of preserved){
+  const r=p.after,[oldStart,oldStop]=r.oldLegacyRange,[start]=r.legacyRange,shift=start-oldStart-stageOffset;
+  out.push(prepared(db,`UPDATE np_live_visit_fields SET ordinal=ordinal+?,parent_ordinal=CASE WHEN parent_ordinal=0 THEN 0 ELSE parent_ordinal+? END WHERE store_id=? AND ticket_id=? AND record_kind='line' AND record_key=? AND ordinal>=? AND ordinal<? AND ${condition}`,shift,shift,storeId,r.ticketId,r.key,stageOffset+oldStart,stageOffset+oldStop,...args));
+ }
+ return out;
 }
 // V17: a header lookup requires only typed header fields and child totals.
 // The actual child payloads are retrieved by their existing paged endpoint.
@@ -462,7 +491,7 @@ function decodeProjectedLine(tuple,rawCells,start,stop){
  const adjusted=[...tuple];adjusted[liveLineTable.columns.indexOf('key_order')]=JSON.stringify(order.filter(k=>k!=='legacyExtension'));adjusted[liveLineTable.columns.indexOf('field_count')]=cells.length;
  const decoded=decodeRecord('line',adjusted,cells,true),canonical=encodeRecord('line',decoded.ticketId,decoded.value,decoded.ordinal);
  if(!same(canonical.tuple.slice(0,-1),adjusted.slice(0,-1))||!same(canonical.cells,cells)||canonical.tuple.at(-1)>=tuple.at(-1))throw fail();
- return {...decoded,tuple,logicalFieldCount:original.field_count,projectedLegacy:true,omittedBytes:tuple.at(-1)-canonical.tuple.at(-1)};
+ return {...decoded,tuple,logicalFieldCount:original.field_count,projectedLegacy:true,legacyRange:[start,stop],omittedBytes:tuple.at(-1)-canonical.tuple.at(-1)};
 }
 function decodeProjectedTicket(entry,raw,id){
  let header;const children=[];

@@ -67,7 +67,7 @@ export function decodeMasterExtensions(section,id,rows,{omit=false}={}){
 }
 export const stockValueReadSql=alias=>`json(COALESCE((SELECT json_group_array(json_array(${stockValueTable.columns.join(',')})) FROM ${stockValueTable.name} r WHERE r.store_id=${alias}.store_id AND r.section=${alias}.section AND r.record_id=${alias}.record_id),'[]'))`;
 export const masterExtensionReadSql=(alias,omit)=>`json(COALESCE((SELECT json_group_array(json_array(r.section,r.record_id,r.field_name,${omit?'NULL':'r.value_json'},r.value_bytes)) FROM ${masterExtensionTable.name} r WHERE r.store_id=${alias}.store_id AND r.section=${alias}.section AND r.record_id=${alias}.record_id),'[]'))`;
-export const masterIntegrityBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)))";
+export const masterIntegrityBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)))";
 
 // Only known values may be updated in an omitted-detail view. Original
 // key order/byte count includes the untouched extension values, which are

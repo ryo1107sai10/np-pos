@@ -1,3 +1,4 @@
+import {bookingSqliteRows,bookingLedgerTables} from './booking-ledger.mjs';
 import {printSqliteRows} from './print-ledger.mjs';
 import {storeConfigSqliteRows} from './store-config-ledger.mjs';
 import {configRuleSqliteRows} from './config-rule-ledger.mjs';
@@ -138,7 +139,7 @@ async function restoreStore(sqlite,key,day,storeId,read,groups) {
     if((inventoryBackupRows>0)!==inventoryExternalized)throw new Error('Backup inventory-ledger format mismatch');
     const ledger=normalized?sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(storeId):null;
     const {state,storage:restoredStorage} = decodeStoreSections(chunks,sections,manifest.revision,normalized?{historyRows:normalizedHistorySqliteRows(sqlite,storeId),
-      ...(mediaNormalized&&{mediaRows:customerMediaSqliteRows(sqlite,storeId)}),...(inventoryExternalized&&{inventoryRows:inventoryLedgerSqliteRows(sqlite,storeId)}),...(typed&&{operationalRows,cashRows}),scheduleRows,ticketRows,masterRows:masterSqliteRows(sqlite,storeId),profileRows:profileSqliteRows(sqlite,storeId),configRuleRows:configRuleSqliteRows(sqlite,storeId),storeConfigRows:storeConfigSqliteRows(sqlite,storeId),printRows:printSqliteRows(sqlite,storeId),ledgerSourceRevision:ledger?.source_revision,ledgerFormat:ledger?.format_version,ledgerOmittedDays:ledger?.omitted_days,allowLargeRestore:true}:undefined);
+      ...(mediaNormalized&&{mediaRows:customerMediaSqliteRows(sqlite,storeId)}),...(inventoryExternalized&&{inventoryRows:inventoryLedgerSqliteRows(sqlite,storeId)}),...(typed&&{operationalRows,cashRows}),scheduleRows,ticketRows,masterRows:masterSqliteRows(sqlite,storeId),profileRows:profileSqliteRows(sqlite,storeId),configRuleRows:configRuleSqliteRows(sqlite,storeId),storeConfigRows:storeConfigSqliteRows(sqlite,storeId),bookingRows:bookingSqliteRows(sqlite,storeId),printRows:printSqliteRows(sqlite,storeId),ledgerSourceRevision:ledger?.source_revision,ledgerFormat:ledger?.format_version,ledgerOmittedDays:ledger?.omitted_days,allowLargeRestore:true}:undefined);
     if (!state?.day?.date || !['tables','tickets','closedDays','stock'].every((key)=>Array.isArray(state[key]))) {
       throw new Error('The restored business snapshot is invalid');
     }

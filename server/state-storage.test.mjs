@@ -22,7 +22,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
-import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, compactActiveTicketScope, compactTargetedTicketScope, compactProfileRules, compactConfigRuleScope, compactMasterIntegrity, compactDeepRelations, compactPrintLedger, readPrintHistory, readStoreConfig, readConfigRule, readScopedCustomerProfile, readCatalogMaster, runScheduledAutoExtensions, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
+import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, compactActiveTicketScope, compactTargetedTicketScope, compactProfileRules, compactConfigRuleScope, compactMasterIntegrity, compactDeepRelations, compactPrintLedger, compactStreamedArchive, readBookingHistory, readPrintHistory, readStoreConfig, readConfigRule, readScopedCustomerProfile, readCatalogMaster, runScheduledAutoExtensions, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listClosedLedger,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
 import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, maxMediaNormalizedStoreBytes, maxEntityNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
@@ -526,7 +526,7 @@ function denseCapacityFixture(dayCount=250,{castPay=false}={}){
 // were executed over HTTP. The marker is assembled by the actual scoped
 // encoder; each entity is produced by the canonical normalizer. No production
 // data or deployed endpoint participates in this optional stress test.
-async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false,nativeTickets=false,activeTicketMode=false,targetedTicketMode=false,profileRuleMode=false,targetedConfigRules=false,masterIntegrityMode=false,deepRelationsMode=false,printLedgerMode=false}={}){
+async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false,nativeTickets=false,activeTicketMode=false,targetedTicketMode=false,profileRuleMode=false,targetedConfigRules=false,masterIntegrityMode=false,deepRelationsMode=false,printLedgerMode=false,streamedArchiveMode=false}={}){
   const chronological=[...state.closedDays].reverse();
   const beforeCatalog=targetedTicketMode?{...state,...(profileRuleMode&&{customers:[]}),...Object.fromEntries(['archivedCast','archivedStock','archivedTables'].filter(key=>Object.hasOwn(state,key)).map(key=>[key,[]]))}:state;
   if(targetedConfigRules)for(const k of ['menuPriceHistory','castRateHistory','calculationRuleHistory','calculationSettings','commissionCampaigns'])delete beforeCatalog[k];
@@ -589,6 +589,7 @@ async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventor
         if(masterIntegrityMode)storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeMasterIntegrity:true});
         if(deepRelationsMode)storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeDeepRelations:true});
         if(printLedgerMode)storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizePrintLedger:true});
+        if(streamedArchiveMode)storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeStreamedArchive:true});
         storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true});
       }else storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeTickets:true});
       const writes=writeNativeTicketRows(db,storeId,storage,null,'1',[]);for(let i=0;i<writes.length;i+=4)await db.batch(writes.slice(i,i+4));
@@ -2501,4 +2502,110 @@ test('V18 real local D1 handles a receipt beyond 16 MiB using projected business
  const closed=await db.prepare('SELECT line_payload FROM np_closed_ledger_lines WHERE store_id=? AND line_id=?').bind(id,oldLine.id).first();assert.deepEqual(JSON.parse(closed.line_payload),oldLine);
 
  t.diagnostic(JSON.stringify({logicalBytes,focusWireBytes:wire.focus,oldPayloadBytes:Buffer.byteLength(JSON.stringify(oldLine)),timing,wire}));
+});
+
+test('V19 owner migration separates historical line extension trees without altering closed receipt values',async t=>{
+ const {fixture}=v16Fixture(),{sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'V19過去明細分離')).store.id;
+ const line=fixture.tickets[0].lines[0],extension={description:'旧追加項目',details:[{note:'文字"と点.',amount:0.123456789},false,null,[],{}]};
+ line.legacyExtension=extension;const closed=fixture.closedDays[0].ticketSnapshots.find(r=>r.id===fixture.tickets[0].id);assert.ok(closed);closed.lines.find(l=>l.id===line.id).legacyExtension=extension;
+ await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true,masterIntegrityMode:true,deepRelationsMode:true,printLedgerMode:true});
+ const before=await readState(db,owner,id),check=await inspectClosedHistory(db,owner,id);assert.equal(check.streamedArchiveEligible,true);
+ await inviteMember(db,owner,id,staff.email,'admin');await listStores(db,staff);
+ const input={operationId:crypto.randomUUID(),expectedRevision:check.revision,reason:'V19旧追加項目分離'};
+ await assert.rejects(compactStreamedArchive(db,staff,id,input),{code:'forbidden'});
+ const r=await compactStreamedArchive(db,owner,id,input);assert.equal(r.storage.streamedArchiveMode,true);
+ assert.equal((await compactStreamedArchive(db,owner,id,input)).revision,r.revision);
+ const full=await readState(db,owner,id);assert.deepEqual(full.state,before.state);
+ const root=sqlite.prepare("SELECT COUNT(*) n FROM np_closed_ledger_line_extensions WHERE store_id=?").get(id);assert.ok(root.n>=1);
+ assert.equal(sqlite.prepare("SELECT json_type(line_payload,'$.legacyExtension') kind FROM np_closed_ledger_lines WHERE store_id=? AND line_id=?").get(id,line.id).kind,null);
+ const read=await listClosedLedger(db,owner,id,{date:fixture.day.date,kind:'lines',record:0,revision:r.historyRevision,limit:10});
+ assert.deepEqual(read.records.find(x=>x.lineId===line.id).line.legacyExtension,extension);
+ const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:1600});assert.deepEqual((await readState(restored.db,owner,id)).state,before.state);
+});
+
+test('V19 real local D1 edits, settles, departs and closes a receipt above 32 MiB without hydrating extensions',{skip:process.env.NP_POS_TEST_V19_FOCUS_D1!=='1'},async t=>{
+ let fixture=targetedDenseFixture(2,90);const targetId=fixture.tickets[0].id;
+ for(const n of [100,50])fixture=apply(fixture,{type:'order',ticketId:targetId,items:Array.from({length:n},()=>({menuId:'nomination',quantity:1,castIds:['cast1']}))},Date.now());
+ for(const line of fixture.tickets[0].lines)line.legacyExtension={description:'合'.repeat(50000),tags:[true,null,0.123456789]};
+ for(const row of fixture.tickets.slice(1))for(const line of row.lines)delete line.legacyExtension;
+ const target=fixture.tickets[0],logicalBytes=Buffer.byteLength(JSON.stringify(target));assert.ok(logicalBytes>32*1024*1024);
+ const actors=[owner,staff,{uid:'v19-other-staff',email:'v19-other@example.test'}];
+ const {proxy,db}=await capacityProxy(t,actors),id=(await createStore(db,owner,'V19 32MiB超伝票')).store.id;
+ const storage=await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true,masterIntegrityMode:true,deepRelationsMode:true,printLedgerMode:true,streamedArchiveMode:true});assert.ok(storage.streamedArchiveMode);
+ for(const actor of actors.slice(1)){await inviteMember(db,owner,id,actor.email,'staff');await listStores(db,actor);}
+ const root='http://localhost/?'+new URLSearchParams({storeId:id,liveScope:'1'}),focused=root+'&focusTicket='+encodeURIComponent(targetId),timing={},wire={};
+ const call=async(url,opts,key)=>{const start=performance.now(),res=await proxy.dispatchFetch(url,opts),body=await res.text();assert.equal(res.ok,true,body.slice(0,900));timing[key]=Math.round(performance.now()-start);wire[key]=Buffer.byteLength(body);return JSON.parse(body);};
+ let r=await call(root,{},'floor');assert.ok(verifiedLiveScope(r));assert.ok(r.state.tickets.every(t=>t.npTargetStub));
+ r=await call(focused,{},'focus');assert.ok(r.liveScope.omittedFields.includes('tickets.legacy-details'));assert.ok(wire.focus<256000);
+ const targetLine=target.lines[1],cancelLine=target.lines[2],firstLine=target.lines[0];
+ const readLine=async lineId=>JSON.parse((await readOperationalRecords(db,owner,id,{kind:'line',id:lineId,parent:targetId,revision:r.revision})).rows[0].record.at(-1));
+ assert.deepEqual(await readLine(targetLine.id),targetLine);
+ const send=async command=>r=await call(root,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})},command.type);
+ await send({type:'serve',ticketId:targetId,lineId:targetLine.id});
+ let changed=await readLine(targetLine.id);assert.deepEqual(changed.legacyExtension,targetLine.legacyExtension);assert.ok(changed.providedAt);
+ await send({type:'cancelLine',ticketId:targetId,lineId:cancelLine.id,reason:'対象明細取消',returnStock:false});
+ const cancelled=await readLine(cancelLine.id);assert.deepEqual(cancelled.legacyExtension,cancelLine.legacyExtension);assert.ok(cancelled.cancelledAt);
+ await send({type:'order',ticketId:targetId,items:[{menuId:'highball',quantity:1,castIds:[]}]});
+ r=await call(focused,{},'focusAfter');assert.equal(r.state.tickets.find(t=>t.id===targetId).lines.length,target.lines.length+1);
+ // Three independent terminals use the same revision and receipt; a successful
+ // response is deliberately discarded before retransmitting that operation ID.
+ const sameRevision=r.revision,oldHistory=r.historyRevision,stockBefore=r.state.stock.find(v=>v.id==='soda').quantity;
+ const payloads=actors.map(()=>({command:{type:'order',ticketId:targetId,items:[{menuId:'highball',quantity:1,castIds:[]}]},operationId:crypto.randomUUID(),expectedRevision:sameRevision,historyRevision:oldHistory,liveScope:true,allowConcurrentOrder:true}));
+ const parallelStart=performance.now();
+ const responses=await Promise.all(payloads.map(async (body,i)=>{
+  const res=await proxy.dispatchFetch(root+'&actor='+i,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),data=await res.text();assert.equal(res.ok,true,data.slice(0,800));return JSON.parse(data);
+ }));
+ timing.concurrentThree=Math.round(performance.now()-parallelStart);
+ r=await call(focused,{},'focusAfterConcurrent');assert.equal(r.revision,sameRevision+3);
+ assert.equal(r.state.tickets.find(t=>t.id===targetId).lines.length,target.lines.length+4);
+ const stockAfter=r.state.stock.find(v=>v.id==='soda').quantity;assert.ok(stockAfter<stockBefore);
+ await call(root+'&actor=1',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payloads[1])},'reconnectRetry');
+ r=await call(focused,{},'focusAfterRetry');assert.equal(r.revision,sameRevision+3);assert.equal(r.state.stock.find(v=>v.id==='soda').quantity,stockAfter);
+ assert.equal(r.state.tickets.find(t=>t.id===targetId).lines.length,target.lines.length+4);
+ await send({type:'settle',ticketId:targetId,payments:[{method:'cash',amount:quote(r.state,targetId).remaining}]});
+ await send({type:'depart',ticketId:targetId});assert.ok(r.state.tickets.every(t=>t.id!==targetId));
+ const staged=await db.prepare('SELECT COUNT(*) n FROM np_open_archive_line_extensions WHERE store_id=?').bind(id).first();assert.equal(staged.n,target.lines.length);
+ const second=fixture.tickets[1].id;timing.largeSettle=timing.settle;timing.largeDepart=timing.depart;wire.largeSettle=wire.settle;wire.largeDepart=wire.depart;
+ r=await call(root+'&focusTicket='+encodeURIComponent(second),{},'focusSecond');await send({type:'settle',ticketId:second,payments:[{method:'cash',amount:quote(r.state,second).remaining}]});await send({type:'depart',ticketId:second});
+ await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});
+ const archived=await db.prepare('SELECT COUNT(*) n FROM np_closed_ledger_line_extensions WHERE store_id=?').bind(id).first();assert.equal(archived.n,target.lines.length);
+ const page=await listClosedLedger(db,owner,id,{date:fixture.day.date,kind:'lines',record:0,revision:r.historyRevision,limit:3});
+ assert.deepEqual(page.records[0].line,firstLine);assert.deepEqual(page.records[1].line,changed);assert.deepEqual(page.records[2].line,cancelled);
+ const legacyView=await readState(db,owner,id);assert.equal(legacyView.historyReadOnly,true);
+ const manifest=await readRelationalExportManifest(db,owner,id,{revision:r.revision}),spec=manifest.tables.find(t=>t.table==='np_closed_ledger_line_extension_nodes');
+ assert.ok(spec.count>target.lines.length);
+ let cursor=null,viewRows=0,viewBytes=0,viewMax=0,pageCount=0;
+ do{const data=await readRelationalExportPage(db,owner,id,{revision:r.revision,table:spec.table,after:cursor,limit:20});viewRows+=data.rows.length;viewBytes+=Buffer.byteLength(JSON.stringify(data));viewMax=Math.max(viewMax,Buffer.byteLength(JSON.stringify(data)));cursor=data.nextAfter;pageCount++;}while(cursor!==null);
+ assert.equal(viewRows,spec.count);assert.ok(viewBytes>32*1024*1024);assert.ok(viewMax<600000);t.diagnostic(JSON.stringify({viewRows,viewBytes,viewMax,pageCount}));
+
+ if(process.env.NP_POS_TEST_V19_RESTORE==='1'){
+  const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:6000});
+  const recovered=await listClosedLedger(restored.db,owner,id,{date:fixture.day.date,kind:'lines',record:0,revision:r.revision,limit:3});assert.deepEqual(recovered.records,page.records);
+ }
+ t.diagnostic(JSON.stringify({logicalBytes,focusWire:wire.focus,archivedLines:archived.n,timing,wire}));
+});
+
+test('V19 booking records migrate to independent rows, browse by date and retain completed bookings',async t=>{
+ const {fixture,tomorrow}=v16Fixture(),{db,sqlite}=memoryDatabase(t),id=(await createStore(db,owner,'V19予約履歴')).store.id;
+ const at=Date.parse(fixture.day.date+'T20:00:00+09:00'),future=Date.parse(tomorrow+'T20:00:00+09:00');
+ fixture.floorBookings=Array.from({length:1600},(_,i)=>({id:'booking-v19-'+i,kind:'reservation',status:'cancelled',date:fixture.day.date,alias:'予約'+i,guests:1,visitType:'standard',note:'記録'.repeat(80),tableIds:['a1'],startAt:at,endAt:at+3600000,createdAt:at-3600000,updatedAt:at-1000,closedAt:at-1000,closedReason:'取消'}));
+ const active={id:'booking-v19-future',kind:'reservation',status:'reserved',date:tomorrow,alias:'翌日予約',guests:1,visitType:'standard',note:'',tableIds:['a1'],startAt:future,endAt:future+3600000,createdAt:at,updatedAt:at};
+ fixture.floorBookings.push(active);
+ await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true,masterIntegrityMode:true,deepRelationsMode:true,printLedgerMode:true});
+ const before=await readState(db,owner,id),migrated=await compactStreamedArchive(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:before.revision,reason:'予約履歴を独立させる'});
+ assert.equal(migrated.storage.streamedArchiveMode,true);assert.equal(migrated.storage.bookingCount,1601);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM np_floor_booking_records WHERE store_id=?').get(id).n,1601);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM np_floor_booking_tables WHERE store_id=?').get(id).n,1601);
+ let r=await readState(db,owner,id,undefined,{liveScope:true});assert.ok(verifiedLiveScope(r));assert.ok(r.liveScope.omittedFields.includes('floorBookings.history'));assert.deepEqual(r.state.floorBookings,[active]);
+ const page=await readBookingHistory(db,owner,id,{revision:r.revision,date:fixture.day.date,limit:3});assert.deepEqual(page.records,fixture.floorBookings.slice(1597,1600).reverse());assert.notEqual(page.nextAfter,null);
+ const second=await readBookingHistory(db,owner,id,{revision:r.revision,date:fixture.day.date,limit:3,after:page.nextAfter});assert.equal(second.records[0].id,'booking-v19-1596');
+ const send=async command=>r=await applyCommand(db,owner,id,{command,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true});
+ await send({type:'open',date:tomorrow,openingCash:0});
+ await send({type:'saveFloorBooking',kind:'walkIn',alias:'当日受付',visitType:'standard',guests:1,note:'',tableIds:[]});
+ const waiting=r.state.floorBookings.find(row=>row.alias==='当日受付');assert.ok(waiting);
+ await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60',floorBookingId:waiting.id});
+ const seated=await readBookingHistory(db,owner,id,{revision:r.revision,date:tomorrow,limit:10});assert.equal(seated.records[0].status,'seated');assert.equal(seated.records[0].id,waiting.id);assert.equal(seated.records[0].ticketId,r.state.tickets[0].id);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM np_floor_booking_records WHERE store_id=?').get(id).n,1602);
+ const restore=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:3000});
+ const recovered=await readBookingHistory(restore.db,owner,id,{revision:r.revision,date:tomorrow,limit:10});assert.deepEqual(recovered,seated);
 });

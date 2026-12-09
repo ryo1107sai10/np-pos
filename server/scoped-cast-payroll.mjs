@@ -1,6 +1,6 @@
 import {ApiError,requireCondition} from './policy.mjs';
 import {readRows} from './db-queries.mjs';
-import {closedLedgerTables,projectPayrollClosedDays,reconstructClosedHistory,closedHistoryCancellationsMatch} from './closed-ledger.mjs';
+import {closedLedgerTables,closedLedgerColumnsSql,projectPayrollClosedDays,reconstructClosedHistory,closedHistoryCancellationsMatch} from './closed-ledger.mjs';
 import {getPayrollDraft,previewPayroll,MissingPayrollRateError} from '../docs/payroll.mjs';
 import {PayrollFormulaError} from '../docs/payroll-formula.mjs';
 import {scopedCastPayrollCommands,validCastPayrollSelection,verifyScopedCastPayrollPreview} from '../docs/scoped-cast-payroll.mjs';
@@ -32,7 +32,7 @@ export async function readCastPayrollMonthContext(db,actor,storeId,current,selec
   // database read. The canonical ledger rows, not client-provided snapshots,
   // are the only input to the shared salary calculation.
   const streams=Object.entries(closedLedgerTables).map(([key,{name,columns}])=>
-    `SELECT '${key}' AS row_kind,v.business_date AS date,json_array(${columns.map(column=>'v.'+column).join(',')}) AS payload
+    `SELECT '${key}' AS row_kind,v.business_date AS date,json_array(${closedLedgerColumnsSql(key,'v')}) AS payload
       FROM access a JOIN ${name} v ON v.store_id=a.id AND v.business_date BETWEEN ? AND ?`).join(' UNION ALL ');
   const ranges=Object.keys(closedLedgerTables).flatMap(()=>[start,end]);
   const rows=await readRows(db,`WITH access AS (

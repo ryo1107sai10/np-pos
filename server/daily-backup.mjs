@@ -1,3 +1,5 @@
+import {bookingLedgerTables,bookingBackupCondition} from './booking-ledger.mjs';
+import {archiveExtensionTables,closedLineExtensions,openLineExtensions,archiveExtensionBackupCondition} from './archive-line-extensions.mjs';
 import {printLedgerTables,printNodeTable,printLedgerBackupCondition} from './print-ledger.mjs';
 import {settingNodeTable,settingNodeBackupCondition} from './store-setting-nodes.mjs';
 import {movementAttributeTable,movementNodeTable,movementAttributeBackupCondition} from './inventory-movement-relations.mjs';
@@ -58,6 +60,7 @@ export const sourceScopes = {
   np_state_chunks:'store_id = ?',
   np_state_sections:'store_id = ?',
   ...Object.fromEntries([...Object.values(closedLedgerTables).map(({name})=>name),'np_closed_ledger_projection'].map(name=>[name,`store_id = ? AND ${normalizedHistoryBackupCondition}`])),
+  ...Object.fromEntries([closedLineExtensions.root,closedLineExtensions.nodes].map(({name})=>[name,`store_id = ? AND ${archiveExtensionBackupCondition}`])),
   ...Object.fromEntries([...Object.values(inventoryLedgerTables).map(({name})=>name),'np_inventory_projection'].map(name=>[name,`store_id = ? AND ${inventoryLedgerBackupCondition}`])),
   [customerMediaTable]:`store_id = ? AND ${customerMediaBackupCondition}`,
   [operationalKeysTable.name]:`store_id = ? AND ${operationalBackupCondition}`,
@@ -65,6 +68,7 @@ export const sourceScopes = {
   [rootTable.name]:`store_id = ? AND ${relationalBackupCondition}`,
   [cellTable.name]:`store_id = ? AND ${relationalBackupCondition}`,
   ...Object.fromEntries(Object.values(openArchiveTables).map(({name})=>[name,`store_id = ? AND ${activeArchiveBackupCondition}`])),
+  ...Object.fromEntries([openLineExtensions.root,openLineExtensions.nodes].map(({name})=>[name,`store_id = ? AND ${archiveExtensionBackupCondition}`])),
   ...Object.fromEntries(liveTicketTables.map(({name})=>[name,`store_id = ? AND ${nativeTicketBackupCondition}`])),
   ...Object.fromEntries(targetedVisitTables.map(({name})=>[name,`store_id = ? AND ${targetedVisitBackupCondition}`])),
   ...Object.fromEntries(masterTables.map(({name})=>[name,`store_id = ? AND ${masterBackupCondition}`])),
@@ -79,6 +83,7 @@ export const sourceScopes = {
   [dailyWorkTable.name]:`store_id = ? AND ${scheduleBackupCondition}`,
   [shiftJournalTable.name]:`store_id = ? AND ${scheduleBackupCondition}`,
   [cashTable.name]:`store_id = ? AND ${operationalBackupCondition}`,
+  ...Object.fromEntries(bookingLedgerTables.map(({name})=>[name,`store_id = ? AND ${bookingBackupCondition}`])),
   ...Object.fromEntries(printLedgerTables.map(({name})=>[name,`store_id = ? AND ${printLedgerBackupCondition}`])),
 };
 
@@ -127,7 +132,7 @@ async function captureSnapshot(db,job,now) {
     return prepared(db,`INSERT INTO np_backup_stage (backup_day,store_id,source_table,ordinal,payload)
       SELECT ?,?,?,${hasPosition ? 'position' : 'NULL'},${payload} FROM ${table}
       WHERE (${scope}) AND ${ownsJob} ORDER BY ${table===printNodeTable.name?'store_id,document_id,node_id':table===movementNodeTable.name?'store_id,movement_id,field_name,node_id':table===settingNodeTable.name?'store_id,section,field_ordinal,node_id':table===cellTable.name?'store_id,section,entity_key,ordinal':table===rootTable.name?'store_id,section,entity_key':columns.slice(0,2).join(',')}`,
-    day,storeId,table,storeId,...(table.startsWith('np_closed_ledger_')||table.startsWith('np_inventory_')||table===customerMediaTable||table===operationalKeysTable.name||table===operationalTable.name||table===cashTable.name||table===rootTable.name||table===cellTable.name||table===dailyWorkTable.name||table===shiftJournalTable.name||liveTicketTables.some(row=>row.name===table)||Object.values(openArchiveTables).some(row=>row.name===table)||targetedVisitTables.some(row=>row.name===table)||masterTables.some(row=>row.name===table)||profileTables.some(row=>row.name===table)||masterRuleTables.some(row=>row.name===table)||configRuleTables.some(row=>row.name===table)||masterIntegrityTables.some(row=>row.name===table)||storeConfigTables.some(row=>row.name===table)||table===settingNodeTable.name||printLedgerTables.some(row=>row.name===table)?[storeId]:[]),...jobArgs(job));
+    day,storeId,table,storeId,...(table.startsWith('np_closed_ledger_')||table.startsWith('np_inventory_')||table===customerMediaTable||table===operationalKeysTable.name||table===operationalTable.name||table===cashTable.name||table===rootTable.name||table===cellTable.name||table===dailyWorkTable.name||table===shiftJournalTable.name||liveTicketTables.some(row=>row.name===table)||Object.values(openArchiveTables).some(row=>row.name===table)||targetedVisitTables.some(row=>row.name===table)||masterTables.some(row=>row.name===table)||profileTables.some(row=>row.name===table)||masterRuleTables.some(row=>row.name===table)||configRuleTables.some(row=>row.name===table)||masterIntegrityTables.some(row=>row.name===table)||storeConfigTables.some(row=>row.name===table)||table===settingNodeTable.name||bookingLedgerTables.some(row=>row.name===table)||printLedgerTables.some(row=>row.name===table)||archiveExtensionTables.some(row=>row.name===table)?[storeId]:[]),...jobArgs(job));
   });
   await db.batch([
     ...stage,

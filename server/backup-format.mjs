@@ -1,3 +1,5 @@
+import {bookingLedgerTables} from './booking-ledger.mjs';
+import {closedLineExtensions,openLineExtensions} from './archive-line-extensions.mjs';
 import {printLedgerTables} from './print-ledger.mjs';
 import {settingNodeTable} from './store-setting-nodes.mjs';
 import {movementAttributeTable,movementNodeTable} from './inventory-movement-relations.mjs';
@@ -38,6 +40,7 @@ export const backupColumns = Object.freeze({
   np_state_chunks:['store_id','position','payload'],
   np_state_sections:['store_id','section','position','payload'],
   ...Object.fromEntries(Object.values(closedLedgerTables).map(({name,columns})=>[name,['store_id',...columns]])),
+  ...Object.fromEntries([closedLineExtensions.root,closedLineExtensions.nodes].map(({name,columns})=>[name,['store_id',...columns]])),
   np_closed_ledger_projection:['store_id','source_revision','ledger_revision','format_version','omitted_days'],
   ...Object.fromEntries(Object.values(inventoryLedgerTables).map(({name,columns})=>[name,['store_id',...columns]])),
   np_inventory_projection:['store_id','source_revision','ledger_revision','format_version','supported','item_count','movement_count'],
@@ -47,6 +50,7 @@ export const backupColumns = Object.freeze({
   [rootTable.name]:['store_id',...rootTable.columns],
   [cellTable.name]:['store_id',...cellTable.columns],
   ...Object.fromEntries(Object.values(openArchiveTables).map(({name,columns})=>[name,['store_id',...columns]])),
+  ...Object.fromEntries([openLineExtensions.root,openLineExtensions.nodes].map(({name,columns})=>[name,['store_id',...columns]])),
   ...Object.fromEntries(liveTicketTables.map(({name,columns})=>[name,['store_id',...columns]])),
   ...Object.fromEntries(targetedVisitTables.map(({name,columns})=>[name,['store_id',...columns]])),
   ...Object.fromEntries(masterTables.map(({name,columns})=>[name,['store_id',...columns]])),
@@ -61,6 +65,7 @@ export const backupColumns = Object.freeze({
   [dailyWorkTable.name]:['store_id',...dailyWorkTable.columns],
   [shiftJournalTable.name]:['store_id',...shiftJournalTable.columns],
   [cashTable.name]:['store_id',...cashTable.columns],
+  ...Object.fromEntries(bookingLedgerTables.map(({name,columns})=>[name,['store_id',...columns]])),
   ...Object.fromEntries(printLedgerTables.map(({name,columns})=>[name,['store_id',...columns]])),
   np_security_events:['id','scope_kind','scope_id','recorded_at','actor_uid','actor_email','action','request_id','target_table','before_json','after_json'],
   np_operations:['store_id','operation_id','actor_uid','operation','fingerprint','revision','recorded_at'],

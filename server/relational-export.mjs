@@ -12,7 +12,7 @@ tables.push({table:'np_operations',scope:'store_id = ?',columns:backupColumns.np
 export const relationalExportTables=Object.freeze(tables.map(({table,columns})=>({table,columns})));
 const byTable=new Map(tables.map(t=>[t.table,t]));
 const access=`SELECT s.id,s.name,s.revision FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role='admin' LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid
- WHERE s.id=? AND s.revision=? AND s.owner_uid=m.uid AND p.profile_id IS NULL AND EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=s.id AND marker.position=0 AND substr(marker.payload,1,19)='NP-POS-SECTIONS-VI'||char(10))`;
+ WHERE s.id=? AND s.revision=? AND s.owner_uid=m.uid AND p.profile_id IS NULL AND EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=s.id AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)))`;
 const tableScope=spec=>spec.scope.replaceAll('?','(SELECT id FROM access)');
 const auth=(actor,storeId,revision)=>{
  enforceAdminMfa(actor,'admin');enforceRecentMfa(actor);

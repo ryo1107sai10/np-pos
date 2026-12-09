@@ -2,11 +2,11 @@ import {test,expect} from '@playwright/test';
 import {apply,createDemo} from '../../docs/engine.mjs';
 import {liveScopeCommands} from '../../docs/live-scope.mjs';
 
-test('PIN-protected split store restores a mobile workspace while its API is unreachable and queues a normal order for strict replay',async({page,context,baseURL})=>{
+for(const streamedArchiveMode of [false,true])test(`PIN-protected split store ${streamedArchiveMode?'V19':'legacy'} restores a mobile workspace while its API is unreachable and queues a normal order for strict replay`,async({page,context,baseURL})=>{
  const uid='offline-scope-operator',storeId='offline-scope-shop',pin='582604';
  let current=createDemo('live'),revision=30,disconnected=false;
  const operations=[],apiReads=[];
- const response=()=>({revision,role:'admin',historyRevision:20,state:{...current,closedDays:[],floorMonthSales:42},liveScope:{commands:[...liveScopeCommands],closedDates:[],openingCashHints:[]}});
+ const response=()=>({revision,role:'admin',historyRevision:20,state:{...current,closedDays:[],floorMonthSales:42},liveScope:{commands:[...liveScopeCommands,...(streamedArchiveMode?['saveFloorBooking','markFloorBookingArrival','closeFloorBooking']:[])],...(streamedArchiveMode&&{streamedArchiveMode:true}),closedDates:[],openingCashHints:[]}});
  await context.addInitScript(({uid,storeId})=>{
   localStorage.setItem('np-pos.cloud-workspace.v1',JSON.stringify({uid,id:storeId}));
   window.scopedTestOffline=localStorage.getItem('np-pos.scope-test-offline')==='1';

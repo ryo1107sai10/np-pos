@@ -1,3 +1,5 @@
+import {bookingSqliteRows,bookingLedgerTables} from './booking-ledger.mjs';
+import {archiveExtensionTables} from './archive-line-extensions.mjs';
 import {createReadStream,readFileSync} from 'node:fs';
 import {writeFile} from 'node:fs/promises';
 import {createInterface} from 'node:readline';
@@ -35,8 +37,10 @@ export async function inspectRelationalExport(filename){
    check(line.length>0&&line.length<=2000000&&!footer);
    const row=JSON.parse(line);
    if(!manifest){
-    check(row.type==='manifest'&&row.format==='np-pos-relational-export-v1'&&typeof row.storeId==='string'&&typeof row.storeName==='string'&&natural(row.revision)&&row.revision>0&&Array.isArray(row.tables)&&row.tables.length===relationalExportTables.length);
-    check(row.tables.every((t,i)=>same({table:t.table,columns:t.columns},relationalExportTables[i])&&natural(t.count)));
+    check(row.type==='manifest'&&row.format==='np-pos-relational-export-v1'&&typeof row.storeId==='string'&&typeof row.storeName==='string'&&natural(row.revision)&&row.revision>0&&Array.isArray(row.tables));
+    const prior=relationalExportTables.filter(t=>![...archiveExtensionTables,...bookingLedgerTables].some(x=>x.name===t.table));
+    const specs=row.tables.length===relationalExportTables.length?relationalExportTables:prior;
+    check(row.tables.length===specs.length&&row.tables.every((t,i)=>same({table:t.table,columns:t.columns},specs[i])&&natural(t.count)));
     manifest=row;
     sqlite.prepare('INSERT INTO np_stores(id,name,owner_uid,revision,created_at) VALUES(?,?,?,?,?)').run(row.storeId,row.storeName,'offline-export-inspector',row.revision,0);
     for(const t of row.tables)counts[t.table]=0;
@@ -53,12 +57,12 @@ export async function inspectRelationalExport(filename){
   check(manifest&&footer&&footer.revision===manifest.revision&&footer.rows===total&&same(footer.counts,counts)&&manifest.tables.every(t=>counts[t.table]===t.count));
   check(sqlite.prepare('PRAGMA foreign_key_check').all().length===0);sqlite.exec('COMMIT');
   const id=manifest.storeId,chunks=sqlite.prepare('SELECT position,payload FROM np_state_chunks WHERE store_id=? ORDER BY position').all(id),sections=sqlite.prepare('SELECT section,position,payload FROM np_state_sections WHERE store_id=? ORDER BY section,position').all(id),ledger=sqlite.prepare('SELECT * FROM np_closed_ledger_projection WHERE store_id=?').get(id);
-  check(chunks[0]?.payload?.startsWith('NP-POS-SECTIONS-VI\n')&&ledger);
+  check(['NP-POS-SECTIONS-VI\n','NP-POS-SECTIONS-VJ\n'].some(prefix=>chunks[0]?.payload?.startsWith(prefix))&&ledger);
   check(sqlite.prepare('SELECT COUNT(*) n FROM np_operations WHERE store_id=?').get(id).n===manifest.revision);
   const {state,storage}=decodeStoreSections(chunks,sections,manifest.revision,{historyRows:normalizedHistorySqliteRows(sqlite,id),mediaRows:customerMediaSqliteRows(sqlite,id),
    inventoryRows:inventoryLedgerSqliteRows(sqlite,id),operationalRows:relationalSqliteRows(sqlite,id),cashRows:typedSqliteRows(sqlite,id,cashTable),
    scheduleRows:scheduleSqliteRows(sqlite,id),ticketRows:nativeTicketSqliteRows(sqlite,id),masterRows:masterSqliteRows(sqlite,id),profileRows:profileSqliteRows(sqlite,id),
-   configRuleRows:configRuleSqliteRows(sqlite,id),storeConfigRows:storeConfigSqliteRows(sqlite,id),printRows:printSqliteRows(sqlite,id),
+   configRuleRows:configRuleSqliteRows(sqlite,id),storeConfigRows:storeConfigSqliteRows(sqlite,id),bookingRows:bookingSqliteRows(sqlite,id),printRows:printSqliteRows(sqlite,id),
    ledgerSourceRevision:ledger.source_revision,ledgerFormat:ledger.format_version,ledgerOmittedDays:ledger.omitted_days,allowLargeRestore:true});
   validateOperationalKeys(sqlite,id,state);validateRestoredInventoryLedger(sqlite,id,state,storage,manifest.revision);
   validateActiveArchiveRestore(sqlite,id,state,storage);validateTargetedVisitRestore(sqlite,id,state,storage);

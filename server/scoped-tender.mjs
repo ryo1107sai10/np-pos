@@ -1,6 +1,7 @@
+import {hydrateArchiveLinePayload} from './archive-line-extensions.mjs';
 import {ApiError,requireCondition} from './policy.mjs';
 import {prepared,readRows} from './db-queries.mjs';
-import {closedLedgerTables,reconstructClosedHistory,normalizeClosedLedgerDay} from './closed-ledger.mjs';
+import {closedLedgerTables,reconstructClosedHistory,normalizeClosedLedgerDay,closedLedgerColumnsSql} from './closed-ledger.mjs';
 import {readScopedRegisterHeader} from './scoped-register.mjs';
 import {validCloseEvidence} from '../docs/close-evidence.mjs';
 import {archivedTenderTargetAllowed,archivedTenderDateAllowed,validArchivedTenderCommand} from '../docs/scoped-tender.mjs';
@@ -10,7 +11,7 @@ const failure=()=>new ApiError(503,'tender-history-incomplete','締め済み伝�
 const guard=(ok)=>{if(!ok)throw failure();};
 const methods=['cash','card','qr'];
 const natural=n=>Number.isSafeInteger(n)&&n>=0;
-const cols=(kind,alias)=>closedLedgerTables[kind].columns.map(c=>alias+'.'+c).join(',');
+const cols=closedLedgerColumnsSql;
 const payload=(kind,alias)=>'json_array('+cols(kind,alias)+')';
 const headerBudget=160000,readBudget=512000,tenderBudget=150000;
 function parse(raw){try{const v=JSON.parse(raw);if(Array.isArray(v))return v;}catch{}throw failure();}
@@ -74,7 +75,7 @@ export async function readScopedTenderContext(db,actor,storeId,current,command){
  requireCondition(sameDay?currentCopies.length===1&&same(relevant(currentCopies[0]),relevant(ticket)):currentCopies.length===0,503,'tender-history-incomplete','現在の伝票と締め済み記録の整合性を確認できません。');
  const normalized=normalizeClosedLedgerDay({day,cancellations:[]});
  guard(normalized&&same(normalized.tickets[0],exactRow(ticketRow,'tickets',0))&&['lines','tenders'].every(kind=>{
-   const actual=raw[kind].map(({values})=>JSON.stringify(exactRow(values,kind,0))).sort();
+   const actual=raw[kind].map(({values})=>{const row=exactRow(values,kind,0);if(kind==='lines')row[row.length-1]=hydrateArchiveLinePayload(row.at(-1));return JSON.stringify(row);}).sort();
    return same(actual,normalized[kind].map(row=>JSON.stringify(row)).sort());
  }));
  return {...header,day,ticket,ordinal,raw,previous:current.state,sameDay};

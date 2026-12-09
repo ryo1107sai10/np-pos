@@ -4,7 +4,7 @@ import {isReportDate} from '../docs/report-period.mjs';
 
 // Same marker length as V2–V9 for the existing version-fenced SQL predicates.
 export const scheduleManifestPrefix='NP-POS-SECTIONS-VA\n';
-export const isScheduleManifest=value=>typeof value==='string'&&(value.startsWith(scheduleManifestPrefix)||value.startsWith('NP-POS-SECTIONS-VB\n')||(value.startsWith('NP-POS-SECTIONS-VC\n')||(value.startsWith('NP-POS-SECTIONS-VD\n')||value.startsWith('NP-POS-SECTIONS-VE\n')||value.startsWith('NP-POS-SECTIONS-VF\n')||value.startsWith('NP-POS-SECTIONS-VG\n')||['NP-POS-SECTIONS-VH\n','NP-POS-SECTIONS-VI\n'].some(prefix=>value.startsWith(prefix)))));
+export const isScheduleManifest=value=>typeof value==='string'&&(value.startsWith(scheduleManifestPrefix)||value.startsWith('NP-POS-SECTIONS-VB\n')||(value.startsWith('NP-POS-SECTIONS-VC\n')||(value.startsWith('NP-POS-SECTIONS-VD\n')||value.startsWith('NP-POS-SECTIONS-VE\n')||value.startsWith('NP-POS-SECTIONS-VF\n')||value.startsWith('NP-POS-SECTIONS-VG\n')||['NP-POS-SECTIONS-VH\n','NP-POS-SECTIONS-VI\n','NP-POS-SECTIONS-VJ\n'].some(prefix=>value.startsWith(prefix)))));
 export const maxDailyWorkBytes=128*1024*1024,maxShiftJournalBytes=128*1024*1024;
 export const scheduleOmissionThreshold=2*1024*1024;
 export const scheduleSections=['attendances','shifts'];
@@ -65,7 +65,7 @@ export function scheduleEntriesFromManifest(manifest){
  return entries;
 }
 export function scheduleBytes(entries){return (entries??[]).reduce((sum,p)=>sum+p.bytes,0);}
-export const scheduleOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${scheduleManifestPrefix.length}) IN ('NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)) AND json_valid(${metadata}) THEN
+export const scheduleOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${scheduleManifestPrefix.length}) IN ('NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)) AND json_valid(${metadata}) THEN
  COALESCE((SELECT SUM(json_extract(value,'$.bytes')) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='work-schedule'),0)>=${scheduleOmissionThreshold} ELSE 0 END`;
 function entryFor(section,count,recordBytes,nextOrdinal){
  const entry={name:section,external:'work-schedule',count:0,reversed:false,recordCount:count,recordBytes,nextOrdinal,bytes:recordBytes+Math.max(0,count-1)+2};
@@ -115,8 +115,8 @@ export function decodeScheduleSections(entries,raw,{omitted=false}={}){
  if(raw.some(row=>!entries.some(entry=>entry.name===row.section)))throw fail();
  return output;
 }
-const marker=alias=>`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=${alias}.id AND marker.position=0 AND substr(marker.payload,1,${scheduleManifestPrefix.length}) IN ('NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)))`;
-export const scheduleBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${scheduleManifestPrefix.length}) IN ('NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)))`;
+const marker=alias=>`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=${alias}.id AND marker.position=0 AND substr(marker.payload,1,${scheduleManifestPrefix.length}) IN ('NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)))`;
+export const scheduleBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${scheduleManifestPrefix.length}) IN ('NP-POS-SECTIONS-VA'||char(10),'NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)))`;
 const payloadSql=(section,alias='h')=>`json_array(${tables[section].columns.map(c=>alias+'.'+c).join(',')})`;
 export function scheduleSqliteRows(sqlite,storeId){
  return scheduleSections.flatMap(section=>sqlite.prepare(`SELECT '${section}' section,${payloadSql(section)} payload FROM ${tables[section].name} h WHERE h.store_id=? ORDER BY h.ordinal`).all(storeId));

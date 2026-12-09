@@ -1,3 +1,4 @@
+import {openLineExtensions,closedLineExtensions,archiveLinePayloadSql,hydrateArchiveLinePayload,normalizeArchiveExtensions,writeProjectedArchiveExtensions,appendArchiveExtensions,verifyOpenExtensionCoverage} from './archive-line-extensions.mjs';
 import {ApiError,requireCondition} from './policy.mjs';
 import {prepared,readRows,resultRow} from './db-queries.mjs';
 import {archiveTicketSnapshot,summary} from '../docs/engine.mjs';
@@ -19,7 +20,7 @@ export const openArchiveTables={
  commission:{name:'np_open_archive_commission',columns:['business_date','ordinal','cast_id','cast_position','sales','amount','points_units']},
 };
 const tables=openArchiveTables;
-export const activeArchiveBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)))`;
+export const activeArchiveBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)))`;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 function prepareReceipt(state,row){
  const ticket=row.value,date=state.day.date,ordinal=row.ordinal,snapshot=archiveTicketSnapshot(state,ticket);
@@ -32,10 +33,11 @@ function prepareReceipt(state,row){
  const projection=buildArchiveProjection({closedDays:[{date,ticketSnapshots:[snapshot],sales:totals.sales,tickets:totals.tickets,guests:totals.guests}],cancelledSettlements:[]}).entries.get(date);
  supported(projection?.tickets.length===1);
  const commission=totals.commission.map((v,pos)=>[date,ordinal,v.castId,pos,v.sales,v.amount,Math.round(v.points*1000)]);
- const fact=[date,ordinal,row.logicalBytes,bytes(JSON.stringify(snapshot)),totals.sales,totals.guests,totals.tickets,totals.receivableSales,totals.depositsApplied,
+ const omittedBytes=row.records?.reduce((n,r)=>n+(r.omittedBytes??0),0)??0;
+ const fact=[date,ordinal,row.logicalBytes,bytes(JSON.stringify(snapshot))+omittedBytes,totals.sales,totals.guests,totals.tickets,totals.receivableSales,totals.depositsApplied,
  ...methods.map(m=>totals.tenderPayments[m]),...methods.map(m=>totals.depositsReceived[m]),commission.length,JSON.stringify({...projection.tickets[0],ordinal})];
  supported(fact.slice(1,-1).every(int)&&commission.every(row=>row.slice(3).every(int)));
- return {tickets:normalized.tickets,lines:normalized.lines,tenders:normalized.tenders,facts:[fact],commission};
+ return {tickets:normalized.tickets,lines:normalized.lines,tenders:normalized.tenders,facts:[fact],commission,snapshot};
 }
 function batchInsert(db,storeId,table,rows,condition,args){
  const out=[];let pending=[],size=2;const flush=()=>{if(!pending.length)return;out.push(prepared(db,`INSERT INTO ${table.name}(store_id,${table.columns.join(',')}) SELECT ?,${table.columns.map((_,i)=>`json_extract(value,'$[${i}]')`).join(',')} FROM json_each(?) WHERE ${condition}`,storeId,'['+pending.join(',')+']',...args));pending=[];size=2;};
@@ -51,11 +53,15 @@ export function writeActiveArchiveRows(db,storeId,state,previousState,storage,pr
  if(!previousStorage?.activeTicketsOmitted&&(!same(previousState?.tables,state.tables)||!same(previousState?.cast,state.cast)||!same(previousState?.archivedCast,state.archivedCast)))
   for(const row of storage.ticketRows??[])if(terminal(row.value))ids.add(row.id);
  const out=[],all=[...ids];for(let i=0;i<all.length;i+=300)out.push(prepared(db,`DELETE FROM np_open_archive_tickets WHERE store_id=? AND ticket_id IN(SELECT value FROM json_each(?)) AND ${condition}`,storeId,JSON.stringify(all.slice(i,i+300)),...args));
- const groups=Object.fromEntries(Object.keys(tables).map(k=>[k,[]]));
+ const groups=Object.fromEntries(Object.keys(tables).map(k=>[k,[]])),projected=[],terminalRows=[];
  for(const row of storage.ticketRows??[])if(ids.has(row.id)&&terminal(row.value)){
-  const prepared=prepareReceipt(state,row);for(const key of Object.keys(tables))groups[key].push(...prepared[key]);
+  const receipt=prepareReceipt(state,row);for(const key of Object.keys(tables))groups[key].push(...receipt[key]);terminalRows.push(row);if(row.projectedLegacy){supported(storage.streamedArchiveMode);projected.push({row,snapshot:receipt.snapshot});}
  }
  for(const [key,table] of Object.entries(tables))out.push(...batchInsert(db,storeId,table,groups[key],condition,args));
+ if(storage.streamedArchiveMode&&terminalRows.length){
+  for(const {row,snapshot} of projected)out.push(...writeProjectedArchiveExtensions(db,storeId,state.day.date,row,snapshot,condition,args));
+  if(groups.lines.some(line=>Object.hasOwn(JSON.parse(line.at(-1)),'legacyExtension')))out.push(...normalizeArchiveExtensions(db,storeId,openLineExtensions,condition,args,{date:state.day.date}));
+ }
  return out;
 }
 // Exact store membership/revision fence. Archived bodies are never returned to
@@ -65,6 +71,7 @@ function accessSql(actor,current){return actor?`SELECT s.id FROM np_stores s JOI
 function accessArgs(actor,storeId,current){return actor?[actor.uid,current.role,storeId,current.revision,current.profileId??null]:[storeId,current.revision];}
 export async function readActiveArchiveRollup(db,actor,storeId,current){
  const date=current.state.day.date,entry=current.storage.ticketEntry,args=accessArgs(actor,storeId,current);
+ if(current.storage.streamedArchiveMode)await verifyOpenExtensionCoverage(db,storeId,current.revision,date);
  requireCondition(current.storage.activeTicketMode&&current.storage.activeTicketsOmitted&&current.state.day.status==='open',409,'active-archive-scope','営業中の対象伝票を確認してください。');
  const rows=await readRows(db,`WITH access AS (${accessSql(actor,current)}), scope AS (SELECT id,? AS day FROM access),
  tenderTotals AS (SELECT t.record_ordinal,
@@ -143,6 +150,7 @@ export function appendActiveArchiveClose(db,storeId,next,storage,previous,revisi
    WHERE h.store_id=? AND h.business_date=? AND ${condition}`,storeId,date,storeId,date,...args));
   out.push(...batchInsert(db,storeId,table,normalized[kind],condition,args));
  }
+ if(storage.streamedArchiveMode){out.push(...appendArchiveExtensions(db,storeId,date,ordered,condition,args));if(normalized.lines.some(line=>Object.hasOwn(JSON.parse(line.at(-1)),'legacyExtension')))out.push(...normalizeArchiveExtensions(db,storeId,closedLineExtensions,condition,args,{date}));}
  const projection=buildArchiveProjection(next).entries.get(date);supported(projection);
  const archiveDay={...projection.day,archiveCount:plan.visitCount+projection.tickets.length,detailsComplete:day.tickets===plan.financial.tickets&&day.sales===plan.financial.sales};
  out.push(prepared(db,`INSERT INTO np_archive_days(store_id,business_date,summary) SELECT ?,?,? WHERE ${condition}`,storeId,date,JSON.stringify(archiveDay),...args));
@@ -166,7 +174,7 @@ export function validateActiveArchiveRestore(sqlite,storeId,state,storage){
    const expected=prepareReceipt(state,row);
    for(const [kind,table] of Object.entries(tables)){
     const column=['lines','tenders'].includes(kind)?'record_ordinal':'ordinal';
-    const found=sqlite.prepare(`SELECT ${table.columns.join(',')} FROM ${table.name} WHERE store_id=? AND business_date=? AND ${column}=?`).all(storeId,state.day.date,row.ordinal).map(r=>table.columns.map(c=>r[c]));
+    const found=sqlite.prepare(`SELECT ${table.columns.map(c=>kind==='lines'&&c==='line_payload'?`${archiveLinePayloadSql('h',openLineExtensions)} AS line_payload`:'h.'+c).join(',')} FROM ${table.name} h WHERE store_id=? AND business_date=? AND ${column}=?`).all(storeId,state.day.date,row.ordinal).map(r=>table.columns.map(c=>kind==='lines'&&c==='line_payload'?hydrateArchiveLinePayload(r[c]):r[c]));
     const canonical=list=>list.map(value=>JSON.stringify(value)).sort();
     supported(same(canonical(found),canonical(expected[kind])));expectedCounts[kind]+=expected[kind].length;
    }

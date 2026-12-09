@@ -116,6 +116,7 @@ import * as payrollUI from './payroll-ui.mjs';
 import { getPayrollVariables } from './payroll-formula.mjs';
 import { renderTicketHistory, bindTicketHistory, selectTicketHistoryTable } from './ticket-history.mjs';
 import { archivePage,buildArchiveProjection } from './archive-history.mjs';
+import {demoBusinessManifest,demoBusinessPage,validBusinessManifest,validBusinessPage,renderBusinessDataView} from './business-data-view.mjs';
 import { renderArchiveHistory,demoClosedLedgerPage,demoArchiveCapacity } from './archive-history-ui.mjs';
 import { demoClosedPeriod,validClosedPeriodRange,buildClosedPeriodCsv,closedPeriodSelection } from './closed-period.mjs';
 import {buildScopedPayrollRange,renderScopedPayrollRange,buildScopedPayrollRangeCsv,validPayrollRangeRequest} from './scoped-payroll-range.mjs';
@@ -701,6 +702,10 @@ function permittedAction(action) {
     if(['scope-today-receipt','scope-today-csv','scope-cash-csv'].includes(action))return cloudState.status==='synced'&&Boolean(cloudState.liveScope.todayReport)&&currentRoleAllows('reports')&&(action!=='scope-cash-csv'||currentRole()!=='staff');
     if(['scope-report-prev','scope-report-next'].includes(action))return ['reports','cash','stock'].includes(page)&&canOpenPage(page);
     if(['print-history','print-history-filter','print-history-more'].includes(action))return roleAllowsAction(state,currentRole(),action,currentProfileId())&&currentRoleAllows('printing');
+    if(action==='floor-queue'||action==='floor-wait-new'||action.startsWith('floor-booking-')){
+      const scope=cloudState.liveScope,command=action==='floor-booking-seat'?'seat':action==='floor-booking-arrive'?'markFloorBookingArrival':action==='floor-booking-close'?'closeFloorBooking':'saveFloorBooking';
+      return scope.streamedArchiveMode===true&&cloudState.status==='synced'&&!cloudState.pending&&currentRoleAllows('seatGuests')&&roleAllowsAction(state,currentRole(),action==='floor-booking-more'?'floor-queue':action,currentProfileId())&&(['floor-queue','floor-booking-more'].includes(action)||scope.commands.includes(command));
+    }
     if(scopedViewActions.has(action)||scopedCloudActions.has(action))return true;
     if(cloudState.status!=='synced'||cloudState.pending)return false;
     const command=action==='save-ticket-companion'&&modal?.type==='settled-ticket-companions'?'correctSettledTicketCompanion':scopedActionCommand[action];
@@ -1532,7 +1537,7 @@ function cloudUpdated(next) {
   if(dialog.open&&modal?.type==='archive-accounting'&&(contextChanged||accountChanged||next.coldOffline||next.store&&(!next.state||next.status!=='synced'||next.pending||before.revision!==next.revision)))dialog.close();
   if(dialog.open&&modal?.type==='archive-payroll-range'&&(contextChanged||accountChanged||next.coldOffline||!next.state&&next.store||next.store&&next.status!=='synced'))dialog.close();
   const ownPrintResult=committing&&modal?.type==='print-result'&&next.state&&next.store?.id===modal.storeId;
-  if(dialog.open&&['archive-history','print-history','print-result','merchant-reconciliation','stock-ledger'].includes(modal?.type)&&(contextChanged||accountChanged||next.coldOffline||before.historyReadOnly!==next.historyReadOnly||next.store&&((!next.state&&!(['archive-history','stock-ledger'].includes(modal.type)&&next.historyReadOnly))||(next.status!=='synced'&&!ownPrintResult&&!(['archive-history','stock-ledger'].includes(modal.type)&&(next.historyReadOnly||next.liveScope)&&next.status==='conflict')))))dialog.close();
+  if(dialog.open&&['business-data-view','archive-history','print-history','print-result','merchant-reconciliation','stock-ledger'].includes(modal?.type)&&(contextChanged||accountChanged||next.coldOffline||before.historyReadOnly!==next.historyReadOnly||next.store&&((!next.state&&!(['business-data-view','archive-history','stock-ledger'].includes(modal.type)&&next.historyReadOnly))||(next.status!=='synced'&&!ownPrintResult&&!(['business-data-view','archive-history','stock-ledger'].includes(modal.type)&&(next.historyReadOnly||next.liveScope)&&next.status==='conflict')))))dialog.close();
   if (next.store && next.state && next.store.role !== 'cast') state = next.state;
   else if (next.store && (contextChanged || (before.state && before.store?.role !== 'cast'))) state = createDemo('closed');
   else if (before.store && !next.store) state = loadState();
@@ -2545,6 +2550,33 @@ async function loadStoreConfigLookup(){
  }catch(error){if(modal===active)active.storeConfigLookup={section,field,error:error.message};}
  finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
 }
+async function openBusinessDataView(){
+ if(!permittedAction('archive-data-view')||cloudState.store&&(cloudState.status!=='synced'||cloudState.pending))return;
+ if(cloudState.store&&modal?.type==='archive-history'&&!modal.capacity?.owner)return;
+ const revision=cloudState.store?cloudState.revision:0;
+ openDialog('business-data-view',{demo:!cloudState.store,revision,loading:true});
+ const active=modal;
+ if(active?.type!=='business-data-view')return;
+ try{
+  const manifest=active.demo?demoBusinessManifest(state):await cloud.readRelationalExportManifest(revision);
+  if(modal!==active||!dialog.open)return;
+  if(!validBusinessManifest(manifest))throw new Error('営業データの分類を確認できません。');
+  active.manifest=manifest;active.loading=false;
+  const spec=manifest.tables.find(t=>t.table==='demo:tickets'||t.table==='np_floor_booking_records'&&t.count>0)??manifest.tables.find(t=>t.count>0)??manifest.tables[0];
+  if(spec)await loadBusinessDataPage(active,spec);else paintDialog();
+ }catch(error){if(modal===active&&dialog.open){active.error=error.message;active.loading=false;paintDialog();}}
+}
+async function loadBusinessDataPage(active,spec,after=null,stack=[],start=0){
+ if(modal!==active||active.loading||!permittedAction('archive-data-view'))return;
+ active.loading=true;active.spec=spec;active.error=null;active.page=null;paintDialog();
+ try{
+  const result=active.demo?demoBusinessPage(state,spec.table,after):await cloud.readRelationalExportPage({table:spec.table,revision:active.revision,after,limit:20});
+  if(modal!==active||!dialog.open)return;
+  if(!validBusinessPage(result,spec,after))throw new Error('営業データのページ内容を確認できません。');
+  Object.assign(active,{page:result,after,stack,start});
+ }catch(error){if(modal===active&&dialog.open)active.error=error.message;}
+ finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
+}
 async function exportRelationalBusiness(){
  const active=modal;if(active?.type!=='archive-history'||active.exporting||!permittedAction('archive-search'))return;
  if(!cloudState.store){downloadFile('np-pos-demo-split-'+state.day.date+'.ndjson',demoExportText(state),'application/x-ndjson');toast('サンプルデータを書き出しました。');return;}
@@ -2568,17 +2600,17 @@ async function exportRelationalBusiness(){
  finally{active.exporting=false;if(modal===active&&dialog.open)paintDialog();}
 }
 async function compactStorageFromArchive(kind){
-  const media=kind==='media',entities=kind==='entities',inventory=kind==='inventory',operational=kind==='operational',relations=kind==='relations',attendance=kind==='attendance',schedule=kind==='schedule',tickets=kind==='tickets',activeTickets=kind==='active-tickets',targetedTickets=kind==='targeted-tickets',profileRules=kind==='profile-rules',configScope=kind==='config-rule-scope',masterIntegrity=kind==='master-integrity',deepRelations=kind==='deep-relations',printLedger=kind==='print-ledger';
-  const active=modal;if(active?.type!=='archive-history'||active.loading||!cloudState.store||cloudState.status!=='synced'||cloudState.pending||!(printLedger?active.capacity?.printLedgerEligible:deepRelations?active.capacity?.deepRelationsEligible:masterIntegrity?active.capacity?.masterIntegrityEligible:configScope?active.capacity?.configRuleScopeEligible:profileRules?active.capacity?.profileRuleEligible:targetedTickets?active.capacity?.targetedTicketEligible:activeTickets?active.capacity?.activeTicketEligible:tickets?active.capacity?.ticketEligible:schedule?active.capacity?.scheduleEligible:attendance?active.capacity?.attendanceEligible:relations?active.capacity?.relationsEligible:operational?active.capacity?.typedEligible:entities?active.capacity?.entityEligible:media?active.capacity?.mediaEligible:inventory?active.capacity?.inventoryEligible:active.capacity?.eligible)||!permittedAction('archive-search'))return;
-  const reason=dialog.querySelector(printLedger?'[name=printLedgerReason]':deepRelations?'[name=deepRelationsReason]':masterIntegrity?'[name=masterIntegrityReason]':configScope?'[name=configRuleScopeReason]':profileRules?'[name=profileRuleCompactionReason]':targetedTickets?'[name=targetedTicketCompactionReason]':activeTickets?'[name=activeTicketCompactionReason]':tickets?'[name=ticketCompactionReason]':schedule?'[name=scheduleCompactionReason]':attendance?'[name=attendanceCompactionReason]':relations?'[name=relationsCompactionReason]':operational?'[name=operationalCompactionReason]':entities?'[name=entityCompactionReason]':media?'[name=mediaCompactionReason]':inventory?'[name=inventoryCompactionReason]':'[name=historyCompactionReason]')?.value.trim()??'';
+  const media=kind==='media',entities=kind==='entities',inventory=kind==='inventory',operational=kind==='operational',relations=kind==='relations',attendance=kind==='attendance',schedule=kind==='schedule',tickets=kind==='tickets',activeTickets=kind==='active-tickets',targetedTickets=kind==='targeted-tickets',profileRules=kind==='profile-rules',configScope=kind==='config-rule-scope',masterIntegrity=kind==='master-integrity',deepRelations=kind==='deep-relations',printLedger=kind==='print-ledger',streamedArchive=kind==='streamed-archive';
+  const active=modal;if(active?.type!=='archive-history'||active.loading||!cloudState.store||cloudState.status!=='synced'||cloudState.pending||!(streamedArchive?active.capacity?.streamedArchiveEligible:printLedger?active.capacity?.printLedgerEligible:deepRelations?active.capacity?.deepRelationsEligible:masterIntegrity?active.capacity?.masterIntegrityEligible:configScope?active.capacity?.configRuleScopeEligible:profileRules?active.capacity?.profileRuleEligible:targetedTickets?active.capacity?.targetedTicketEligible:activeTickets?active.capacity?.activeTicketEligible:tickets?active.capacity?.ticketEligible:schedule?active.capacity?.scheduleEligible:attendance?active.capacity?.attendanceEligible:relations?active.capacity?.relationsEligible:operational?active.capacity?.typedEligible:entities?active.capacity?.entityEligible:media?active.capacity?.mediaEligible:inventory?active.capacity?.inventoryEligible:active.capacity?.eligible)||!permittedAction('archive-search'))return;
+  const reason=dialog.querySelector(streamedArchive?'[name=streamedArchiveReason]':printLedger?'[name=printLedgerReason]':deepRelations?'[name=deepRelationsReason]':masterIntegrity?'[name=masterIntegrityReason]':configScope?'[name=configRuleScopeReason]':profileRules?'[name=profileRuleCompactionReason]':targetedTickets?'[name=targetedTicketCompactionReason]':activeTickets?'[name=activeTicketCompactionReason]':tickets?'[name=ticketCompactionReason]':schedule?'[name=scheduleCompactionReason]':attendance?'[name=attendanceCompactionReason]':relations?'[name=relationsCompactionReason]':operational?'[name=operationalCompactionReason]':entities?'[name=entityCompactionReason]':media?'[name=mediaCompactionReason]':inventory?'[name=inventoryCompactionReason]':'[name=historyCompactionReason]')?.value.trim()??'';
   if(!reason||reason.length>300){active.capacityError='切替理由を300文字以内で入力してください。';paintDialog();return;}
   const revision=active.capacity.revision;
   if(revision!==cloudState.revision){active.capacityError='保存番号が更新されました。保存方式の事前確認を再実行してください。';paintDialog();return;}
-  const title=printLedger?'V18印刷履歴・対象別営業台帳':deepRelations?'V17入出庫・複合設定の独立台帳':masterIntegrity?'V16有効マスターと店舗設定台帳':configScope?'V15料金・歩合の適用日別台帳':profileRules?'V14顧客・商品設定台帳':targetedTickets?'V13利用中の対象伝票台帳':activeTickets?'V12対象伝票台帳':tickets?'V11営業伝票専用台帳':schedule?'V10日別勤務・シフト台帳':attendance?'V9勤怠台帳':relations?'V8関連レコード':operational?'業務台帳':entities?'個別レコード':media?'顧客写真':inventory?'在庫台帳':'締め済み履歴';
+  const title=streamedArchive?'V19伝票・予約履歴台帳':printLedger?'V18印刷履歴・対象別営業台帳':deepRelations?'V17入出庫・複合設定の独立台帳':masterIntegrity?'V16有効マスターと店舗設定台帳':configScope?'V15料金・歩合の適用日別台帳':profileRules?'V14顧客・商品設定台帳':targetedTickets?'V13利用中の対象伝票台帳':activeTickets?'V12対象伝票台帳':tickets?'V11営業伝票専用台帳':schedule?'V10日別勤務・シフト台帳':attendance?'V9勤怠台帳':relations?'V8関連レコード':operational?'業務台帳':entities?'個別レコード':media?'顧客写真':inventory?'在庫台帳':'締め済み履歴';
   if(!window.confirm(`全端末を最新版に更新し、独立バックアップを確認しましたか？ ${title}の保存方式を切り替えます。`))return;
   const attempt=active.mediaAttempt?.kind===kind&&active.mediaAttempt.revision===revision&&active.mediaAttempt.reason===reason?active.mediaAttempt:{kind,revision,reason,operationId:crypto.randomUUID()};
   active.mediaAttempt=attempt;active.loading=true;active.capacityError='';paintDialog();
-  try{await (printLedger?cloud.compactPrintLedger:deepRelations?cloud.compactDeepRelations:masterIntegrity?cloud.compactMasterIntegrity:configScope?cloud.compactConfigRuleScope:profileRules?cloud.compactProfileRules:targetedTickets?cloud.compactTargetedTicketScope:activeTickets?cloud.compactActiveTicketScope:tickets?cloud.compactNativeTickets:schedule?cloud.compactWorkSchedule:attendance?cloud.compactAttendanceLedger:relations?cloud.compactOperationalRelations:operational?cloud.compactOperationalLedger:entities?cloud.compactStateEntities:media?cloud.compactCustomerMedia:inventory?cloud.compactInventoryLedger:cloud.compactClosedHistory)({expectedRevision:revision,reason,operationId:attempt.operationId});
+  try{await (streamedArchive?cloud.compactStreamedArchive:printLedger?cloud.compactPrintLedger:deepRelations?cloud.compactDeepRelations:masterIntegrity?cloud.compactMasterIntegrity:configScope?cloud.compactConfigRuleScope:profileRules?cloud.compactProfileRules:targetedTickets?cloud.compactTargetedTicketScope:activeTickets?cloud.compactActiveTicketScope:tickets?cloud.compactNativeTickets:schedule?cloud.compactWorkSchedule:attendance?cloud.compactAttendanceLedger:relations?cloud.compactOperationalRelations:operational?cloud.compactOperationalLedger:entities?cloud.compactStateEntities:media?cloud.compactCustomerMedia:inventory?cloud.compactInventoryLedger:cloud.compactClosedHistory)({expectedRevision:revision,reason,operationId:attempt.operationId});
     if(modal===active&&dialog.open){active.capacity=await cloud.inspectClosedHistory();active.mediaAttempt=null;toast(`${title}の保存方式を切り替えました。`);}}
   catch(error){if(modal===active&&dialog.open)active.capacityError=`${error.message}　保存方式の事前確認から現在の状態を確認してください。`;}
   finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
@@ -2875,6 +2907,10 @@ function paintDialog(layoutFileInput) {
     if(!permittedAction('archive-payroll-range-open')){present('日付指定の給与集計','<p class="notice">店舗管理者の権限と同期が必要です。</p>',null);return;}
     present('日付指定の給与集計',renderScopedPayrollRange(modal,{escape,button,yen}),null,{style:'ops-modal modal-wide'});return;
   }
+  if(modal.type==='business-data-view'){
+    if(!permittedAction('archive-data-view')||cloudState.store&&modal.revision!==cloudState.revision){present('全営業データの分割閲覧','<p class="notice">保存版が変更されました。最新の状態で開き直してください。</p>'+button('最新の保存版で開き直す','archive-data-reload',{tone:'secondary'}),null);return;}
+    present('全営業データの分割閲覧',renderBusinessDataView(modal,{escape,button}),null,{style:'ops-modal modal-wide'});return;
+  }
   if(modal.type==='archive-history'){
     if(currentRole()!=='admin'){present('締め済み営業日・伝票概要','<p class="notice">店舗管理者の権限が必要です。</p>',null);return;}
     const registerCorrection=permittedAction('archive-register-correct')?scopedRegisterRecord(cloudState.liveScope,state,modal.ledger?.header,cloudState.historyRevision):null;
@@ -2942,7 +2978,7 @@ function paintDialog(layoutFileInput) {
       present('期間別歩合の取消',renderCommissionCampaignCancel(row,{escape}),'取消を確定',{style:'ops-modal'});return;
     }
     case 'floor-queue':
-      present('予約・待機一覧',renderFloorQueue(state,modal.queueDate??state.day.date,{escape,button,tableName}),null,{style:'ops-modal'});
+      present('予約・待機一覧',renderFloorQueue(state,modal.queueDate??state.day.date,{escape,button,tableName,history:modal.queueHistory}),null,{style:'ops-modal'});
       return;
     case 'floor-booking-editor': {
       const booking=modal.bookingId?getFloorBooking(state,modal.bookingId):null;
@@ -5326,6 +5362,8 @@ function clickAction(target) {
     if(direct){if(range.valid)void loadArchivePeriod(range.start,range.end);return;}
     void loadArchiveHistory();return;
   }
+  if(['archive-data-view','archive-data-reload'].includes(action)){void openBusinessDataView();return;}
+  if(modal?.type==='business-data-view'&&['archive-data-next','archive-data-prev'].includes(action)){const m=modal;if(!m.loading&&m.page){if(action==='archive-data-next'&&m.page.nextAfter!==null)void loadBusinessDataPage(m,m.spec,m.page.nextAfter,[...m.stack,{after:m.after,start:m.start}],m.start+m.page.rows.length);else if(action==='archive-data-prev'&&m.stack.length){const last=m.stack.at(-1);void loadBusinessDataPage(m,m.spec,last.after,m.stack.slice(0,-1),last.start);}}return;}
   if(action.startsWith('archive-')&&modal?.type==='archive-history'&&!modal.loading){
     if(action==='archive-store-config-search'){void loadStoreConfigLookup();return;}
     if(action==='archive-rule-search'){void loadConfigRuleLookup();return;}
@@ -5344,7 +5382,7 @@ function clickAction(target) {
       modal.operational={...model,kind:action==='archive-completed-lines'?'line':'payment',target:id,recordId:'',after:null,result:null,error:''};paintDialog();void loadOperationalLookup(false);return;
     }
     if(action==='archive-operational-search'||action==='archive-operational-next'||action==='archive-operational-example'){void loadOperationalLookup(action==='archive-operational-next',action==='archive-operational-example'?id:null);return;}
-    if(['archive-print-ledger-compact','archive-deep-relations-compact','archive-master-integrity-compact','archive-config-rule-scope-compact','archive-profile-rules-compact','archive-targeted-tickets-compact','archive-media-compact','archive-history-compact','archive-entities-compact','archive-inventory-compact','archive-operational-compact','archive-relations-compact','archive-attendance-compact','archive-schedule-compact','archive-tickets-compact','archive-active-tickets-compact'].includes(action)){void compactStorageFromArchive(action==='archive-print-ledger-compact'?'print-ledger':action==='archive-deep-relations-compact'?'deep-relations':action==='archive-master-integrity-compact'?'master-integrity':action==='archive-config-rule-scope-compact'?'config-rule-scope':action==='archive-profile-rules-compact'?'profile-rules':action==='archive-targeted-tickets-compact'?'targeted-tickets':action==='archive-active-tickets-compact'?'active-tickets':action==='archive-tickets-compact'?'tickets':action==='archive-schedule-compact'?'schedule':action==='archive-attendance-compact'?'attendance':action==='archive-relations-compact'?'relations':action==='archive-operational-compact'?'operational':action==='archive-entities-compact'?'entities':action==='archive-media-compact'?'media':action==='archive-inventory-compact'?'inventory':'history');return;}
+    if(['archive-streamed-archive-compact','archive-print-ledger-compact','archive-deep-relations-compact','archive-master-integrity-compact','archive-config-rule-scope-compact','archive-profile-rules-compact','archive-targeted-tickets-compact','archive-media-compact','archive-history-compact','archive-entities-compact','archive-inventory-compact','archive-operational-compact','archive-relations-compact','archive-attendance-compact','archive-schedule-compact','archive-tickets-compact','archive-active-tickets-compact'].includes(action)){void compactStorageFromArchive(action==='archive-streamed-archive-compact'?'streamed-archive':action==='archive-print-ledger-compact'?'print-ledger':action==='archive-deep-relations-compact'?'deep-relations':action==='archive-master-integrity-compact'?'master-integrity':action==='archive-config-rule-scope-compact'?'config-rule-scope':action==='archive-profile-rules-compact'?'profile-rules':action==='archive-targeted-tickets-compact'?'targeted-tickets':action==='archive-active-tickets-compact'?'active-tickets':action==='archive-tickets-compact'?'tickets':action==='archive-schedule-compact'?'schedule':action==='archive-attendance-compact'?'attendance':action==='archive-relations-compact'?'relations':action==='archive-operational-compact'?'operational':action==='archive-entities-compact'?'entities':action==='archive-media-compact'?'media':action==='archive-inventory-compact'?'inventory':'history');return;}
     if(action==='archive-period'){
       const start=dialog.querySelector('[name="archiveStart"]')?.value||'',end=dialog.querySelector('[name="archiveEnd"]')?.value||'';
       void loadArchivePeriod(start,end);return;
@@ -5425,7 +5463,8 @@ function clickAction(target) {
     openDialog(action,{ruleId:id});return;
   }
   if(action==='settlement-facts-export'){openDialog(action);return;}
-  if (action==='floor-queue') { openDialog(action,{queueDate:target.dataset.queueDate??state.day.date}); return; }
+  if (action==='floor-queue') { openFloorQueue(target.dataset.queueDate??state.day.date); return; }
+  if(action==='floor-booking-more'){void loadFloorBookingHistory(modal,true);return;}
   if (['floor-booking-new','floor-wait-new'].includes(action)) {
     const queueDate=modal?.queueDate??state.day.date;
     if (action==='floor-wait-new' && (state.day.status!=='open'||queueDate!==state.day.date)) return;
@@ -6260,7 +6299,7 @@ function clickAction(target) {
     const ticket = getTicketForTable(state,id);
     if (!ticket) {
       const booking=permittedAction('floor-queue')?bookingForTable(state,id):null;
-      if (booking?.date===state.day.date&&booking.startAt<=Date.now()) openDialog('floor-queue',{queueDate:booking.date});
+      if (booking?.date===state.day.date&&booking.startAt<=Date.now()) openFloorQueue(booking.date);
       else if (permittedAction('seat')) openDialog('seat',{tableId:id});
       return;
     }
@@ -6470,6 +6509,21 @@ async function downloadPayrollZip({records,storeName,start,end,control,periodRef
   }
 }
 
+function openFloorQueue(date){
+ openDialog('floor-queue',{queueDate:date});
+ void loadFloorBookingHistory(modal);
+}
+async function loadFloorBookingHistory(active,more=false){
+ if(active?.type!=='floor-queue'||modal!==active||!cloudState.liveScope?.omittedFields?.includes('floorBookings.history')||!permittedAction('floor-queue')||active.queueHistory?.loading)return;
+ const date=active.queueDate,revision=cloudState.revision,previous=more?active.queueHistory:null;
+ if(more&&previous?.nextAfter==null)return;
+ const history={records:previous?.records??[],nextAfter:previous?.nextAfter??null,loading:true};active.queueHistory=history;paintDialog();
+ try{const result=await cloud.readBookingHistory({revision,date,after:history.nextAfter});
+  if(modal!==active||active.queueHistory!==history||!dialog.open||active.queueDate!==date||cloudState.revision!==revision)return;
+  history.records=[...history.records,...result.records];history.nextAfter=result.nextAfter;
+ }catch(error){history.error=error.message;}
+ finally{history.loading=false;if(modal===active&&active.queueHistory===history&&dialog.open)paintDialog();}
+}
 async function commitFloorBooking(command,message) {
   let date=modal?.queueDate??state.day.date;
   const next=await commit(command,message);
@@ -6477,7 +6531,7 @@ async function commitFloorBooking(command,message) {
     const saved=command.bookingId?getFloorBooking(next,command.bookingId):next.floorBookings?.at(-1);
     date=saved?.date??date;
   }
-  if (next && !dialog.open && permittedAction('floor-queue')) openDialog('floor-queue',{queueDate:date});
+  if (next && !dialog.open && permittedAction('floor-queue')) openFloorQueue(date);
 }
 
 async function exportSettlementFacts(range) {
@@ -7424,8 +7478,9 @@ dialog.addEventListener('change', (event) => {
   if(modal?.type==='procurement-request'&&event.target.name==='poStockId'){updatePurchaseLineDefault(state,event.target.closest('[data-procurement-line]'));return;}
   if(['ticket-split','ticket-merge','ticket-partial-settle'].includes(modal?.type))refreshTicketTransfer(event);
   const {name,value,checked} = event.target;
+  if(modal?.type==='business-data-view'&&name==='businessDataTable'){const spec=modal.manifest?.tables.find(t=>t.table===value);if(spec&&!modal.loading)void loadBusinessDataPage(modal,spec);return;}
   if (modal?.type==='floor-queue'&&name==='floorQueueDate'&&/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    modal.queueDate=value; paintDialog(); return;
+    modal.queueDate=value;modal.queueHistory=null;paintDialog();void loadFloorBookingHistory(modal);return;
   }
   if (modal?.type === 'attendance-batch' && name === 'attendanceRow') {
     const fields = event.target.closest('[data-attendance-batch-row]')?.querySelector('[data-attendance-batch-fields]');

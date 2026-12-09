@@ -1,3 +1,4 @@
+import {archiveLinePayloadSql,hydrateArchiveLinePayload,normalizeArchiveExtensions,closedLineExtensions} from './archive-line-extensions.mjs';
 import {isReportDate} from '../docs/report-period.mjs';
 import {prepared,readRows} from './db-queries.mjs';
 import {ApiError,requireCondition} from './policy.mjs';
@@ -20,6 +21,8 @@ export const closedLedgerTables={
   tenders:{name:'np_closed_ledger_tenders',columns:['business_date','record_ordinal','tender_kind','ordinal','tender_id','method','amount_yen','card_fee_yen','tender_payload']},
 };
 const tables=closedLedgerTables;
+export const closedLedgerColumnsSql=(kind,alias)=>tables[kind].columns.map(c=>kind==='lines'&&c==='line_payload'?archiveLinePayloadSql(alias):alias+'.'+c).join(',');
+
 
 // Keep references to unchanged days; their full entity rows are not rebuilt
 // for a live order or on a correction to a different business date.
@@ -131,6 +134,7 @@ export function closedLedgerStatements(db,storeId,next,previous,storage,previous
   // Parent rows are inserted before their children; the FK cascades only the
   // derived rows of replaced days. The canonical state is not removed.
   for(const key of Object.keys(tables))statements.push(...writers[key].finish());
+  if(storage.streamedArchiveMode)for(const date of changed)statements.push(...normalizeArchiveExtensions(db,storeId,closedLineExtensions,condition,conditionArgs,{date}));
   const ledgerRevision=!fresh||changed.length||omitted!==previousStorage?.ledgerOmittedDays?revision:previousStorage.ledgerRevision;
   statements.push(prepared(db,`INSERT INTO np_closed_ledger_projection (store_id,source_revision,ledger_revision,format_version,omitted_days)
     SELECT ?,?,?,?,? WHERE ${condition} ON CONFLICT(store_id) DO UPDATE SET source_revision=excluded.source_revision,
@@ -157,6 +161,7 @@ export function appendClosedLedgerStatements(db,storeId,next,storage,previousSto
     for(const values of normalized[key])writer.add(values);
     statements.push(...writer.finish());
   }
+  if(storage.streamedArchiveMode)statements.push(...normalizeArchiveExtensions(db,storeId,closedLineExtensions,condition,conditionArgs,{date}));
   statements.push(prepared(db,`UPDATE np_closed_ledger_projection SET source_revision=?,ledger_revision=? WHERE store_id=? AND ${condition}`,
     revision,revision,storeId,...conditionArgs));
   return statements;
@@ -215,7 +220,7 @@ function recordResponse(record,kind){
       counts:{lines:record.line_count,payments:record.payment_count,deposits:record.deposit_count},ticket,cancellation};
   }
   if(kind==='lines'){
-    const line=parse(record.line_payload);if(line.id!==record.line_id||integer(line.total)!==record.total_yen||text(line.menuId)!==record.menu_id||
+    const line=parse(hydrateArchiveLinePayload(record.resolved_line_payload??record.line_payload));if(line.id!==record.line_id||integer(line.total)!==record.total_yen||text(line.menuId)!==record.menu_id||
       integer(line.quantity)!==record.quantity||integer(line.price)!==record.unit_price_yen||integer(line.cancelledAt)!==record.cancelled_at)throw incomplete();
     return {ordinal:record.ordinal,lineId:record.line_id,menuId:record.menu_id,quantity:record.quantity,unitPriceYen:record.unit_price_yen,totalYen:record.total_yen,cancelledAt:record.cancelled_at,line};
   }
@@ -478,7 +483,7 @@ export async function readClosedLedger(db,actor,storeId,input,canonical){
   }else{
     const isLine=kind==='lines',table=isLine?tables.lines:tables.tenders;
     const count=kind==='lines'?'line_count':kind==='payments'?'payment_count':'deposit_count';
-    sql=`${base} SELECT a.*,d.business_date AS found,t.ordinal AS record_found,t.${count} AS expected_count,r.* FROM access a ${dayJoin}
+    sql=`${base} SELECT a.*,d.business_date AS found,t.ordinal AS record_found,t.${count} AS expected_count,r.*${isLine?','+archiveLinePayloadSql('r')+' AS resolved_line_payload':''} FROM access a ${dayJoin}
       LEFT JOIN np_closed_ledger_tickets t ON t.store_id=d.store_id AND t.business_date=d.business_date AND t.ordinal=?
       LEFT JOIN ${table.name} r ON r.store_id=t.store_id AND r.business_date=t.business_date AND r.record_ordinal=t.ordinal
         ${isLine?'':'AND r.tender_kind=?'} AND (? IS NULL OR r.ordinal>?) ORDER BY r.ordinal LIMIT ?`;

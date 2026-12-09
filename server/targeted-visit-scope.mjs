@@ -8,7 +8,7 @@ export const targetedVisitTables=[
  {name:'np_live_visit_scope',columns:['ticket_id','native_bytes','table_count','total_yen','remaining_yen','resumed_at','paused_at','pause_source','discount_pending','sales','guests','tickets','receivable_sales','deposits_applied','cash_tender','card_tender','qr_tender','cash_deposit','card_deposit','qr_deposit']},
  {name:'np_live_visit_active_tables',columns:['ticket_id','table_id','ordinal']}
 ];
-export const targetedVisitBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)))";
+export const targetedVisitBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)))";
 const methods=['cash','card','qr'],numeric=x=>Number.isSafeInteger(x)&&x>=0;
 const fail=()=>new ApiError(503,'targeted-visit-incomplete','利用中の卓・伝票一覧の整合性を確認できません。元データは保持されています。');
 const check=x=>{if(!x)throw fail();};
@@ -107,7 +107,7 @@ export async function prepareTargetedVisitScope(db,actor,storeId,current){
  check(totalBytes===entry.active.recordBytes&&actualTables===tableCount);
  current.storage.targetedFacts=facts;current.storage.targetedStubs=stubs;current.state={...current.state,tickets:stubs};return updateTargetedRollup(current);
 }
-export const targetedVisitCommands=new Set(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion','saveCustomer']);
+export const targetedVisitCommands=new Set(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion','saveCustomer','saveFloorBooking','markFloorBookingArrival','closeFloorBooking']);
 export async function focusTargetedVisit(db,actor,storeId,current,id,{required=false,projectLegacy=true}={}){
  if(!current.storage?.targetedTicketsOmitted)return current;
  const stub=current.storage.targetedStubs.find(row=>row.id===id);
@@ -131,6 +131,7 @@ export async function prepareTargetedCommand(db,actor,storeId,current,command,no
  if(command.type==='setTableAutoExtension')id=current.state.tickets.find(row=>row.tableIds.includes(command.tableId))?.id??null;
  if(command.type==='syncAutoExtensions')id=current.state.tickets.find(row=>{const at=getTicketAutoExtensionAt(current.state,row);return at!==null&&at<=now;})?.id??null;
  const projectLegacy=new Set(['order','extend','extendOverdue','syncAutoExtensions','deposit','settle','move','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','discount','approveDiscount','rejectDiscount','adjustTicketEnd','setTicketCustomer','setTicketCompanion','issuePrintDocument']);
+ if(current.storage.streamedArchiveMode)for(const type of ['depart','serve','kitchenStage','cancelLine','editTicketLine','cancelTicketExtension','adjustTicketGuests','void','editDeposit','cancelDeposit'])projectLegacy.add(type);
  if(id!==null)await focusTargetedVisit(db,actor,storeId,current,id,{required:true,projectLegacy:projectLegacy.has(command.type)});
  return current;
 }

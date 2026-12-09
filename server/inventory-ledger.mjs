@@ -250,7 +250,7 @@ export async function readInventoryLedger(db,actor,storeId,{stockId=null,start=n
  requireCondition((stockId===null||id(stockId))&&(start===null||isReportDate(start))&&(end===null||isReportDate(end))&&(!start||!end||start<=end)
  &&(before===null||validNumber(before)&&validNumber(revision))&&(revision===null||validNumber(revision))&&Number.isSafeInteger(limit)&&limit>=1&&limit<=30,400,'invalid-inventory-query','在庫履歴の検索条件を確認してください。');
  const rows=await readRows(db,`WITH access AS (SELECT s.id,s.revision,m.role,p.source_revision,p.ledger_revision,p.format_version,p.supported,p.movement_count,
- (SELECT substr(payload,1,19) IN ('NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)) FROM np_state_chunks WHERE store_id=s.id AND position=0) AS deep_relations,
+ (SELECT substr(payload,1,19) IN ('NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)) FROM np_state_chunks WHERE store_id=s.id AND position=0) AS deep_relations,
  (SELECT COUNT(*) FROM np_inventory_movements x WHERE x.store_id=s.id) AS actual_count,
  (SELECT MIN(ordinal) FROM np_inventory_movements x WHERE x.store_id=s.id) AS first_ordinal,
  (SELECT MAX(ordinal) FROM np_inventory_movements x WHERE x.store_id=s.id) AS last_ordinal FROM np_stores s
