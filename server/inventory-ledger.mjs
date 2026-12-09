@@ -50,11 +50,11 @@ export function inventoryMicros(value){
 function quantity(value){const units=inventoryMicros(value);if(units===null)return null;const n=Number(units);return Number.isSafeInteger(n)?n:null;}
 function payload(record){const json=JSON.stringify(record);check(typeof json==='string'&&byteLength(json)<=entityMax);return json;}
 function row(values){check(byteLength(JSON.stringify(values))+1<=batchMax-2);return values;}
-function stockRow(item,archived,ordinal){check(object(item)&&id(item.id));return row([item.id,archived,ordinal,short(item.name),short(item.unit),quantity(item.quantity),quantity(item.minimum),inventoryMicros(item.unitCost),inventoryMicros(item.value),payload(item)]);}
+function stockRow(item,archived,ordinal,identityOnly=false){check(object(item)&&id(item.id));return row([item.id,archived,ordinal,short(item.name),short(item.unit),identityOnly&&archived?null:quantity(item.quantity),identityOnly&&archived?null:quantity(item.minimum),identityOnly&&archived?null:inventoryMicros(item.unitCost),identityOnly&&archived?null:inventoryMicros(item.value),payload(identityOnly?{id:item.id}:item)]);}
 function movementRow(movement,ordinal){check(object(movement)&&id(movement.id)&&id(movement.stockId)&&(movement.reversesId==null||id(movement.reversesId)));return row([movement.id,movement.stockId,ordinal,isReportDate(movement.date)?movement.date:null,integer(movement.at),short(movement.kind),quantity(movement.quantity),inventoryMicros(movement.unitCost),inventoryMicros(movement.valueChange),inventoryMicros(movement.cost),id(movement.ticketId)?movement.ticketId:null,id(movement.sourceLineId)?movement.sourceLineId:null,movement.reversesId??null,payload(movement)]);}
-function items(state){
+function items(state,identityOnly=false){
  check(Array.isArray(state.stock)&&(state.archivedStock===undefined||Array.isArray(state.archivedStock)));
- const result=[...state.stock.map((item,i)=>stockRow(item,0,i)),...(state.archivedStock??[]).map((item,i)=>stockRow(item,1,i))];
+ const result=[...state.stock.map((item,i)=>stockRow(item,0,i,identityOnly)),...(state.archivedStock??[]).map((item,i)=>stockRow(item,1,i,identityOnly))];
  check(new Set(result.map(row=>row[0])).size===result.length);return result;
 }
 function movementRows(state,itemRows){
@@ -66,7 +66,7 @@ function movementRows(state,itemRows){
  }
  return result;
 }
-export function normalizeInventoryLedger(state){try{const stock=items(state);return {items:stock,movements:movementRows(state,stock)};}catch(error){if(error.message==='unsupported-inventory-ledger')return null;throw error;}}
+export function normalizeInventoryLedger(state,{identityOnly=false}={}){try{const stock=items(state,identityOnly);return {items:stock,movements:movementRows(state,stock)};}catch(error){if(error.message==='unsupported-inventory-ledger')return null;throw error;}}
 function statementsForRows(db,storeId,table,rows,condition,args,upsert=false){
  if(!rows.length)return [];
  const statements=[];let pending=[],size=2;
@@ -92,8 +92,8 @@ function incrementalStatements(db,storeId,condition,args,revision,oldItems,newIt
  }
  return [...statementsForRows(db,storeId,itemTable,changed,condition,args,true),...statementsForRows(db,storeId,movementTable,movements,condition,args),marker(db,storeId,revision,revision,true,newItems.length,newMoves.length,condition,args)];
 }
-function rebuildStatements(db,storeId,next,revision,condition,args){
- const normalized=normalizeInventoryLedger(next);
+function rebuildStatements(db,storeId,next,revision,condition,args,identityOnly=false){
+ const normalized=normalizeInventoryLedger(next,{identityOnly});
  const statements=[prepared(db,`DELETE FROM ${movementTable.name} WHERE store_id=? AND ${condition}`,storeId,...args),prepared(db,`DELETE FROM ${itemTable.name} WHERE store_id=? AND ${condition}`,storeId,...args)];
  if(normalized){statements.push(...statementsForRows(db,storeId,itemTable,normalized.items,condition,args),...statementsForRows(db,storeId,movementTable,normalized.movements,condition,args));}
  statements.push(marker(db,storeId,revision,revision,Boolean(normalized),normalized?.items.length??0,normalized?.movements.length??0,condition,args));return statements;
@@ -153,7 +153,7 @@ export async function requireUnlinkedInventoryCash(db,storeId,current,movementId
 function omittedInventoryStatements(db,storeId,next,previous,storage,previousStorage,revision,condition,args){
  try{
   check(inventoryScopeFenceMatches(previousStorage,revision-1,previous)&&Array.isArray(previous.movements)&&previous.movements.length===0&&Array.isArray(next.movements));
-  const oldItems=items(previous),newItems=items(next),oldCount=previousStorage.inventoryCount;
+  const oldItems=items(previous,previousStorage?.masterIntegrityMode===true),newItems=items(next,storage.masterIntegrityMode===true),oldCount=previousStorage.inventoryCount;
   check(oldItems.length===newItems.length&&oldItems.every((value,i)=>value.slice(0,3).every((cell,j)=>cell===newItems[i][j])));
   check(storage.inventoryCount===oldCount+next.movements.length);
   const changed=newItems.filter((value,i)=>!same(value,oldItems[i])),stockIds=new Set(newItems.map(row=>row[0])),seen=new Set(),movements=[];
@@ -174,8 +174,8 @@ export function movementLedgerStatements(db,storeId,next,previous,storage,previo
  // Promotion from V5 must materialize the exact old canonical rows; never
  // silently trust a rebuildable projection as the new authority.
  if(storage.inventoryNormalized&&!previousStorage?.inventoryNormalized){
-  requireCondition(normalizeInventoryLedger(next)!==null,422,'inventory-compaction-unavailable','在庫台帳の分割保存に対応しない履歴が含まれています。');
-  return rebuildStatements(db,storeId,next,revision,condition,args);
+  requireCondition(normalizeInventoryLedger(next,{identityOnly:storage.masterIntegrityMode===true})!==null,422,'inventory-compaction-unavailable','在庫台帳の分割保存に対応しない履歴が含まれています。');
+  return rebuildStatements(db,storeId,next,revision,condition,args,storage.masterIntegrityMode===true);
  }
  const old=previousStorage?.inventoryLedger;
  const fresh=old?.sourceRevision===revision-1&&old.format===format&&Number.isSafeInteger(old.ledgerRevision)&&[0,1].includes(old.supported);
@@ -186,10 +186,10 @@ export function movementLedgerStatements(db,storeId,next,previous,storage,previo
   // the previous movements were rebuilt from these very ledger rows under the
   // projection fence, so an exact state comparison is the append proof.
   if(fresh){
-   const stockSame=['stock','archivedStock'].every(key=>samePieces(fields.get(key),before.get(key)));
+   const stockSame=storage.masterEntries?.length?same(items(previous,previousStorage?.masterIntegrityMode===true),items(next,storage.masterIntegrityMode===true)):['stock','archivedStock'].every(key=>samePieces(fields.get(key),before.get(key)));
    if(stockSame&&same(previous.movements,next.movements))return [prepared(db,`UPDATE ${projectionTable} SET source_revision=? WHERE store_id=? AND ${condition}`,revision,storeId,...args)];
    if(old.supported===1)try{
-    const oldItems=items(previous),newItems=items(next),oldMoves=previous.movements,newMoves=next.movements;
+    const oldItems=items(previous,previousStorage?.masterIntegrityMode===true),newItems=items(next,storage.masterIntegrityMode===true),oldMoves=previous.movements,newMoves=next.movements;
     const sameLayout=oldItems.length===newItems.length&&oldItems.every((value,i)=>value.slice(0,3).every((cell,j)=>cell===newItems[i][j]));
     const append=newMoves.length>=oldMoves.length&&same(oldMoves,newMoves.slice(newMoves.length-oldMoves.length));
     if(sameLayout&&append&&old.itemCount===oldItems.length&&old.movementCount===oldMoves.length)
@@ -197,14 +197,14 @@ export function movementLedgerStatements(db,storeId,next,previous,storage,previo
    }catch(error){if(error.message!=='unsupported-inventory-ledger')throw error;}
   }
   requireCondition(fresh&&old.supported===1&&Array.isArray(previous.movements)&&Array.isArray(next.movements)&&next.movements.length>=previous.movements.length
-    &&same(previous.movements,next.movements.slice(next.movements.length-previous.movements.length))&&normalizeInventoryLedger(next)!==null,
+    &&same(previous.movements,next.movements.slice(next.movements.length-previous.movements.length))&&normalizeInventoryLedger(next,{identityOnly:storage.masterIntegrityMode===true})!==null,
     409,'inventory-scope','分割在庫台帳の既存履歴を変更できません。');
-  return rebuildStatements(db,storeId,next,revision,condition,args);
+  return rebuildStatements(db,storeId,next,revision,condition,args,storage.masterIntegrityMode===true);
  }
  const unchanged=fresh&&['stock','archivedStock','movements'].every(key=>samePieces(fields.get(key),before.get(key)));
  if(unchanged)return [prepared(db,`UPDATE ${projectionTable} SET source_revision=? WHERE store_id=? AND ${condition}`,revision,storeId,...args)];
  if(fresh&&old.supported===1)try{
-  const oldItems=items(previous),newItems=items(next),oldMoves=previous.movements,newMoves=next.movements;
+  const oldItems=items(previous,previousStorage?.masterIntegrityMode===true),newItems=items(next,storage.masterIntegrityMode===true),oldMoves=previous.movements,newMoves=next.movements;
   const sameLayout=oldItems.length===newItems.length&&oldItems.every((value,i)=>value.slice(0,3).every((cell,j)=>cell===newItems[i][j]));
   const added=newMoves.length-oldMoves.length;
   const append=added===0&&samePieces(before.get('movements'),fields.get('movements'))||added>0&&prefixAppend(before.get('movements'),fields.get('movements'));
@@ -212,7 +212,7 @@ export function movementLedgerStatements(db,storeId,next,previous,storage,previo
    return incrementalStatements(db,storeId,condition,args,revision,oldItems,newItems,oldMoves,newMoves);
   }
  }catch(error){if(error.message!=='unsupported-inventory-ledger')throw error;}
- return rebuildStatements(db,storeId,next,revision,condition,args);
+ return rebuildStatements(db,storeId,next,revision,condition,args,storage.masterIntegrityMode===true);
 }
 export function rebuildInventoryLedger(sqlite,storeId,state,revision){
  if(revision===0)return;
@@ -228,7 +228,7 @@ export function rebuildInventoryLedger(sqlite,storeId,state,revision){
 // decoder above validates each typed movement against its preserved payload.
 export function validateRestoredInventoryLedger(sqlite,storeId,state,storage,revision){
  const p=sqlite.prepare('SELECT * FROM np_inventory_projection WHERE store_id=?').get(storeId);
- const expected=items(state);
+ const expected=items(state,storage.masterIntegrityMode===true);
  const actual=sqlite.prepare(`SELECT ${itemTable.columns.join(',')} FROM ${itemTable.name} WHERE store_id=? ORDER BY archived,ordinal`).all(storeId).map(row=>itemTable.columns.map(key=>row[key]));
  if(!p||p.source_revision!==revision||p.supported!==1||p.format_version!==format||!Number.isSafeInteger(p.ledger_revision)||p.ledger_revision<1||p.ledger_revision>revision
    ||p.item_count!==expected.length||p.movement_count!==storage.inventoryCount||!same(expected,actual))

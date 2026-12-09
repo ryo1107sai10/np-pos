@@ -1,3 +1,4 @@
+import {writeStoreConfigRows} from './store-config-ledger.mjs';
 import {writeConfigRuleRows} from './config-rule-ledger.mjs';
 import {getCalculationSettings} from '../docs/calculation-settings.mjs';
 import {writeProfileRows} from './customer-profiles.mjs';
@@ -14,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
-import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, compactActiveTicketScope, compactTargetedTicketScope, compactProfileRules, compactConfigRuleScope, readConfigRule, readScopedCustomerProfile, readCatalogMaster, runScheduledAutoExtensions, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
+import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, compactActiveTicketScope, compactTargetedTicketScope, compactProfileRules, compactConfigRuleScope, compactMasterIntegrity, readStoreConfig, readConfigRule, readScopedCustomerProfile, readCatalogMaster, runScheduledAutoExtensions, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
 import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, maxMediaNormalizedStoreBytes, maxEntityNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
 import { runDailyBackup } from './daily-backup.mjs';
@@ -517,10 +518,15 @@ function denseCapacityFixture(dayCount=250,{castPay=false}={}){
 // were executed over HTTP. The marker is assembled by the actual scoped
 // encoder; each entity is produced by the canonical normalizer. No production
 // data or deployed endpoint participates in this optional stress test.
-async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false,nativeTickets=false,activeTicketMode=false,targetedTicketMode=false,profileRuleMode=false,targetedConfigRules=false}={}){
+async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false,nativeTickets=false,activeTicketMode=false,targetedTicketMode=false,profileRuleMode=false,targetedConfigRules=false,masterIntegrityMode=false}={}){
   const chronological=[...state.closedDays].reverse();
   const beforeCatalog=targetedTicketMode?{...state,...(profileRuleMode&&{customers:[]}),...Object.fromEntries(['archivedCast','archivedStock','archivedTables'].filter(key=>Object.hasOwn(state,key)).map(key=>[key,[]]))}:state;
   if(targetedConfigRules)for(const k of ['menuPriceHistory','castRateHistory','calculationRuleHistory','calculationSettings','commissionCampaigns'])delete beforeCatalog[k];
+  if(masterIntegrityMode){
+    if(beforeCatalog.controls)beforeCatalog.controls=Object.fromEntries(Object.entries(beforeCatalog.controls).filter(([k])=>['managerDiscountRateBps','castDutyMode','register'].includes(k)));
+    beforeCatalog.cast=beforeCatalog.cast.map(({legacyExtension,...row})=>row);
+    beforeCatalog.stock=beforeCatalog.stock.map(({legacyNote,...row})=>row);
+  }
   const noTickets=nativeTickets?{...beforeCatalog,tickets:[]}:beforeCatalog;
   const noSchedule=schedule?{...noTickets,attendances:[],shifts:[]}:noTickets;
   const noAttendance=attendance?{...noSchedule,...(state.staffLabor&&{staffLabor:{...state.staffLabor,attendance:[]}}),...(state.castAttendance&&{castAttendance:[]})}:noSchedule;
@@ -571,6 +577,7 @@ async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventor
         if(targetedTicketMode)storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeTargetedTickets:true});
         if(profileRuleMode)storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeProfileRules:true});
         if(targetedConfigRules)storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeConfigRuleScope:true});
+        if(masterIntegrityMode)storage=encodeStoreSections(closedEmpty,{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeMasterIntegrity:true});
         storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true});
       }else storage=encodeStoreSections({...state,closedDays:[]},{previousStorage:storage,preserveExternalHistory:true,allowLargeHistory:true,normalizeTickets:true});
       const writes=writeNativeTicketRows(db,storeId,storage,null,'1',[]);for(let i=0;i<writes.length;i+=4)await db.batch(writes.slice(i,i+4));
@@ -582,6 +589,11 @@ async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventor
           storage.masterChanges=Object.values(storage.masterRows).flat();storage.masterRemoved=[];
           const catalog=writeMasterCatalogRows(db,storeId,storage,'1',[]);for(let i=0;i<catalog.length;i+=4)await db.batch(catalog.slice(i,i+4));
           if(profileRuleMode){storage.profileChanges=storage.profileRows;storage.profileRemoved=[];const profiles=writeProfileRows(db,storeId,storage,'1',[]);for(let i=0;i<profiles.length;i+=4)await db.batch(profiles.slice(i,i+4));storage.configRuleChanges=Object.values(storage.configRuleRows).flat().map(after=>({before:null,after}));storage.configRuleRemoved=[];const rules=writeConfigRuleRows(db,storeId,storage,'1',[]);for(let i=0;i<rules.length;i+=4)await db.batch(rules.slice(i,i+4));}
+          if(masterIntegrityMode){
+            storage.storeConfigChanges=Object.values(storage.storeConfigRows).map(after=>({before:null,after}));storage.storeConfigRemoved=[];
+            const settings=writeStoreConfigRows(db,storeId,storage,'1',[]);for(let i=0;i<settings.length;i+=4)await db.batch(settings.slice(i,i+4));
+            await db.prepare("UPDATE np_inventory_items SET payload=json_object('id',stock_id),quantity_micros=CASE WHEN archived=1 THEN NULL ELSE quantity_micros END,minimum_micros=CASE WHEN archived=1 THEN NULL ELSE minimum_micros END,unit_cost_micros=CASE WHEN archived=1 THEN NULL ELSE unit_cost_micros END,value_micros=CASE WHEN archived=1 THEN NULL ELSE value_micros END WHERE store_id=?").bind(storeId).run();
+          }
         }
       }
     }
@@ -2150,4 +2162,122 @@ test('V15 creates previously absent rule sections and preserves frozen earlier o
  await send(order(2150));
  const lines=r.state.tickets[0].lines.filter(line=>line.menuId==='highball');
  assert.equal(lines.length,2);assert.deepEqual(lines[0],prior);assert.equal(lines[1].price,2150);assert.notEqual(lines[0].menuPriceBasis.versionId,lines[1].menuPriceBasis.versionId);
+});
+
+const v16Profile='role-2a9e1b91-cb2d-46e3-8baa-396ebba92402';
+function v16Fixture(){
+ const {state:fixture,tomorrow}=v14RuleFixture();
+ fixture.controls={managerDiscountRateBps:1000,castDutyMode:'all',legacyRemark:{memo:'既存店舗の追加設定'}};
+ fixture.rolePolicy={manager:{label:'マネージャー',disabled:['reports']},custom:{[v16Profile]:{label:'入庫担当',base:'manager',allowed:['inventory','editInventory']}}};
+ fixture.stock.find(s=>s.id==='soda').legacyNote={memo:'既存品目の追加情報'};
+ const item=fixture.stock.find(s=>s.id==='soda');item.minimum=2.125;item.maximum=100.25;item.defaultUnitCost=42.123456;
+ return {fixture,tomorrow};
+}
+test('V16 owner-only migration separates stock valuation, role grants and common settings without changing existing values',async t=>{
+ const {fixture}=v16Fixture(),{sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'V16保存方式移行')).store.id;
+ await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true});
+ const before=await readState(db,owner,id),check=await inspectClosedHistory(db,owner,id);assert.equal(check.masterIntegrityEligible,true);
+ await inviteMember(db,owner,id,staff.email,'admin');await listStores(db,staff);
+ const input={operationId:crypto.randomUUID(),expectedRevision:check.revision,reason:'在庫と役職・共通設定を独立保存'};
+ await assert.rejects(compactMasterIntegrity(db,staff,id,input),{code:'forbidden'});
+ const r=await compactMasterIntegrity(db,owner,id,input);assert.equal(r.storage.masterIntegrityMode,true);assert.equal((await compactMasterIntegrity(db,owner,id,input)).revision,r.revision);
+ assert.deepEqual((await readState(db,owner,id)).state,before.state);
+ const stock=fixture.stock.find(s=>s.id==='soda'),row=sqlite.prepare("SELECT * FROM np_master_stock_values WHERE store_id=? AND record_id='soda'").get(id);
+ assert.equal(row.quantity_micros,String(stock.quantity*1000000));assert.equal(row.minimum_micros,'2125000');assert.equal(row.maximum_micros,'100250000');assert.equal(row.default_unit_cost_micros,'42123456');
+ const details=JSON.parse(sqlite.prepare("SELECT detail_json FROM np_master_catalog WHERE store_id=? AND section='stock' AND record_id='soda'").get(id).detail_json);
+ for(const key of ['quantity','minimum','maximum','unitCost','defaultUnitCost','value','legacyNote'])assert.equal(Object.hasOwn(details,key),false);
+ assert.deepEqual(JSON.parse(sqlite.prepare("SELECT payload FROM np_inventory_items WHERE store_id=? AND stock_id='soda'").get(id).payload),{id:'soda'});
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM np_store_role_policy_roles WHERE store_id=?').get(id).n,2);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM np_store_role_policy_permissions WHERE store_id=? AND role_id=?').get(id,v16Profile).n,2);
+ assert.deepEqual((await readStoreConfig(db,owner,id,{section:'rolePolicy',field:v16Profile,revision:r.revision})).value,fixture.rolePolicy.custom[v16Profile]);
+ assert.deepEqual((await readStoreConfig(db,owner,id,{section:'controls',field:'legacyRemark',revision:r.revision})).value,fixture.controls.legacyRemark);
+ assert.deepEqual((await readCatalogMaster(db,owner,id,{section:'stock',recordId:'soda',revision:r.revision})).value,stock);
+ const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:1600});assert.deepEqual((await readState(restored.db,owner,id)).state,before.state);
+});
+
+function v16LargeFixture(count=310){
+ const {fixture,tomorrow}=v16Fixture(),extra='合'.repeat(20000);
+ for(let i=0;i<count;i++){
+  fixture.cast.push({id:'v16-active-cast-'+i,name:'合成キャスト'+i,initials:'合',color:'rose',enabled:true,legacyExtension:{description:extra}});
+  fixture.controls['legacyField'+i]={description:extra};
+ }
+ fixture.stock.find(s=>s.id==='soda').legacyNote={description:extra};
+ return {fixture,tomorrow};
+}
+test('V16 real local D1 active masters and common configuration cross both former sixteen MiB limits with exact stock, role and backup', {skip:process.env.NP_POS_TEST_V16_MASTER_D1!=='1'},async t=>{
+ const {fixture,tomorrow}=v16LargeFixture(),{proxy,db}=await capacityProxy(t),id=(await createStore(db,owner,'V16大容量有効マスターと設定')).store.id;
+ const storage=await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true,masterIntegrityMode:true}),usage=storeStorageUsage(storage);
+ assert.ok(usage.masterActiveBytes>maxStoreSnapshotBytes&&usage.storeConfigBytes>maxStoreSnapshotBytes);
+ assert.equal(usage.masterActiveMaxBytes,128*1024*1024);assert.equal(usage.storeConfigMaxBytes,128*1024*1024);
+ assert.ok(usage.masterActiveWorkspaceBytes<100000&&usage.storeConfigWorkspaceBytes<10000&&usage.bytes>maxFullStateBytes);
+ const url='http://localhost/?'+new URLSearchParams({storeId:id,liveScope:'1'}),timing={},wire={};
+ const call=async(url,opts,key)=>{const start=performance.now(),res=await proxy.dispatchFetch(url,opts),body=await res.text();assert.equal(res.ok,true,body.slice(0,1000));timing[key]=Math.round(performance.now()-start);wire[key]=Buffer.byteLength(body);return JSON.parse(body);};
+ let r=await call(url,{},'floor');assert.ok(verifiedLiveScope(r));assert.equal(storageUsageModel(r.storage)?.masterIntegrityMode,true);
+ assert.ok(r.liveScope.omittedFields.includes('masters.active-extra')&&r.liveScope.omittedFields.includes('settings.legacy-details'));
+ assert.equal(r.state.cast.length,fixture.cast.length);assert.ok(r.state.cast.every(c=>!c.legacyExtension));assert.equal(Object.hasOwn(r.state.controls,'legacyField0'),false);assert.ok(wire.floor<256*1024);
+ const cast=fixture.cast.at(-1);assert.deepEqual((await readCatalogMaster(db,owner,id,{section:'cast',recordId:cast.id,revision:r.revision})).value,cast);
+ const legacy=fixture.controls.legacyField0;assert.deepEqual((await readStoreConfig(db,owner,id,{section:'controls',field:'legacyField0',revision:r.revision})).value,legacy);
+ const send=async command=>r=await call(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})},command.type);
+ assert.ok(r.liveScope.commands.includes('saveControls')&&r.liveScope.commands.includes('saveRolePolicy'));
+ await send({type:'saveControls',managerDiscountRateBps:1500});assert.equal(r.state.controls.managerDiscountRateBps,1500);
+ await send({type:'saveRolePolicy',policy:{manager:{label:'限定担当',disabled:['reports','inventory']},custom:{[v16Profile]:{label:'入庫担当',base:'manager',allowed:['inventory']}}}});
+ assert.equal(r.state.rolePolicy.manager.label,'限定担当');assert.deepEqual(r.state.rolePolicy.custom[v16Profile].allowed,['inventory']);
+ await send({type:'open',date:tomorrow,openingCash:10000});await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=r.state.tickets[0].id,soda=r.state.stock.find(s=>s.id==='soda').quantity;
+ await send({type:'order',ticketId,items:[{menuId:'highball',quantity:1,castIds:['cast1'],optionSelections:[{groupId:'z-group',choiceId:'z-choice'}],expectedUnitPrice:1950}]});
+ assert.equal(r.state.stock.find(s=>s.id==='soda').quantity,soda-0.3);
+ await send({type:'stockAdjust',stockId:'soda',quantity:0.123456,reason:'小数在庫の補充'});
+ const stock=r.state.stock.find(s=>s.id==='soda'),target=(await readCatalogMaster(db,owner,id,{section:'stock',recordId:'soda',revision:r.revision})).value;
+ assert.equal(stock.quantity,Math.round((soda-0.3+0.123456)*1e6)/1e6);assert.deepEqual(target.legacyNote,fixture.stock.find(s=>s.id==='soda').legacyNote);
+ assert.deepEqual((await readStoreConfig(db,owner,id,{section:'controls',field:'legacyField0',revision:r.revision})).value,legacy);
+ await send({type:'settle',ticketId,payments:[{method:'cash',amount:quote(r.state,ticketId).remaining}]});await send({type:'depart',ticketId});await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});
+ if(process.env.NP_POS_TEST_V16_MASTER_RESTORE==='1'){
+  const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:6000}),recovered=await readState(restored.db,owner,id,undefined,{liveScope:true});assert.ok(verifiedLiveScope(recovered));
+  assert.deepEqual((await readCatalogMaster(restored.db,owner,id,{section:'stock',recordId:'soda',revision:recovered.revision})).value,target);
+  assert.deepEqual((await readStoreConfig(restored.db,owner,id,{section:'controls',field:'legacyField0',revision:recovered.revision})).value,legacy);
+  assert.deepEqual(recovered.state.rolePolicy,r.state.rolePolicy);
+ }
+ t.diagnostic(JSON.stringify({activeMasterBytes:usage.masterActiveBytes,masterWorkspace:usage.masterActiveWorkspaceBytes,settingBytes:usage.storeConfigBytes,settingWorkspace:usage.storeConfigWorkspaceBytes,liveBytes:usage.liveBytes,timing,wire}));
+});
+
+test('V16 normalized role grants enforce membership and preserve references on edits',async t=>{
+ const {fixture}=v16Fixture(),{sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'V16カスタム権限')).store.id,helper={uid:'v16-inventory-helper',email:'v16-helper@example.test'};
+ await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true,masterIntegrityMode:true});
+ await inviteMember(db,owner,id,helper.email,v16Profile);await listStores(db,helper);
+ let r=await readState(db,owner,id);const before=await readState(db,helper,id);
+ assert.equal(before.profileId,v16Profile);
+ const send=async (actor,command)=>{const current=await readState(db,actor,id);return applyCommand(db,actor,id,{operationId:crypto.randomUUID(),expectedRevision:current.revision,command});};
+ await assert.rejects(readStoreConfig(db,helper,id,{section:'rolePolicy',revision:before.revision}),{code:'forbidden'});
+ await send(helper,{type:'stockAdjust',stockId:'soda',quantity:0.125,reason:'権限で許可された入庫'});
+ await assert.rejects(send(owner,{type:'saveRolePolicy',policy:{manager:{label:'マネージャー',disabled:['reports']}}}),{code:'role-in-use'});
+ r=await send(owner,{type:'saveRolePolicy',policy:{manager:{label:'マネージャー',disabled:['reports']},custom:{[v16Profile]:{label:'閲覧担当',base:'manager',allowed:['inventory']}}}});
+ assert.deepEqual((await readStoreConfig(db,owner,id,{section:'rolePolicy',field:v16Profile,revision:r.revision})).value,{label:'閲覧担当',base:'manager',allowed:['inventory']});
+ await assert.rejects(send(helper,{type:'stockAdjust',stockId:'soda',quantity:1,reason:'変更後は閲覧のみ'}),{code:'forbidden'});
+ assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM np_store_role_policy_permissions WHERE store_id=? AND role_id=?').get(id,v16Profile).n,1);
+});
+test('V16 migrates V15 active master and common setting boundaries independently without data loss',{skip:process.env.NP_POS_TEST_V16_MIGRATION_D1!=='1'},async t=>{
+ for(const kind of ['master','settings']){
+  const {fixture}=v16LargeFixture(210);if(kind==='master'){for(const k of Object.keys(fixture.controls))if(k.startsWith('legacyField'))delete fixture.controls[k];}
+  else fixture.cast=fixture.cast.filter(c=>!c.legacyExtension);
+  const {db}=await capacityProxy(t),id=(await createStore(db,owner,'V15からV16 '+kind)).store.id;
+  const storage=await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true}),usage=storeStorageUsage(storage);
+  const bytes=kind==='master'?usage.masterActiveBytes:usage.liveBytes;assert.ok(bytes>12*1024*1024&&bytes<16*1024*1024);
+  const check=await inspectClosedHistory(db,owner,id);assert.equal(check.masterIntegrityEligible,true);const start=performance.now();
+  const r=await compactMasterIntegrity(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:check.revision,reason:'V16分離'});
+  assert.ok(verifiedLiveScope(r));assert.equal(r.storage.masterIntegrityMode,true);
+  if(kind==='master'){
+   const cast=fixture.cast.at(-1);assert.deepEqual((await readCatalogMaster(db,owner,id,{section:'cast',recordId:cast.id,revision:r.revision})).value,cast);
+   assert.equal(r.storage.masterActiveBytes,usage.masterActiveBytes);
+  }else{assert.deepEqual((await readStoreConfig(db,owner,id,{section:'controls',field:'legacyField0',revision:r.revision})).value,fixture.controls.legacyField0);assert.ok(r.storage.liveBytes<10000);}
+  t.diagnostic(JSON.stringify({kind,oldBytes:bytes,newActiveBytes:r.storage.masterActiveBytes,newSettingBytes:r.storage.storeConfigBytes,newLiveBytes:r.storage.liveBytes,ms:Math.round(performance.now()-start)}));
+ }
+});
+
+test('V16 scheduled extensions keep current stock and role settings under the new format',async t=>{
+ const {fixture,tomorrow}=v16Fixture(),now=Date.now(),{db}=memoryDatabase(t),id=(await createStore(db,owner,'V16自動延長')).store.id;
+ fixture.autoExtensionSettings={enabled:true,menuId:'extend30',effectiveAt:now-7200000};
+ await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true,masterIntegrityMode:true});
+ let r=await readState(db,owner,id);const send=async command=>r=await applyCommand(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:r.liveScope!=null,command});
+ await send({type:'open',date:tomorrow,openingCash:10000});await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+ await runScheduledAutoExtensions(db,{now:r.state.tickets[0].endsAt+1000,limit:12});
+ r=await readState(db,owner,id);assert.ok(r.state.tickets[0].lines.some(line=>line.menuId==='extend30'));assert.deepEqual(r.state.rolePolicy,fixture.rolePolicy);
 });

@@ -90,7 +90,7 @@ export function sortedMasterRules(rows){
 const compareId=(a,b)=>a===b?0:a<b?-1:1;
 export function canonicalMasterRules(rows){return rows.map((rs,i)=>i===1?[...rs].sort((a,b)=>compareId(a[1],b[1])||a[3]-b[3]):i===2?[...rs].sort((a,b)=>compareId(a[1],b[1])||compareId(a[2],b[2])||a[3]-b[3]):rs);}
 export function masterRuleCounts(rows){return [0,1,2,3,4].map(i=>rows.reduce((s,r)=>s+(r.rules?.[i]?.length??0),0));}
-export const masterRuleBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10)))";
+export const masterRuleBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10)))";
 export function deleteMasterRules(db,storeId,ids,condition,args){
  const out=[];for(let i=0;i<ids.length;i+=200){const batch=JSON.stringify(ids.slice(i,i+200));
   for(const table of [group,bundle,commission])out.push(prepared(db,`DELETE FROM ${table.name} WHERE store_id=? AND (section,record_id) IN(SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)) AND ${condition}`,storeId,batch,...args));

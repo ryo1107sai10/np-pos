@@ -19,7 +19,7 @@ export const openArchiveTables={
  commission:{name:'np_open_archive_commission',columns:['business_date','ordinal','cast_id','cast_position','sales','amount','points_units']},
 };
 const tables=openArchiveTables;
-export const activeArchiveBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10)))`;
+export const activeArchiveBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10)))`;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 function prepareReceipt(state,row){
  const ticket=row.value,date=state.day.date,ordinal=row.ordinal,snapshot=archiveTicketSnapshot(state,ticket);
