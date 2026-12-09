@@ -1,3 +1,4 @@
+import {printLedgerTables} from './print-ledger.mjs';
 import {settingNodeTable} from './store-setting-nodes.mjs';
 import {movementAttributeTable,movementNodeTable} from './inventory-movement-relations.mjs';
 import {masterIntegrityTables} from './master-integrity.mjs';
@@ -60,6 +61,7 @@ export const backupColumns = Object.freeze({
   [dailyWorkTable.name]:['store_id',...dailyWorkTable.columns],
   [shiftJournalTable.name]:['store_id',...shiftJournalTable.columns],
   [cashTable.name]:['store_id',...cashTable.columns],
+  ...Object.fromEntries(printLedgerTables.map(({name,columns})=>[name,['store_id',...columns]])),
   np_security_events:['id','scope_kind','scope_id','recorded_at','actor_uid','actor_email','action','request_id','target_table','before_json','after_json'],
   np_operations:['store_id','operation_id','actor_uid','operation','fingerprint','revision','recorded_at'],
   np_audit_events:['store_id','operation_id','revision','payload'],

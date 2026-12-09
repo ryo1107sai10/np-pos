@@ -1,6 +1,6 @@
 import {ApiError,requireCondition} from './policy.mjs';
 import {prepared,readRows} from './db-queries.mjs';
-import {nativeActiveStatus,readFocusedNativeTicket,verifyNativeTicketCoverage,focusedTicketLimit} from './live-ticket-ledger.mjs';
+import {nativeActiveStatus,readFocusedNativeTicket,verifyNativeTicketCoverage,focusedTicketLimit,maxNativeTicketBytes,targetedTicketThreshold} from './live-ticket-ledger.mjs';
 import {getTicketAutoExtensionAt} from '../docs/auto-extension.mjs';
 import {quote,summary} from '../docs/engine.mjs';
 
@@ -8,15 +8,15 @@ export const targetedVisitTables=[
  {name:'np_live_visit_scope',columns:['ticket_id','native_bytes','table_count','total_yen','remaining_yen','resumed_at','paused_at','pause_source','discount_pending','sales','guests','tickets','receivable_sales','deposits_applied','cash_tender','card_tender','qr_tender','cash_deposit','card_deposit','qr_deposit']},
  {name:'np_live_visit_active_tables',columns:['ticket_id','table_id','ordinal']}
 ];
-export const targetedVisitBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)))";
+export const targetedVisitBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)))";
 const methods=['cash','card','qr'],numeric=x=>Number.isSafeInteger(x)&&x>=0;
 const fail=()=>new ApiError(503,'targeted-visit-incomplete','利用中の卓・伝票一覧の整合性を確認できません。元データは保持されています。');
 const check=x=>{if(!x)throw fail();};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const isId=x=>typeof x==='string'&&x.length>0&&x.length<=256;
-function scopeRows(state,row,deepRelationsMode=false){
+function scopeRows(state,row,deepRelationsMode=false,printLedgerMode=false){
  const ticket=row.value;if(!nativeActiveStatus(ticket))return [null,[]];
- requireCondition(row.logicalBytes<=focusedTicketLimit(deepRelationsMode),413,'native-ticket-query-size','個別伝票の保存上限を超えています。元の伝票は変更しません。');
+ requireCondition(row.logicalBytes<=(printLedgerMode?maxNativeTicketBytes:focusedTicketLimit(deepRelationsMode)),413,'native-ticket-query-size','個別伝票の保存上限を超えています。元の伝票は変更しません。');
  check(isId(ticket.id)&&Array.isArray(ticket.tableIds)&&ticket.tableIds.length>0&&ticket.tableIds.every(isId)&&new Set(ticket.tableIds).size===ticket.tableIds.length);
  const isolated={...state,tickets:[ticket],cashMovements:[],movements:[],cancelledSettlements:[],partialRefunds:[],recoveryTotalsForDay:{cash:0,card:0,qr:0},recoveryRowsForDay:[]};
  delete isolated.npActiveTicketRollup;delete isolated.npTargetedRollup;
@@ -41,7 +41,7 @@ export function writeTargetedVisitRows(db,storeId,state,storage,condition,args){
  for(let i=0;i<all.length;i+=300)out.push(prepared(db,`DELETE FROM np_live_visit_scope WHERE store_id=? AND ticket_id IN(SELECT value FROM json_each(?)) AND ${condition}`,storeId,JSON.stringify(all.slice(i,i+300)),...args));
  const facts=[],tables=[];
  for(const row of storage.ticketRows??[])if(ids.has(row.id)&&nativeActiveStatus(row.value)){
-  const [fact,relations]=scopeRows(state,row,storage.deepRelationsMode);facts.push(fact);tables.push(...relations);
+  const [fact,relations]=scopeRows(state,row,storage.deepRelationsMode,storage.printLedgerMode);facts.push(fact);tables.push(...relations);
  }
  return [...out,...batchInsert(db,storeId,targetedVisitTables[0],facts,condition,args),...batchInsert(db,storeId,targetedVisitTables[1],tables,condition,args)];
 }
@@ -98,7 +98,7 @@ export async function prepareTargetedVisitScope(db,actor,storeId,current){
  const tableIds=new Set(current.state.tables.map(row=>row.id)),used=new Set(),facts=new Map(),stubs=[];let totalBytes=0,actualTables=0;
  for(const row of visits){
   const [id,ordinal,number,status,guests,createdAt,endsAt,settledAt,nativeBytes,count,total,remaining,resumedAt,pausedAt,pauseSource,pending,sales,settledGuests,tickets,receivable,depositsApplied,ct,dt,qt,cd,dd,qd,tables]=JSON.parse(row.payload);
-  check(isId(id)&&!facts.has(id)&&['open','paid'].includes(status)&&[ordinal,number,guests,createdAt,endsAt,nativeBytes,count,total,remaining,pending,sales,settledGuests,tickets,receivable,depositsApplied,ct,dt,qt,cd,dd,qd].every(numeric)&&nativeBytes<=focusedTicketLimit(current.storage.deepRelationsMode)&&Array.isArray(tables)&&tables.length===count&&tables.every(x=>tableIds.has(x)&&!used.has(x)));
+  check(isId(id)&&!facts.has(id)&&['open','paid'].includes(status)&&[ordinal,number,guests,createdAt,endsAt,nativeBytes,count,total,remaining,pending,sales,settledGuests,tickets,receivable,depositsApplied,ct,dt,qt,cd,dd,qd].every(numeric)&&nativeBytes<=(current.storage.printLedgerMode?maxNativeTicketBytes:focusedTicketLimit(current.storage.deepRelationsMode))&&Array.isArray(tables)&&tables.length===count&&tables.every(x=>tableIds.has(x)&&!used.has(x)));
   check(status==='paid'?tickets===1&&sales===total&&remaining===0&&numeric(settledAt):tickets===0&&sales===0);
   for(const x of tables)used.add(x);check(used.size===actualTables+count);actualTables+=count;totalBytes+=nativeBytes;
   facts.set(id,[id,nativeBytes,count,total,remaining,resumedAt,pausedAt,pauseSource,pending,sales,settledGuests,tickets,receivable,depositsApplied,ct,dt,qt,cd,dd,qd]);
@@ -108,12 +108,12 @@ export async function prepareTargetedVisitScope(db,actor,storeId,current){
  current.storage.targetedFacts=facts;current.storage.targetedStubs=stubs;current.state={...current.state,tickets:stubs};return updateTargetedRollup(current);
 }
 export const targetedVisitCommands=new Set(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion','saveCustomer']);
-export async function focusTargetedVisit(db,actor,storeId,current,id,{required=false}={}){
+export async function focusTargetedVisit(db,actor,storeId,current,id,{required=false,projectLegacy=true}={}){
  if(!current.storage?.targetedTicketsOmitted)return current;
  const stub=current.storage.targetedStubs.find(row=>row.id===id);
  if(!stub){if(required)throw new ApiError(409,'native-ticket-focus','利用中の伝票を選択してください。');return current;}
- const row=await readFocusedNativeTicket(db,actor,storeId,current,current.storage.ticketEntry,id);
- const [fact,relations]=scopeRows(current.state,row,current.storage.deepRelationsMode);
+ const row=await readFocusedNativeTicket(db,actor,storeId,current,current.storage.ticketEntry,id,{projectLegacy:projectLegacy&&current.storage.targetedFacts.get(id)?.[1]>=targetedTicketThreshold});
+ const [fact,relations]=scopeRows(current.state,row,current.storage.deepRelationsMode,current.storage.printLedgerMode);
  check(same(fact,current.storage.targetedFacts.get(id))&&same(relations.map(v=>v[1]),stub.tableIds));
  const loaded=new Map((current.storage.ticketRows??[]).map(row=>[row.id,row]));loaded.set(id,row);
  current.storage.ticketRows=[...loaded.values()].sort((a,b)=>a.ordinal-b.ordinal);
@@ -130,7 +130,8 @@ export async function prepareTargetedCommand(db,actor,storeId,current,command,no
  let id=command.ticketId??null;
  if(command.type==='setTableAutoExtension')id=current.state.tickets.find(row=>row.tableIds.includes(command.tableId))?.id??null;
  if(command.type==='syncAutoExtensions')id=current.state.tickets.find(row=>{const at=getTicketAutoExtensionAt(current.state,row);return at!==null&&at<=now;})?.id??null;
- if(id!==null)await focusTargetedVisit(db,actor,storeId,current,id,{required:true});
+ const projectLegacy=new Set(['order','extend','extendOverdue','syncAutoExtensions','deposit','settle','move','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','discount','approveDiscount','rejectDiscount','adjustTicketEnd','setTicketCustomer','setTicketCompanion','issuePrintDocument']);
+ if(id!==null)await focusTargetedVisit(db,actor,storeId,current,id,{required:true,projectLegacy:projectLegacy.has(command.type)});
  return current;
 }
 export function finalizeTargetedCommand(current,next){
@@ -145,7 +146,7 @@ export function finalizeTargetedCommand(current,next){
 export function validateTargetedVisitRestore(sqlite,storeId,state,storage){
  const expected=[[],[]];
  if(storage?.ticketEntry?.targeted&&state.day.status==='open')for(const row of storage.ticketRows??[])if(nativeActiveStatus(row.value)){
-  const [fact,tables]=scopeRows(state,row,storage.deepRelationsMode);expected[0].push(fact);expected[1].push(...tables);
+  const [fact,tables]=scopeRows(state,row,storage.deepRelationsMode,storage.printLedgerMode);expected[0].push(fact);expected[1].push(...tables);
  }
  for(const [i,table] of targetedVisitTables.entries()){
   const actual=sqlite.prepare(`SELECT ${table.columns.join(',')} FROM ${table.name} WHERE store_id=?`).all(storeId).map(row=>table.columns.map(c=>row[c]));

@@ -1,7 +1,7 @@
 import {ApiError,requireCondition} from './policy.mjs';
 import {prepared,readRows} from './db-queries.mjs';
 export const settingNodeTable={name:'np_store_setting_nodes',columns:['section','field_ordinal','node_id','parent_id','property_key','node_kind','value_text']};
-export const settingNodeBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19)='NP-POS-SECTIONS-VH'||char(10))";
+export const settingNodeBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)))";
 const bytes=x=>new TextEncoder().encode(x).byteLength;
 const check=x=>{if(!x)throw new ApiError(503,'store-setting-nodes-incomplete','複合設定の独立項目を確認できません。元データは保持されています。');};
 const composite=k=>k==='object'||k==='array';

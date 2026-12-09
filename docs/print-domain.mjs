@@ -80,7 +80,7 @@ function settlementRevision(ticket) {
   return positiveInteger(ticket.settlementRevision) ? ticket.settlementRevision : 0;
 }
 
-function printVersion(ticket, kind) {
+export function printVersion(ticket, kind) {
   if (kind === individualReceiptKind && ticket.individualCheckout) return `settled:${ticket.individualCheckout.settlementRevision}`;
   const revision = settlementRevision(ticket);
   if (kind === 'check') return `draft:${revision}`;

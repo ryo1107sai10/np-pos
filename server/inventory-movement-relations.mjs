@@ -3,7 +3,7 @@ import {ApiError} from './policy.mjs';
 import {prepared} from './db-queries.mjs';
 export const movementAttributeTable={name:'np_inventory_movement_attributes',columns:['movement_id','field_name','value_kind','value_text','value_bytes']};
 export const movementNodeTable={name:'np_inventory_movement_nodes',columns:['movement_id','field_name','node_id','parent_id','property_key','node_kind','value_text']};
-export const movementAttributeBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19)='NP-POS-SECTIONS-VH'||char(10))";
+export const movementAttributeBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)))";
 const kindTag='NP-MOVE-V17';
 const core={
  id:['movement_id','text'],stockId:['stock_id','text'],date:['business_date','text'],at:['recorded_at','integer'],kind:['kind','text'],

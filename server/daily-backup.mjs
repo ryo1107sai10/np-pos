@@ -1,3 +1,4 @@
+import {printLedgerTables,printNodeTable,printLedgerBackupCondition} from './print-ledger.mjs';
 import {settingNodeTable,settingNodeBackupCondition} from './store-setting-nodes.mjs';
 import {movementAttributeTable,movementNodeTable,movementAttributeBackupCondition} from './inventory-movement-relations.mjs';
 import {masterIntegrityTables,masterIntegrityBackupCondition} from './master-integrity.mjs';
@@ -40,7 +41,7 @@ async function backupPageProfile(db,job) {
   // store. A concurrent V4->V5 migration cannot affect part boundaries.
   return [entitySectionManifestPrefix,operationalManifestPrefix,relationalManifestPrefix,attendanceManifestPrefix,scheduleManifestPrefix,nativeTicketManifestPrefix,activeTicketManifestPrefix].includes(marker?.marker)?entityPageProfile:legacyPageProfile;
 }
-const sourceScopes = {
+export const sourceScopes = {
   np_stores:'id = ?',
   np_groups:'id IN (SELECT group_id FROM np_group_stores WHERE store_id = ?)',
   np_group_stores:'store_id = ?',
@@ -78,6 +79,7 @@ const sourceScopes = {
   [dailyWorkTable.name]:`store_id = ? AND ${scheduleBackupCondition}`,
   [shiftJournalTable.name]:`store_id = ? AND ${scheduleBackupCondition}`,
   [cashTable.name]:`store_id = ? AND ${operationalBackupCondition}`,
+  ...Object.fromEntries(printLedgerTables.map(({name})=>[name,`store_id = ? AND ${printLedgerBackupCondition}`])),
 };
 
 export function dailyBackupDay(now, bootstrapDay) {
@@ -124,8 +126,8 @@ async function captureSnapshot(db,job,now) {
     const payload = hasPosition ? 'payload' : `json_array(${columns.join(',')})`;
     return prepared(db,`INSERT INTO np_backup_stage (backup_day,store_id,source_table,ordinal,payload)
       SELECT ?,?,?,${hasPosition ? 'position' : 'NULL'},${payload} FROM ${table}
-      WHERE (${scope}) AND ${ownsJob} ORDER BY ${table===movementNodeTable.name?'store_id,movement_id,field_name,node_id':table===settingNodeTable.name?'store_id,section,field_ordinal,node_id':table===cellTable.name?'store_id,section,entity_key,ordinal':table===rootTable.name?'store_id,section,entity_key':columns.slice(0,2).join(',')}`,
-    day,storeId,table,storeId,...(table.startsWith('np_closed_ledger_')||table.startsWith('np_inventory_')||table===customerMediaTable||table===operationalKeysTable.name||table===operationalTable.name||table===cashTable.name||table===rootTable.name||table===cellTable.name||table===dailyWorkTable.name||table===shiftJournalTable.name||liveTicketTables.some(row=>row.name===table)||Object.values(openArchiveTables).some(row=>row.name===table)||targetedVisitTables.some(row=>row.name===table)||masterTables.some(row=>row.name===table)||profileTables.some(row=>row.name===table)||masterRuleTables.some(row=>row.name===table)||configRuleTables.some(row=>row.name===table)||masterIntegrityTables.some(row=>row.name===table)||storeConfigTables.some(row=>row.name===table)||table===settingNodeTable.name?[storeId]:[]),...jobArgs(job));
+      WHERE (${scope}) AND ${ownsJob} ORDER BY ${table===printNodeTable.name?'store_id,document_id,node_id':table===movementNodeTable.name?'store_id,movement_id,field_name,node_id':table===settingNodeTable.name?'store_id,section,field_ordinal,node_id':table===cellTable.name?'store_id,section,entity_key,ordinal':table===rootTable.name?'store_id,section,entity_key':columns.slice(0,2).join(',')}`,
+    day,storeId,table,storeId,...(table.startsWith('np_closed_ledger_')||table.startsWith('np_inventory_')||table===customerMediaTable||table===operationalKeysTable.name||table===operationalTable.name||table===cashTable.name||table===rootTable.name||table===cellTable.name||table===dailyWorkTable.name||table===shiftJournalTable.name||liveTicketTables.some(row=>row.name===table)||Object.values(openArchiveTables).some(row=>row.name===table)||targetedVisitTables.some(row=>row.name===table)||masterTables.some(row=>row.name===table)||profileTables.some(row=>row.name===table)||masterRuleTables.some(row=>row.name===table)||configRuleTables.some(row=>row.name===table)||masterIntegrityTables.some(row=>row.name===table)||storeConfigTables.some(row=>row.name===table)||table===settingNodeTable.name||printLedgerTables.some(row=>row.name===table)?[storeId]:[]),...jobArgs(job));
   });
   await db.batch([
     ...stage,

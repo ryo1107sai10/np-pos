@@ -9,7 +9,9 @@ export const profileRuleManifestPrefix='NP-POS-SECTIONS-VE\n';
 export const targetedConfigRuleManifestPrefix='NP-POS-SECTIONS-VF\n';
 export const masterIntegrityManifestPrefix='NP-POS-SECTIONS-VG\n';
 export const deepRelationsManifestPrefix='NP-POS-SECTIONS-VH\n';
-export const isDeepRelationsManifest=value=>typeof value==='string'&&value.startsWith(deepRelationsManifestPrefix);
+export const printLedgerManifestPrefix='NP-POS-SECTIONS-VI\n';
+export const isPrintLedgerManifest=value=>typeof value==='string'&&value.startsWith(printLedgerManifestPrefix);
+export const isDeepRelationsManifest=value=>typeof value==='string'&&(value.startsWith(deepRelationsManifestPrefix)||isPrintLedgerManifest(value));
 export const isMasterIntegrityManifest=value=>typeof value==='string'&&(value.startsWith(masterIntegrityManifestPrefix)||isDeepRelationsManifest(value));
 export const isTargetedConfigRuleManifest=value=>typeof value==='string'&&(value.startsWith(targetedConfigRuleManifestPrefix)||isMasterIntegrityManifest(value));
 export const isProfileRuleManifest=value=>typeof value==='string'&&(value.startsWith(profileRuleManifestPrefix)||isTargetedConfigRuleManifest(value));
@@ -24,7 +26,7 @@ export const activeTicketOmissionThreshold=2*1024*1024;
 export const maxActiveTicketBytes=24*1024*1024;
 export const targetedTicketThreshold=4*1024*1024;
 export const maxFocusedTicketBytes=4*1024*1024;
-export const focusedTicketLimit=deep=>deep?16*1024*1024:maxFocusedTicketBytes;
+export const focusedTicketLimit=(deep,targeted=false)=>targeted?32*1024*1024:deep?16*1024*1024:maxFocusedTicketBytes;
 export const liveVisitTable={name:'np_live_visits',columns:['ticket_id','ordinal','ticket_number','status','customer_id','guests','created_at','ends_at','settled_at','departed_at','discount_yen','settlement_total_yen','key_order','line_count','payment_count','deposit_count','field_count','logical_bytes'],key:['ticket_id']};
 export const liveLineTable={name:'np_live_visit_lines',columns:['ticket_id','line_id','ordinal','menu_id','quantity','unit_price_yen','total_yen','cancelled_at','key_order','field_count','logical_bytes'],key:['ticket_id','line_id']};
 export const liveTenderTable={name:'np_live_visit_tenders',columns:['ticket_id','tender_kind','record_key','ordinal','tender_id','method','amount_yen','card_fee_yen','key_order','field_count','logical_bytes'],key:['ticket_id','tender_kind','record_key']};
@@ -121,7 +123,7 @@ function encodeRecord(kind,ticketId,value,ordinal){
  if(!validId(key)&&!(kind==='payment'||kind==='deposit')||typeof key!=='string'||bytes(JSON.stringify(tuple))>batchLimit)throw unsupported();
  return {kind,ticketId,key,ordinal,tuple,cells};
 }
-function decodeRecord(kind,tuple,cells){
+function decodeRecord(kind,tuple,cells,skipExact=false){
  try{
   const table=tableFor(kind);if(!Array.isArray(tuple)||tuple.length!==table.columns.length)throw fail();
   const raw=Object.fromEntries(table.columns.map((col,i)=>[col,tuple[i]])),ticketId=raw.ticket_id,ordinal=raw.ordinal;
@@ -135,7 +137,7 @@ function decodeRecord(kind,tuple,cells){
   }
   if(Object.keys(extras).some(key=>!order.includes(key)||spec.has(key)||kind==='ticket'&&arrayFields.includes(key)))throw fail();
   const meta={kind,ticketId,key:recordKey(kind,value,ordinal),ordinal,tuple,cells,value,raw};
-  if(kind!=='ticket'){const check=encodeRecord(kind,ticketId,value,ordinal);if(!same(check.tuple,tuple)||!same(check.cells,cells))throw fail();}
+  if(kind!=='ticket'&&!skipExact){const check=encodeRecord(kind,ticketId,value,ordinal);if(!same(check.tuple,tuple)||!same(check.cells,cells))throw fail();}
   return meta;
  }catch(error){if(error?.code==='native-ticket-incomplete')throw error;throw fail();}
 }
@@ -148,11 +150,28 @@ function encodeTicket(value,ordinal){
   }
  return {id:value.id,ordinal,value,records,logicalBytes:header.tuple.at(-1)};
 }
+// Legacy extension fields are not used by pricing, inventory, commission,
+// printing or receipt mutations. Carry their immutable native cells by
+// reference only; no normal order rewrites them. A command trying to edit
+// a projected old line fails closed and must use the full-record path.
+function encodeProjectedTicket(value,ordinal,prior){
+ const row=encodeTicket(value,ordinal);let delta=0;
+ const priorLines=new Map(prior.records.filter(r=>r.projectedLegacy).map(r=>[r.key,r]));
+ row.records=row.records.map(record=>{
+  if(record.kind!=='line'||!priorLines.has(record.key))return record;
+  const old=priorLines.get(record.key);priorLines.delete(record.key);
+  requireCondition(record.ordinal===old.ordinal&&exactValue(record.value??value.lines[record.ordinal],old.value),409,'native-ticket-projected-edit','旧追加情報がある注文明細は明細別に確認してください。元データは保持されています。');
+  delta+=old.omittedBytes;return old;
+ });
+ if(priorLines.size)throw scopeFail();
+ row.logicalBytes+=delta;row.records[0].tuple[row.records[0].tuple.length-1]=row.logicalBytes;
+ return {...row,projectedLegacy:delta>0,projectedBytes:row.logicalBytes-delta};
+}
 export const nativeActiveStatus=value=>['open','paid'].includes(value?.status);
 const statsKeys=['ticketCount','recordBytes','lineCount','paymentCount','depositCount','fieldCount'];
 export function nativeTicketStats(rows){
  const stats={ticketCount:rows.length,recordBytes:0,lineCount:0,paymentCount:0,depositCount:0,fieldCount:0};
- for(const row of rows){stats.recordBytes+=row.logicalBytes;for(const record of row.records){if(record.kind!=='ticket')stats[record.kind+'Count']++;stats.fieldCount+=record.cells.length;}}
+ for(const row of rows){stats.recordBytes+=row.logicalBytes;for(const record of row.records){if(record.kind!=='ticket')stats[record.kind+'Count']++;stats.fieldCount+=record.logicalFieldCount??record.cells.length;}}
  return stats;
 }
 const statsBytes=stats=>stats.recordBytes+Math.max(0,stats.ticketCount-1)+2;
@@ -177,11 +196,11 @@ export function nativeTicketEntryFromManifest(manifest){
  let entries;try{entries=JSON.parse(manifest.slice(nativeTicketManifestPrefix.length)).entries.filter(entry=>entry.external==='live-ticket-ledger');}catch{throw fail();}
  if(entries.length!==1||!validNativeTicketEntry(entries[0])||Boolean(entries[0].active)!==isActiveTicketManifest(manifest)||Boolean(entries[0].targeted)!==isTargetedTicketManifest(manifest))throw fail();return entries[0];
 }
-export const nativeTicketOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)) AND json_valid(${metadata}) THEN
+export const nativeTicketOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)) AND json_valid(${metadata}) THEN
  CASE WHEN EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='closed' AND json_extract(value,'$.bytes')>=${closedTicketOmissionThreshold}) THEN 1
- WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.active.recordBytes')+MAX(0,json_extract(value,'$.active.ticketCount')-1)+2>=${targetedTicketThreshold}) THEN 3
- WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.bytes')>=${activeTicketOmissionThreshold} AND json_extract(value,'$.ticketCount')>json_extract(value,'$.active.ticketCount')) THEN 2 ELSE 0 END ELSE 0 END`;
-export const nativeTicketBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)))`;
+ WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.active.recordBytes')+MAX(0,json_extract(value,'$.active.ticketCount')-1)+2>=${targetedTicketThreshold}) THEN 3
+ WHEN substr(${marker},1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='live-ticket-ledger' AND json_extract(value,'$.dayStatus')='open' AND json_extract(value,'$.bytes')>=${activeTicketOmissionThreshold} AND json_extract(value,'$.ticketCount')>json_extract(value,'$.active.ticketCount')) THEN 2 ELSE 0 END ELSE 0 END`;
+export const nativeTicketBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)))`;
 const canOmit=entry=>entry?.dayStatus==='closed'&&entry.bytes>=closedTicketOmissionThreshold;
 export function encodeNativeTickets(values,day,previous,{reset=false,activeMode=false,activate=false,targeted=false,activateTargeted=false}={}){
  if(!Array.isArray(values))throw unsupported();
@@ -201,7 +220,7 @@ export function encodeNativeTickets(values,day,previous,{reset=false,activeMode=
  const rows=values.map((value,index)=>{
   const prior=old.get(value?.id);
   const position=scoped?prior?.ordinal??ordinal++:index;
-  return prior&&prior.ordinal===position&&exactValue(prior.value,value)?prior:encodeTicket(JSON.parse(JSON.stringify(value)),position);
+  return prior&&prior.ordinal===position&&exactValue(prior.value,value)?prior:prior?.projectedLegacy?encodeProjectedTicket(JSON.parse(JSON.stringify(value)),position,prior):encodeTicket(JSON.parse(JSON.stringify(value)),position);
  });
  if(new Set(rows.map(row=>row.id)).size!==rows.length)throw unsupported();
  for(const row of rows){const prior=old.get(row.id);old.delete(row.id);if(prior===row)continue;
@@ -247,7 +266,7 @@ export function decodeNativeTickets(entry,raw,{omitted=false,singleTicketId=null
   return rows;
  }catch(error){if(error?.code==='native-ticket-incomplete')throw error;throw fail();}
 }
-const marker=alias=>`EXISTS(SELECT 1 FROM np_state_chunks c WHERE c.store_id=${alias}.id AND c.position=0 AND substr(c.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)))`;
+const marker=alias=>`EXISTS(SELECT 1 FROM np_state_chunks c WHERE c.store_id=${alias}.id AND c.position=0 AND substr(c.payload,1,${nativeTicketManifestPrefix.length}) IN ('NP-POS-SECTIONS-VB'||char(10),'NP-POS-SECTIONS-VC'||char(10),'NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10)))`;
 const accessSql=(actor,current)=>actor?`SELECT s.id FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role=?
  LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid WHERE s.id=? AND s.revision=? AND p.profile_id IS ?`:`SELECT id FROM np_stores WHERE id=? AND revision=?`;
 const accessArgs=(actor,storeId,current)=>actor?[actor.uid,current.role,storeId,current.revision,current.profileId??null]:[storeId,current.revision];
@@ -427,15 +446,70 @@ export async function readCompletedTicketPage(db,actor,storeId,current,entry,{id
  return {revision,kind:'completed-ticket',rows:page,next:found.length>limit?page.at(-1).cursor:null};
 }
 
-export async function readFocusedNativeTicket(db,actor,storeId,current,entry,id){
+// The only omitted field is the explicitly legacy, non-engine extension at
+// the root of a line. Its native field range and full logical byte metadata
+// remain in the database. Every ordinary typed field is still decoded.
+function decodeProjectedLine(tuple,rawCells,start,stop){
+ if(start===null){if(stop!==null)throw fail();return decodeRecord('line',tuple,rawCells.map((r,i)=>{if(r[0]!==i)throw fail();return r.slice(1);}));}
+ const original=Object.fromEntries(liveLineTable.columns.map((col,i)=>[col,tuple[i]])),order=JSON.parse(original.key_order);
+ if(!natural(start)||!natural(stop)||start<1||stop<=start||stop>original.field_count||!Array.isArray(order)||order.filter(k=>k==='legacyExtension').length!==1||rawCells.length!==original.field_count-(stop-start))throw fail();
+ const indices=new Map(),cells=[];
+ for(const [i,row] of rawCells.entries()){
+  const [at,parent,field,kind,text]=row,expected=i<start?i:i+stop-start;
+  if(at!==expected||parent!==null&&!indices.has(parent))throw fail();
+  indices.set(at,i);cells.push([parent===null?null:indices.get(parent),field,kind,text]);
+ }
+ const adjusted=[...tuple];adjusted[liveLineTable.columns.indexOf('key_order')]=JSON.stringify(order.filter(k=>k!=='legacyExtension'));adjusted[liveLineTable.columns.indexOf('field_count')]=cells.length;
+ const decoded=decodeRecord('line',adjusted,cells,true),canonical=encodeRecord('line',decoded.ticketId,decoded.value,decoded.ordinal);
+ if(!same(canonical.tuple.slice(0,-1),adjusted.slice(0,-1))||!same(canonical.cells,cells)||canonical.tuple.at(-1)>=tuple.at(-1))throw fail();
+ return {...decoded,tuple,logicalFieldCount:original.field_count,projectedLegacy:true,omittedBytes:tuple.at(-1)-canonical.tuple.at(-1)};
+}
+function decodeProjectedTicket(entry,raw,id){
+ let header;const children=[];
+ for(const row of raw){const data=JSON.parse(row.payload);
+  if(row.kind==='ticket'){if(header)throw fail();header=decodeRecord('ticket',...data);}
+  else children.push(row.kind==='line'?decodeProjectedLine(...data):decodeRecord(row.kind,...data));
+ }
+ if(!header||header.ticketId!==id||header.ordinal>=entry.ticketCount||children.some(r=>r.ticketId!==id))throw fail();
+ for(const [field,kind,key] of [['lines','line','line_count'],['payments','payment','payment_count'],['deposits','deposit','deposit_count']]){
+  const selected=children.filter(r=>r.kind===kind).sort((a,b)=>a.ordinal-b.ordinal);
+  if(selected.length!==header.raw[key]||selected.some((r,i)=>r.ordinal!==i)||!Object.hasOwn(header.value,field)&&selected.length)throw fail();
+  if(Object.hasOwn(header.value,field))header.value[field]=selected.map(r=>r.value);
+ }
+ const value=JSON.parse(JSON.stringify(header.value)),encoded=encodeTicket(value,header.ordinal),delta=children.reduce((n,r)=>n+(r.omittedBytes??0),0);
+ if(header.raw.logical_bytes!==encoded.logicalBytes+delta||!same(header.tuple.slice(0,-1),encoded.records[0].tuple.slice(0,-1))||!same(header.cells,encoded.records[0].cells))throw fail();
+ const records=[header,...children],byKey=new Map(records.map(r=>[r.kind+':'+r.key,r]));if(byKey.size!==records.length||records.length!==encoded.records.length)throw fail();
+ for(const r of encoded.records.slice(1)){const old=byKey.get(r.kind+':'+r.key);if(!old||!old.projectedLegacy&&!same(old.tuple,r.tuple)||!same(old.cells,r.cells))throw fail();}
+ return {id,ordinal:header.ordinal,value,records:encoded.records.map(r=>byKey.get(r.kind+':'+r.key)),logicalBytes:header.raw.logical_bytes,projectedLegacy:delta>0,projectedBytes:encoded.logicalBytes};
+}
+export async function readProjectedNativeTicket(db,actor,storeId,current,entry,id){
+ const cte=`WITH access AS (${accessSql(actor,current)}), target AS (SELECT a.id,h.ticket_id FROM access a JOIN np_live_visits h ON h.store_id=a.id AND h.ticket_id=? AND h.status IN ('open','paid')),
+ cuts AS(SELECT h.store_id,h.ticket_id,h.line_id,h.field_count,(SELECT MIN(ordinal) FROM np_live_visit_fields f WHERE f.store_id=h.store_id AND f.ticket_id=h.ticket_id AND f.record_kind='line' AND f.record_key=h.line_id AND f.parent_ordinal=0 AND f.field_name='legacyExtension') start
+ FROM target a JOIN np_live_visit_lines h ON h.store_id=a.id AND h.ticket_id=a.ticket_id),
+ ranges AS(SELECT h.*,CASE WHEN start IS NULL THEN NULL ELSE COALESCE((SELECT MIN(ordinal) FROM np_live_visit_fields f WHERE f.store_id=h.store_id AND f.ticket_id=h.ticket_id AND f.record_kind='line' AND f.record_key=h.line_id AND f.parent_ordinal=0 AND f.ordinal>h.start),h.field_count) END stop FROM cuts h)`;
+ const params=[...accessArgs(actor,storeId,current),id];
+ const meta=await resultRow(db,`${cte} SELECT COUNT(f.ordinal) count,COALESCE(SUM(length(CAST(COALESCE(f.value_text,'') AS BLOB))+length(CAST(COALESCE(f.field_name,'') AS BLOB))+64),0) bytes
+ FROM target a JOIN np_live_visit_fields f ON f.store_id=a.id AND f.ticket_id=a.ticket_id LEFT JOIN ranges r ON r.store_id=f.store_id AND r.ticket_id=f.ticket_id AND f.record_kind='line' AND r.line_id=f.record_key
+ WHERE r.start IS NULL OR f.ordinal<r.start OR f.ordinal>=r.stop GROUP BY a.id`,...params);
+ requireCondition(meta&&natural(meta.count)&&meta.count>0&&meta.count<=100000&&natural(meta.bytes)&&meta.bytes<=24*1024*1024,413,'native-ticket-workspace-size','対象伝票の営業用項目が大きすぎます。注文明細を個別に確認してください。');
+ const linePayload=`json_array(json_array(${liveLineTable.columns.map(c=>'h.'+c).join(',')}),json(COALESCE((SELECT json_group_array(json_array(ordinal,parent_ordinal,field_name,value_kind,value_text)) FROM (SELECT ordinal,parent_ordinal,field_name,value_kind,value_text FROM np_live_visit_fields f WHERE f.store_id=h.store_id AND f.ticket_id=h.ticket_id AND f.record_kind='line' AND f.record_key=h.line_id AND (r.start IS NULL OR f.ordinal<r.start OR f.ordinal>=r.stop) ORDER BY ordinal)),'[]')),r.start,r.stop)`;
+ const streams=kinds.map(kind=>kind==='line'?`SELECT 'line' kind,${linePayload} payload FROM target a JOIN np_live_visit_lines h ON h.store_id=a.id AND h.ticket_id=a.ticket_id JOIN ranges r ON r.store_id=h.store_id AND r.ticket_id=h.ticket_id AND r.line_id=h.line_id`:`SELECT '${kind}' kind,${payloadSql(kind)} payload FROM target a JOIN ${tableFor(kind).name} h ON h.store_id=a.id AND h.ticket_id=a.ticket_id${kindFilter(kind)}`);
+ const raw=await readRows(db,`${cte} SELECT 'meta' kind,NULL payload FROM access a WHERE ${marker('a')} UNION ALL ${streams.join(' UNION ALL ')}`,...params);
+ requireCondition(raw.some(r=>r.kind==='meta'),409,'native-ticket-stale','営業伝票の保存版または権限が更新されました。');
+ const row=decodeProjectedTicket(entry,raw.filter(r=>r.kind!=='meta'),id);
+ requireCondition(row.projectedBytes<=focusedTicketLimit(current.storage.deepRelationsMode,true),413,'native-ticket-query-size','対象伝票の営業用項目が大きすぎます。');
+ return row;
+}
+export async function readFocusedNativeTicket(db,actor,storeId,current,entry,id,{projectLegacy=false}={}){
  requireCondition(validId(id)&&entry?.targeted&&entry.dayStatus==='open',400,'native-ticket-focus','利用中の伝票を選択してください。');
+ if(current.storage?.printLedgerMode&&projectLegacy)return readProjectedNativeTicket(db,actor,storeId,current,entry,id);
  const args=accessArgs(actor,storeId,current);
  const streams=kinds.map(kind=>`SELECT '${kind}' kind,${payloadSql(kind)} payload FROM target a CROSS JOIN ${tableFor(kind).name} h WHERE h.store_id=a.id AND h.ticket_id=a.ticket_id${kindFilter(kind)}`);
- const rows=await readRows(db,`WITH access AS (${accessSql(actor,current)}), selected AS (SELECT a.id,h.ticket_id,h.logical_bytes FROM access a JOIN np_live_visits h ON h.store_id=a.id AND h.ticket_id=? AND h.status IN ('open','paid')), target AS (SELECT id,ticket_id FROM selected WHERE logical_bytes<=${focusedTicketLimit(current.storage?.deepRelationsMode)})
+ const rows=await readRows(db,`WITH access AS (${accessSql(actor,current)}), selected AS (SELECT a.id,h.ticket_id,h.logical_bytes FROM access a JOIN np_live_visits h ON h.store_id=a.id AND h.ticket_id=? AND h.status IN ('open','paid')), target AS (SELECT id,ticket_id FROM selected WHERE logical_bytes<=${focusedTicketLimit(current.storage?.deepRelationsMode,current.storage?.printLedgerMode)})
  SELECT 'meta' kind,json_array((SELECT logical_bytes FROM selected)) payload FROM access a WHERE ${marker('a')} UNION ALL ${streams.join(' UNION ALL ')}`,...args,id);
  requireCondition(rows.some(row=>row.kind==='meta'),409,'native-ticket-stale','営業伝票の保存版または権限が更新されました。');
  const [size]=JSON.parse(rows.find(row=>row.kind==='meta').payload);
  requireCondition(size!==null,409,'native-ticket-focus','対象伝票は退店済みか変更されています。');
- requireCondition(size<=focusedTicketLimit(current.storage?.deepRelationsMode),413,'native-ticket-query-size','個別伝票の取得上限を超えています。管理者に確認してください。');
+ requireCondition(size<=focusedTicketLimit(current.storage?.deepRelationsMode,current.storage?.printLedgerMode),413,'native-ticket-query-size','個別伝票の取得上限を超えています。管理者に確認してください。');
  return decodeNativeTickets(entry,rows.filter(row=>row.kind!=='meta'),{singleTicketId:id})[0];
 }
