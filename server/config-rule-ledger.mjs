@@ -16,6 +16,7 @@ export const maxLegacyConfigRuleBytes=16*1024*1024;
 export const maxConfigRuleBytes=128*1024*1024;
 export const configRuleOmissionThreshold=2*1024*1024;
 export const maxConfigRuleWorkspaceBytes=16*1024*1024;
+export const configRuleWorkspaceLimit=deep=>deep?24*1024*1024:maxConfigRuleWorkspaceBytes;
 export const configRuleLimit=targeted=>targeted?maxConfigRuleBytes:maxLegacyConfigRuleBytes;
 export const configRuleHistorySections=['menuPriceHistory','castRateHistory','calculationRuleHistory'];
 const bytes=x=>new TextEncoder().encode(x).byteLength,object=x=>x!==null&&typeof x==='object'&&!Array.isArray(x),natural=x=>Number.isSafeInteger(x)&&x>=0;
@@ -104,9 +105,9 @@ const entryOf=(name,rows)=>({name,external:'config-rule-ledger',count:0,reversed
 export const configRuleBytes=entries=>(entries??[]).reduce((s,r)=>s+r.bytes,0);
 export function validConfigRuleEntry(e){return configRuleSections.includes(e?.name)&&e.external==='config-rule-ledger'&&e.count===0&&e.reversed===false&&['bookCount','versionCount','recordBytes','bytes'].every(k=>natural(e[k]))&&e.bytes===e.recordBytes+(singleton.has(e.name)?0:2+Math.max(0,e.bookCount-1))&&(!singleton.has(e.name)||e.bookCount===1)&&((e.bookCount===0)===(e.recordBytes===0));}
 export const validConfigRuleEntries=(entries,targeted=false)=>Array.isArray(entries)&&new Set(entries.map(x=>x.name)).size===entries.length&&entries.every(validConfigRuleEntry)&&configRuleBytes(entries)<=configRuleLimit(targeted);
-export function configRuleEntriesFromManifest(manifest){if(typeof manifest!=='string'||!['NP-POS-SECTIONS-VE\n','NP-POS-SECTIONS-VF\n','NP-POS-SECTIONS-VG\n'].some(prefix=>manifest.startsWith(prefix)))return [];let e;try{e=JSON.parse(manifest.slice(19)).entries.filter(r=>r.external==='config-rule-ledger');}catch{throw fail();}check(validConfigRuleEntries(e,['NP-POS-SECTIONS-VF\n','NP-POS-SECTIONS-VG\n'].some(prefix=>manifest.startsWith(prefix))));return e;}
-export const configRuleOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,19) IN ('NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10)) AND json_valid(${metadata}) AND (SELECT COALESCE(SUM(json_extract(value,'$.bytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='config-rule-ledger')>=${configRuleOmissionThreshold} THEN 1 ELSE 0 END`;
-export const configRuleBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10)))";
+export function configRuleEntriesFromManifest(manifest){if(typeof manifest!=='string'||!['NP-POS-SECTIONS-VE\n','NP-POS-SECTIONS-VF\n','NP-POS-SECTIONS-VG\n','NP-POS-SECTIONS-VH\n'].some(prefix=>manifest.startsWith(prefix)))return [];let e;try{e=JSON.parse(manifest.slice(19)).entries.filter(r=>r.external==='config-rule-ledger');}catch{throw fail();}check(validConfigRuleEntries(e,['NP-POS-SECTIONS-VF\n','NP-POS-SECTIONS-VG\n','NP-POS-SECTIONS-VH\n'].some(prefix=>manifest.startsWith(prefix))));return e;}
+export const configRuleOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,19) IN ('NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)) AND json_valid(${metadata}) AND (SELECT COALESCE(SUM(json_extract(value,'$.bytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='config-rule-ledger')>=${configRuleOmissionThreshold} THEN 1 ELSE 0 END`;
+export const configRuleBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)))";
 export function encodeConfigRuleSection(name,value,previous){
  const values=singleton.has(name)?[value]:value;valid(Array.isArray(values));const old=new Map((previous?.configRuleRows?.[name]??[]).map(r=>[r.id,r])),rows=[],changes=[];
  for(const [i,record] of values.entries()){
@@ -208,7 +209,7 @@ const effectiveVersionSql=(alias,date)=>`(SELECT v.version_id FROM np_config_rul
  AND (v.kind IS NULL OR v.kind IN ('price','rate'))
  AND NOT EXISTS(SELECT 1 FROM np_config_rule_versions later WHERE later.store_id=v.store_id AND later.section=v.section AND later.subject_id=v.subject_id AND later.effective_from=v.effective_from AND later.ordinal>v.ordinal)
  ORDER BY v.effective_from DESC,v.ordinal DESC LIMIT 1)`;
-export async function readConfigRuleRows(db,actor,storeId,current,entries,{omit=false,openDate=null}={}){
+export async function readConfigRuleRows(db,actor,storeId,current,entries,{omit=false,openDate=null,deepRelationsMode=false}={}){
  if(!entries.length)return[];
  check(openDate===null||isReportDate(openDate));
  const selectedAt=date=>`SELECT 'version',v.section,${versionTuple('v')} FROM access a JOIN np_config_rule_books h ON h.store_id=a.id JOIN np_config_rule_versions v ON v.store_id=h.store_id AND v.section=h.section AND v.subject_id=h.subject_id AND v.version_id=${effectiveVersionSql('h',date)}`;
@@ -219,7 +220,7 @@ export async function readConfigRuleRows(db,actor,storeId,current,entries,{omit=
  const meta=rows.find(r=>r.kind==='meta');requireCondition(meta,409,'config-rule-stale','料金・歩合設定の保存版が変更されました。');
  check(same(JSON.parse(meta.payload),[entries.reduce((s,e)=>s+e.bookCount,0),entries.reduce((s,e)=>s+e.versionCount,0),0]));
  const result=rows.filter(r=>r.kind!=='meta');
- if(omit)requireCondition(result.reduce((n,row)=>n+bytes(row.payload),0)<=maxConfigRuleWorkspaceBytes,413,'config-rule-workspace','営業用の設定が大きすぎます。管理者に連絡してください。');
+ if(omit)requireCondition(result.reduce((n,row)=>n+bytes(row.payload),0)<=configRuleWorkspaceLimit(deepRelationsMode),413,'config-rule-workspace','営業用の設定が大きすぎます。管理者に連絡してください。');
  return result;
 }
 // Read only the affected subject's last append event and, for cancellation,

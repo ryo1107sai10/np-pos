@@ -58,7 +58,7 @@ test('V15 scoped cloud phone reads only requested settings and cancels a pending
   }
   return route.continue();
  });
- await page.setViewportSize({width:390,height:844});await page.goto('/#floor');await expect(page.getByText('料金分割テスト店',{exact:true}).first()).toBeVisible();
+ await page.setViewportSize({width:390,height:844});await page.goto('/#floor');await expect(page.getByRole('region',{name:'クラウド店舗'}).getByText('料金分割テスト店',{exact:true})).toBeVisible();
  await expect(page.getByText(/料金・歩合は適用中の設定だけを取得/)).toBeVisible();
  await page.getByRole('button',{name:'締め済み履歴を分割表示'}).click();const modal=page.locator('#dialog');
  await modal.getByRole('button',{name:'保存方式の事前確認'}).click();

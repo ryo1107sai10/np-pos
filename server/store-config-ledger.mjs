@@ -1,3 +1,4 @@
+import {normalizeSettingNodeStatements,deleteSettingNodes,hydrateSettingNodes,readSettingNodes,settingNodeSqliteRows} from './store-setting-nodes.mjs';
 import {normalizeRolePolicy} from '../docs/role-policy.mjs';
 import {ApiError,requireCondition} from './policy.mjs';
 import {prepared,readRows} from './db-queries.mjs';
@@ -5,6 +6,7 @@ import {prepared,readRows} from './db-queries.mjs';
 // Explicit configuration domains. Operational journals are not included.
 export const storeConfigSections=['controls','printSettings','autoExtensionSettings','cardFeeSettings','terminalPaymentControl','layoutAreas','customMenuCategories','initialSetSchedule','seatPricing','cashAccounts','accountingCsv','alertThresholds','customerRankSettings','tableAutoExtension','bulkExtensionEnabled','payrollCarryEnabled'];
 export const maxStoreConfigBytes=128*1024*1024,maxStoreConfigWorkspaceBytes=16*1024*1024,storeConfigOmissionThreshold=2*1024*1024;
+export const storeConfigWorkspaceLimit=deep=>deep?24*1024*1024:maxStoreConfigWorkspaceBytes;
 const sectionTable={name:'np_store_setting_sections',columns:['section','root_kind','logical_bytes','field_count']};
 const fieldTable={name:'np_store_setting_fields',columns:['section','ordinal','field_name','value_kind','value_text','legacy','value_bytes']};
 const roleRoot={name:'np_store_role_policy_root',columns:['key_order']};
@@ -113,14 +115,14 @@ export function validStoreConfigEntry(e){
  if(e.external==='role-policy-ledger')return e.name==='rolePolicy'&&natural(e.roleCount)&&e.roleCount<=26&&natural(e.permissionCount);
  return e.external==='store-settings-ledger'&&storeConfigSections.includes(e.name)&&['object','array','scalar'].includes(e.rootKind)&&[e.fieldCount,e.legacyCount,e.legacyBytes].every(natural)&&e.legacyCount<=e.fieldCount&&e.legacyBytes<e.bytes&&((e.legacyCount===0)===(e.legacyBytes===0))&&(e.name==='controls'||e.legacyCount===0)&&(e.rootKind!=='scalar'||e.fieldCount===1);
 }
-export function validStoreConfigEntries(entries){return Array.isArray(entries)&&new Set(entries.map(e=>e.name)).size===entries.length&&entries.every(validStoreConfigEntry)&&storeConfigBytes(entries)<=maxStoreConfigBytes&&storeConfigWorkspaceBytes(entries)<=maxStoreConfigWorkspaceBytes;}
+export function validStoreConfigEntries(entries,deepRelationsMode=false){return Array.isArray(entries)&&new Set(entries.map(e=>e.name)).size===entries.length&&entries.every(validStoreConfigEntry)&&storeConfigBytes(entries)<=maxStoreConfigBytes&&storeConfigWorkspaceBytes(entries)<=storeConfigWorkspaceLimit(deepRelationsMode);}
 export function storeConfigEntriesFromManifest(manifest){
- if(typeof manifest!=='string'||!manifest.startsWith('NP-POS-SECTIONS-VG\n'))return [];
+ if(typeof manifest!=='string'||!['NP-POS-SECTIONS-VG\n','NP-POS-SECTIONS-VH\n'].some(prefix=>manifest.startsWith(prefix)))return [];
  let entries;try{entries=JSON.parse(manifest.slice(19)).entries.filter(e=>['store-settings-ledger','role-policy-ledger'].includes(e.external));}catch{throw fail();}
- check(validStoreConfigEntries(entries));return entries;
+ check(validStoreConfigEntries(entries,manifest.startsWith('NP-POS-SECTIONS-VH\n')));return entries;
 }
-export const storeConfigOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,19)='NP-POS-SECTIONS-VG'||char(10) AND json_valid(${metadata}) AND ((SELECT COALESCE(SUM(json_extract(value,'$.legacyBytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='store-settings-ledger')>=${storeConfigOmissionThreshold} OR (SELECT COALESCE(SUM(json_extract(value,'$.bytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external') IN ('store-settings-ledger','role-policy-ledger'))>${maxStoreConfigWorkspaceBytes}) THEN 1 ELSE 0 END`;
-export const storeConfigBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19)='NP-POS-SECTIONS-VG'||char(10))";
+export const storeConfigOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,19) IN ('NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)) AND json_valid(${metadata}) AND ((SELECT COALESCE(SUM(json_extract(value,'$.legacyBytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='store-settings-ledger')>=${storeConfigOmissionThreshold} OR (SELECT COALESCE(SUM(json_extract(value,'$.bytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external') IN ('store-settings-ledger','role-policy-ledger'))>${maxStoreConfigWorkspaceBytes}) THEN 1 ELSE 0 END`;
+export const storeConfigBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)))";
 export function encodeStoreConfig(name,value,previous){
  const old=previous?.storeConfigRows?.[name];
  if(old&&same(value,old.value))return {record:old,change:null};
@@ -131,15 +133,15 @@ const tuple=(table,alias,omit=false)=>`json_array(${table.columns.map(c=>omit&&c
 const access=actor=>actor?`SELECT s.id FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role=? LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid WHERE s.id=? AND s.revision=? AND p.profile_id IS ?`:'SELECT id FROM np_stores WHERE id=? AND revision=?';
 const args=(actor,storeId,current)=>actor?[actor.uid,current.role,storeId,current.revision,current.profileId??null]:[storeId,current.revision];
 const specs=[[sectionTable,'section'],[fieldTable,'field'],[roleRoot,'role-root'],[roleTable,'role'],[permissionTable,'permission']];
-export async function readStoreConfigRows(db,actor,storeId,current,entries,{omit=false}={}){
+export async function readStoreConfigRows(db,actor,storeId,current,entries,{omit=false,relationMode=false}={}){
  if(!entries.length)return [];
  const streams=specs.map(([table,kind])=>`SELECT '${kind}' kind,${tuple(table,'r',omit&&kind==='field')} payload FROM access a JOIN ${table.name} r ON r.store_id=a.id`);
  const rows=await readRows(db,`WITH access AS (${access(actor)}) SELECT 'meta' kind,NULL payload FROM access UNION ALL SELECT * FROM (${streams.join(' UNION ALL ')})`,...args(actor,storeId,current));
- requireCondition(rows.some(r=>r.kind==='meta'),409,'store-config-stale','店舗設定の保存版が変更されました。');return rows.filter(r=>r.kind!=='meta');
+ requireCondition(rows.some(r=>r.kind==='meta'),409,'store-config-stale','店舗設定の保存版が変更されました。');const data=rows.filter(r=>r.kind!=='meta');return relationMode?hydrateSettingNodes(data,await readSettingNodes(db,access(actor),args(actor,storeId,current),{omit}),{omit}):data;
 }
-export function storeConfigSqliteRows(sqlite,storeId){return specs.flatMap(([table,kind])=>sqlite.prepare(`SELECT '${kind}' kind,${tuple(table,'r')} payload FROM ${table.name} r WHERE r.store_id=?`).all(storeId));}
-export function decodeStoreConfigs(entries,rows,{omit=false}={}){
- check(validStoreConfigEntries(entries)&&Array.isArray(rows));const result=Object.create(null),sections=new Map(),fields=new Map(),roles=[],permissions=[];let root=null;
+export function storeConfigSqliteRows(sqlite,storeId){const data=specs.flatMap(([table,kind])=>sqlite.prepare(`SELECT '${kind}' kind,${tuple(table,'r')} payload FROM ${table.name} r WHERE r.store_id=?`).all(storeId));const marker=sqlite.prepare('SELECT payload FROM np_state_chunks WHERE store_id=? AND position=0').get(storeId);return marker?.payload?.startsWith('NP-POS-SECTIONS-VH\n')?hydrateSettingNodes(data,settingNodeSqliteRows(sqlite,storeId)):data;}
+export function decodeStoreConfigs(entries,rows,{omit=false,deepRelationsMode=false}={}){
+ check(validStoreConfigEntries(entries,deepRelationsMode)&&Array.isArray(rows));const result=Object.create(null),sections=new Map(),fields=new Map(),roles=[],permissions=[];let root=null;
  for(const row of rows){
   const v=JSON.parse(row.payload);
   if(row.kind==='section'){check(!sections.has(v[0]));sections.set(v[0],v);}
@@ -177,11 +179,15 @@ export function writeStoreConfigRows(db,storeId,storage,condition,args){
   if(after.omitted){
    check(before?.omitted);
    const changed=after.rows.filter((r,i)=>!same(r,before.rows[i]));check(changed.every(r=>r[5]===0));
+   if(storage.deepRelationsMode&&!storage.normalizeDeepRelations&&changed.length)out.push(deleteSettingNodes(db,storeId,name,changed.map(r=>r[1]),condition,args));
    out.push(...put(db,storeId,fieldTable,changed,['section','ordinal'],condition,args));
+   if(storage.deepRelationsMode&&!storage.normalizeDeepRelations&&changed.length)out.push(...normalizeSettingNodeStatements(db,storeId,condition,args,name,changed.map(r=>r[1])));
   }else{
    out.push(prepared(db,`DELETE FROM ${fieldTable.name} WHERE store_id=? AND section=? AND ${condition}`,storeId,name,...args),...put(db,storeId,fieldTable,after.rows,null,condition,args));
+   if(storage.deepRelationsMode&&!storage.normalizeDeepRelations)out.push(...normalizeSettingNodeStatements(db,storeId,condition,args,name));
   }
  }
+ if(storage.normalizeDeepRelations)out.push(...normalizeSettingNodeStatements(db,storeId,condition,args));
  return out;
 }
 export async function readStoreConfigRecord(db,actor,storeId,current,entries,section,field=null){
@@ -198,6 +204,7 @@ export async function readStoreConfigRecord(db,actor,storeId,current,entries,sec
  const rows=await readRows(db,`WITH access AS (${access(actor)}) SELECT 'meta' kind,NULL payload FROM access UNION ALL SELECT 'section',${tuple(sectionTable,'r')} FROM access a JOIN ${sectionTable.name} r ON r.store_id=a.id AND r.section=? UNION ALL SELECT 'field',${tuple(fieldTable,'r')} FROM access a JOIN ${fieldTable.name} r ON r.store_id=a.id AND r.section=? ${field===null?'':'AND (r.field_name=? OR (r.field_name IS NULL AND CAST(r.ordinal AS TEXT)=?))'}`,...args(actor,storeId,current),section,section,...(field===null?[]:[field,field]));
  requireCondition(rows.some(r=>r.kind==='meta'),409,'store-config-stale','店舗設定の保存版が変更されました。');
  const root=rows.find(r=>r.kind==='section');check(root&&same(JSON.parse(root.payload),[entry.name,entry.rootKind,entry.bytes,entry.fieldCount]));
- const values=rows.filter(r=>r.kind==='field').map(r=>JSON.parse(r.payload));
+ const data=current.deepRelationsMode?hydrateSettingNodes(rows,await readSettingNodes(db,access(actor),args(actor,storeId,current),{section,field})):rows;
+ const values=data.filter(r=>r.kind==='field').map(r=>JSON.parse(r.payload));
  return field===null?decodeSection(JSON.parse(root.payload),values,entry).value:values.length?fieldValue(values[0]):null;
 }

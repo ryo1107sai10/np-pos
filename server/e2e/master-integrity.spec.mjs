@@ -5,12 +5,13 @@ const policy={manager:{label:'限定担当',disabled:['reports']},custom:{[profi
 function fixture(){
  const state=createDemo('closed');state.controls={managerDiscountRateBps:1600,castDutyMode:'all'};state.rolePolicy=policy;return state;
 }
-for(const width of [390,1440])test(`V16 demo common settings, role and stock lookup (${width}px)`,async({page,baseURL})=>{
- const state=fixture();await page.addInitScript(value=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',value);},JSON.stringify(state));
+for(const width of [390,1440])test(`V17 demo common settings, role and stock lookup (${width}px)`,async({page,baseURL})=>{
+ const state=fixture();state.controls.legacyRemark={memo:'複合設定の保存',options:[{label:'確認用',enabled:true},null]};await page.addInitScript(value=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',value);},JSON.stringify(state));
  await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());await page.setViewportSize({width,height:900});await page.goto('/#tickets');
- const modal=page.locator('#dialog');await page.getByRole('button',{name:'締め済み履歴を分割表示'}).click();await modal.getByRole('button',{name:'保存方式の事前確認'}).click();await expect(modal).toContainText('合計1616 MiB');
+ const modal=page.locator('#dialog');await page.getByRole('button',{name:'締め済み履歴を分割表示'}).click();await modal.getByRole('button',{name:'保存方式の事前確認'}).click();await expect(modal).toContainText('合計1616 MiB');await expect(modal).toContainText('V17 合計1624 MiB');await expect(modal.getByRole('button',{name:'V17入出庫・複合設定台帳へ切り替える'})).toHaveCount(0);
  const settings=modal.getByRole('region',{name:'共通店舗設定の個別閲覧'});await settings.getByRole('button',{name:'店舗設定を検索'}).click();await expect(settings.locator('pre')).toContainText('フロアA');
  await settings.locator('[name=storeConfigSection]').selectOption('controls');await settings.locator('[name=storeConfigField]').fill('managerDiscountRateBps');await settings.getByRole('button',{name:'店舗設定を検索'}).click();await expect(settings.locator('pre')).toHaveText('1600');
+ await settings.locator('[name=storeConfigField]').fill('legacyRemark');await settings.getByRole('button',{name:'店舗設定を検索'}).click();await expect(settings.locator('pre')).toContainText('複合設定の保存');await expect(settings.locator('pre')).toContainText('確認用');
  await settings.locator('[name=storeConfigSection]').selectOption('rolePolicy');await settings.locator('[name=storeConfigField]').fill(profileId);await settings.getByRole('button',{name:'店舗設定を検索'}).click();await expect(settings.locator('pre')).toContainText('入庫担当');await expect(settings.locator('pre')).toContainText('editInventory');
  const master=modal.getByRole('region',{name:'店舗マスターの個別閲覧'});await master.locator('[name=masterSection]').selectOption('stock');await master.locator('[name=masterRecordId]').fill('soda');await master.getByRole('button',{name:'マスターを検索'}).click();await expect(master.locator('pre')).toContainText('quantity');await expect(master.locator('pre')).toContainText('defaultUnitCost');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();

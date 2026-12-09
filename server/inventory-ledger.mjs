@@ -1,3 +1,4 @@
+import {movementRelationSql,movementLogicalBytesSql,movementAttributesSql,movementSnapshotPayloadSql,decodeMovementSnapshotPayload,reconstructMovement,isMovementRelation,normalizeMovementAttributeStatements} from './inventory-movement-relations.mjs';
 import {validInventorySummaryRange,inventoryCostKinds,finishInventorySummary} from '../docs/inventory-range-summary.mjs';
 import {prepared,readRows} from './db-queries.mjs';
 import {ApiError,requireCondition} from './policy.mjs';
@@ -20,21 +21,22 @@ export const inventoryLedgerRowKind='inventory-ledger';
 // the store revision, and the manifest marker keeps non-externalized stores
 // from paying for the join. position carries the ordinal (oldest-first).
 export function inventoryLedgerEntityReadSql(condition='1'){
- return `SELECT h.store_id,NULL AS section,h.ordinal AS position,h.payload AS payload,'${inventoryLedgerRowKind}' AS row_kind FROM access a JOIN ${movementTable.name} h ON h.store_id=a.id AND (${condition}) AND a.inventory_source_revision=a.revision AND a.inventory_supported=1 AND a.inventory_format=1 WHERE EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND marker.payload LIKE '%"external":"inventory-ledger"%')`;
+ return `SELECT h.store_id,NULL AS section,h.ordinal AS position,${movementSnapshotPayloadSql('h',movementTable.columns)} AS payload,'${inventoryLedgerRowKind}' AS row_kind FROM access a JOIN ${movementTable.name} h ON h.store_id=a.id AND (${condition}) AND a.inventory_source_revision=a.revision AND a.inventory_supported=1 AND a.inventory_format=1 WHERE EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=a.id AND marker.position=0 AND marker.payload LIKE '%"external":"inventory-ledger"%')`;
 }
 export function inventoryLedgerReadSql(columns,condition='1'){
  return `UNION ALL SELECT ${columns},NULL AS section,h.position,h.payload,h.row_kind FROM access a JOIN (${inventoryLedgerEntityReadSql(condition)}) h ON h.store_id=a.id`;
 }
 export function inventoryLedgerSqliteRows(sqlite,storeId){
  const rows=[];
- for(const record of sqlite.prepare(`SELECT * FROM ${movementTable.name} WHERE store_id=? ORDER BY ordinal`).iterate(storeId)){
+ for(const record of sqlite.prepare(`SELECT h.*,${movementAttributesSql('h')} AS attributes_json FROM ${movementTable.name} h WHERE store_id=? ORDER BY ordinal`).iterate(storeId)){
   if(record.ordinal!==rows.length)throw incomplete();
-  pageRow(record);rows.push({row_kind:inventoryLedgerRowKind,payload:record.payload});
+  rows.push({row_kind:inventoryLedgerRowKind,payload:JSON.stringify(pageRow(record).movement)});
  }
  return rows;
 }
 // Daily backups carry the ledger rows only for stores whose manifest has the
 // external entry; every other store's rows remain a rebuildable projection.
+export function inventorySnapshotPayload(payload,expectedRelation=false){return decodeMovementSnapshotPayload(payload,movementTable.columns,pageRow,expectedRelation);}
 export const inventoryLedgerBackupCondition=`EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND marker.payload LIKE '%"external":"inventory-ledger"%')`;
 // Preserve the engine's six decimal places without JS integer overflow. Large
 // costs/values are exact signed decimal-unit strings; unsupported legacy
@@ -82,7 +84,7 @@ function prefixAppend(before,after){
 }
 function marker(db,storeId,revision,ledgerRevision,supported,itemCount,movementCount,condition,args){return prepared(db,`INSERT INTO ${projectionTable} (store_id,source_revision,ledger_revision,format_version,supported,item_count,movement_count)
  SELECT ?,?,?,?,?,?,? WHERE ${condition} ON CONFLICT(store_id) DO UPDATE SET source_revision=excluded.source_revision,ledger_revision=excluded.ledger_revision,format_version=excluded.format_version,supported=excluded.supported,item_count=excluded.item_count,movement_count=excluded.movement_count`,storeId,revision,ledgerRevision,format,supported?1:0,itemCount,movementCount,...args);}
-function incrementalStatements(db,storeId,condition,args,revision,oldItems,newItems,oldMoves,newMoves){
+function incrementalStatements(db,storeId,condition,args,revision,oldItems,newItems,oldMoves,newMoves,relationMode=false){
  const changed=newItems.filter((value,i)=>!same(value,oldItems[i]));const movements=[];
  const stockIds=new Set(newItems.map(row=>row[0])),newIds=new Map();
  for(const [index,movement] of [...newMoves.slice(0,newMoves.length-oldMoves.length)].reverse().entries()){
@@ -90,12 +92,13 @@ function incrementalStatements(db,storeId,condition,args,revision,oldItems,newIt
   if(movement.reversesId)check((newIds.get(movement.reversesId)??oldMoves.find(m=>m.id===movement.reversesId)?.stockId)===row[1]);
   newIds.set(row[0],row[1]);movements.push(row);
  }
- return [...statementsForRows(db,storeId,itemTable,changed,condition,args,true),...statementsForRows(db,storeId,movementTable,movements,condition,args),marker(db,storeId,revision,revision,true,newItems.length,newMoves.length,condition,args)];
+ return [...statementsForRows(db,storeId,itemTable,changed,condition,args,true),...statementsForRows(db,storeId,movementTable,movements,condition,args),...(relationMode&&movements.length?normalizeMovementAttributeStatements(db,storeId,oldMoves.length,condition,args):[]),marker(db,storeId,revision,revision,true,newItems.length,newMoves.length,condition,args)];
 }
-function rebuildStatements(db,storeId,next,revision,condition,args,identityOnly=false){
+function rebuildStatements(db,storeId,next,revision,condition,args,identityOnly=false,relationMode=false){
  const normalized=normalizeInventoryLedger(next,{identityOnly});
  const statements=[prepared(db,`DELETE FROM ${movementTable.name} WHERE store_id=? AND ${condition}`,storeId,...args),prepared(db,`DELETE FROM ${itemTable.name} WHERE store_id=? AND ${condition}`,storeId,...args)];
  if(normalized){statements.push(...statementsForRows(db,storeId,itemTable,normalized.items,condition,args),...statementsForRows(db,storeId,movementTable,normalized.movements,condition,args));}
+ if(normalized&&relationMode)statements.push(...normalizeMovementAttributeStatements(db,storeId,0,condition,args));
  statements.push(marker(db,storeId,revision,revision,Boolean(normalized),normalized?.items.length??0,normalized?.movements.length??0,condition,args));return statements;
 }
 // Incremental for normal prepend-only orders: stable oldest-first canonical
@@ -138,16 +141,18 @@ export async function verifyInventoryCoverageForStore(db,storeId,current){
 export async function readScopedVoidReturns(db,storeId,current,ticketId){
  const join=`FROM np_stores s JOIN np_inventory_projection p ON p.store_id=s.id AND p.source_revision=s.revision AND p.supported=1
  LEFT JOIN np_inventory_movements m ON m.store_id=s.id AND m.ticket_id=? AND m.kind='return' WHERE s.id=? AND s.revision=?`;
- const stats=(await readRows(db,`SELECT COUNT(m.movement_id) AS count,COALESCE(SUM(length(CAST(m.payload AS BLOB))),0) AS bytes ${join} GROUP BY s.id`,ticketId,storeId,current.revision))[0];
+ const stats=(await readRows(db,`SELECT COUNT(m.movement_id) AS count,COALESCE(SUM(${movementLogicalBytesSql('m')}),0) AS bytes ${join} GROUP BY s.id`,ticketId,storeId,current.revision))[0];
  requireCondition(stats&&Number.isSafeInteger(stats.count)&&Number.isSafeInteger(stats.bytes),409,'inventory-scope','在庫履歴の保存版を確認してください。');
  requireCondition(stats.count<=20000&&stats.bytes<=2*1024*1024,413,'inventory-return-size','取消履歴が多すぎます。対象伝票の履歴を確認してください。');
- const rows=stats.count?await readRows(db,`SELECT m.* ${join} AND m.movement_id IS NOT NULL ORDER BY m.ordinal DESC LIMIT 20001`,ticketId,storeId,current.revision):[];
- requireCondition(rows.length===stats.count&&rows.reduce((n,row)=>n+byteLength(row.payload),0)===stats.bytes,409,'inventory-scope','在庫履歴の保存版を確認してください。');
- return rows.map(row=>pageRow(row).movement);
+ const rows=stats.count?await readRows(db,`SELECT m.*,${movementAttributesSql('m')} attributes_json ${join} AND m.movement_id IS NOT NULL ORDER BY m.ordinal DESC LIMIT 20001`,ticketId,storeId,current.revision):[];
+ if(current.storage.deepRelationsMode&&rows.some(row=>!isMovementRelation(JSON.parse(row.payload))))throw incomplete();
+ const movements=rows.map(row=>pageRow(row).movement);
+ requireCondition(movements.length===stats.count&&movements.reduce((n,row)=>n+byteLength(JSON.stringify(row)),0)===stats.bytes,409,'inventory-scope','在庫履歴の保存版を確認してください。');
+ return movements;
 }
 export async function requireUnlinkedInventoryCash(db,storeId,current,movementId){
- const rows=await readRows(db,`SELECT s.revision,EXISTS(SELECT 1 FROM np_inventory_movements m WHERE m.store_id=s.id AND json_type(m.payload,'$.cashMovementId')='text' AND json_extract(m.payload,'$.cashMovementId')=?) AS linked
- FROM np_stores s JOIN np_inventory_projection p ON p.store_id=s.id AND p.source_revision=s.revision AND p.supported=1 WHERE s.id=? AND s.revision=?`,movementId,storeId,current.revision);
+ const rows=await readRows(db,`SELECT s.revision,EXISTS(SELECT 1 FROM np_inventory_movements m WHERE m.store_id=s.id AND json_type(m.payload,'$.cashMovementId')='text' AND json_extract(m.payload,'$.cashMovementId')=?) OR EXISTS(SELECT 1 FROM np_inventory_movement_attributes a WHERE a.store_id=s.id AND a.field_name='cashMovementId' AND a.value_kind='text' AND a.value_text=?) AS linked
+ FROM np_stores s JOIN np_inventory_projection p ON p.store_id=s.id AND p.source_revision=s.revision AND p.supported=1 WHERE s.id=? AND s.revision=?`,movementId,movementId,storeId,current.revision);
  requireCondition(rows.length===1&&rows[0].linked===0,409,'inventory-cash-linked','仕入れに連動した出金はこの画面では訂正できません。');
 }
 function omittedInventoryStatements(db,storeId,next,previous,storage,previousStorage,revision,condition,args){
@@ -164,9 +169,9 @@ function omittedInventoryStatements(db,storeId,next,previous,storage,previousSto
    check(stockIds.has(row[1])&&!seen.has(row[0])&&!movement.reversesId);
    seen.add(row[0]);movements.push(row);
   }
-  const old=previousStorage.inventoryLedger;
-  if(!changed.length&&!movements.length)return [prepared(db,`UPDATE ${projectionTable} SET source_revision=? WHERE store_id=? AND ${condition}`,revision,storeId,...args)];
-  return [...statementsForRows(db,storeId,itemTable,changed,condition,args,true),...statementsForRows(db,storeId,movementTable,movements,condition,args),marker(db,storeId,revision,revision,true,newItems.length,storage.inventoryCount,condition,args)];
+  const old=previousStorage.inventoryLedger,convert=storage.deepRelationsMode&&!previousStorage.deepRelationsMode;
+  if(!changed.length&&!movements.length&&!convert)return [prepared(db,`UPDATE ${projectionTable} SET source_revision=? WHERE store_id=? AND ${condition}`,revision,storeId,...args)];
+  return [...statementsForRows(db,storeId,itemTable,changed,condition,args,true),...statementsForRows(db,storeId,movementTable,movements,condition,args),...(storage.deepRelationsMode&&(convert||movements.length)?normalizeMovementAttributeStatements(db,storeId,convert?0:oldCount,condition,args):[]),marker(db,storeId,revision,revision,true,newItems.length,storage.inventoryCount,condition,args)];
  }catch(error){if(error.message==='unsupported-inventory-ledger')throw new ApiError(409,'inventory-scope','在庫台帳を保持したまま更新できません。履歴を確認してください。');throw error;}
 }
 export function movementLedgerStatements(db,storeId,next,previous,storage,previousStorage,revision,condition,args){
@@ -175,7 +180,7 @@ export function movementLedgerStatements(db,storeId,next,previous,storage,previo
  // silently trust a rebuildable projection as the new authority.
  if(storage.inventoryNormalized&&!previousStorage?.inventoryNormalized){
   requireCondition(normalizeInventoryLedger(next,{identityOnly:storage.masterIntegrityMode===true})!==null,422,'inventory-compaction-unavailable','在庫台帳の分割保存に対応しない履歴が含まれています。');
-  return rebuildStatements(db,storeId,next,revision,condition,args,storage.masterIntegrityMode===true);
+  return rebuildStatements(db,storeId,next,revision,condition,args,storage.masterIntegrityMode===true,storage.deepRelationsMode===true);
  }
  const old=previousStorage?.inventoryLedger;
  const fresh=old?.sourceRevision===revision-1&&old.format===format&&Number.isSafeInteger(old.ledgerRevision)&&[0,1].includes(old.supported);
@@ -187,19 +192,20 @@ export function movementLedgerStatements(db,storeId,next,previous,storage,previo
   // projection fence, so an exact state comparison is the append proof.
   if(fresh){
    const stockSame=storage.masterEntries?.length?same(items(previous,previousStorage?.masterIntegrityMode===true),items(next,storage.masterIntegrityMode===true)):['stock','archivedStock'].every(key=>samePieces(fields.get(key),before.get(key)));
+   if(storage.deepRelationsMode&&!previousStorage.deepRelationsMode)return rebuildStatements(db,storeId,next,revision,condition,args,storage.masterIntegrityMode===true,true);
    if(stockSame&&same(previous.movements,next.movements))return [prepared(db,`UPDATE ${projectionTable} SET source_revision=? WHERE store_id=? AND ${condition}`,revision,storeId,...args)];
    if(old.supported===1)try{
     const oldItems=items(previous,previousStorage?.masterIntegrityMode===true),newItems=items(next,storage.masterIntegrityMode===true),oldMoves=previous.movements,newMoves=next.movements;
     const sameLayout=oldItems.length===newItems.length&&oldItems.every((value,i)=>value.slice(0,3).every((cell,j)=>cell===newItems[i][j]));
     const append=newMoves.length>=oldMoves.length&&same(oldMoves,newMoves.slice(newMoves.length-oldMoves.length));
     if(sameLayout&&append&&old.itemCount===oldItems.length&&old.movementCount===oldMoves.length)
-     return incrementalStatements(db,storeId,condition,args,revision,oldItems,newItems,oldMoves,newMoves);
+     return incrementalStatements(db,storeId,condition,args,revision,oldItems,newItems,oldMoves,newMoves,storage.deepRelationsMode===true);
    }catch(error){if(error.message!=='unsupported-inventory-ledger')throw error;}
   }
   requireCondition(fresh&&old.supported===1&&Array.isArray(previous.movements)&&Array.isArray(next.movements)&&next.movements.length>=previous.movements.length
     &&same(previous.movements,next.movements.slice(next.movements.length-previous.movements.length))&&normalizeInventoryLedger(next,{identityOnly:storage.masterIntegrityMode===true})!==null,
     409,'inventory-scope','分割在庫台帳の既存履歴を変更できません。');
-  return rebuildStatements(db,storeId,next,revision,condition,args,storage.masterIntegrityMode===true);
+  return rebuildStatements(db,storeId,next,revision,condition,args,storage.masterIntegrityMode===true,storage.deepRelationsMode===true);
  }
  const unchanged=fresh&&['stock','archivedStock','movements'].every(key=>samePieces(fields.get(key),before.get(key)));
  if(unchanged)return [prepared(db,`UPDATE ${projectionTable} SET source_revision=? WHERE store_id=? AND ${condition}`,revision,storeId,...args)];
@@ -209,10 +215,10 @@ export function movementLedgerStatements(db,storeId,next,previous,storage,previo
   const added=newMoves.length-oldMoves.length;
   const append=added===0&&samePieces(before.get('movements'),fields.get('movements'))||added>0&&prefixAppend(before.get('movements'),fields.get('movements'));
   if(sameLayout&&append&&old.itemCount===oldItems.length&&old.movementCount===oldMoves.length){
-   return incrementalStatements(db,storeId,condition,args,revision,oldItems,newItems,oldMoves,newMoves);
+   return incrementalStatements(db,storeId,condition,args,revision,oldItems,newItems,oldMoves,newMoves,storage.deepRelationsMode===true);
   }
  }catch(error){if(error.message!=='unsupported-inventory-ledger')throw error;}
- return rebuildStatements(db,storeId,next,revision,condition,args,storage.masterIntegrityMode===true);
+ return rebuildStatements(db,storeId,next,revision,condition,args,storage.masterIntegrityMode===true,storage.deepRelationsMode===true);
 }
 export function rebuildInventoryLedger(sqlite,storeId,state,revision){
  if(revision===0)return;
@@ -230,24 +236,26 @@ export function validateRestoredInventoryLedger(sqlite,storeId,state,storage,rev
  const p=sqlite.prepare('SELECT * FROM np_inventory_projection WHERE store_id=?').get(storeId);
  const expected=items(state,storage.masterIntegrityMode===true);
  const actual=sqlite.prepare(`SELECT ${itemTable.columns.join(',')} FROM ${itemTable.name} WHERE store_id=? ORDER BY archived,ordinal`).all(storeId).map(row=>itemTable.columns.map(key=>row[key]));
+ if(storage.deepRelationsMode&&sqlite.prepare(`SELECT COUNT(*) n FROM np_inventory_movements h WHERE store_id=? AND NOT COALESCE((${movementRelationSql('h')}),0)`).get(storeId).n)throw incomplete();
  if(!p||p.source_revision!==revision||p.supported!==1||p.format_version!==format||!Number.isSafeInteger(p.ledger_revision)||p.ledger_revision<1||p.ledger_revision>revision
    ||p.item_count!==expected.length||p.movement_count!==storage.inventoryCount||!same(expected,actual))
   throw new Error('Backup inventory ledger does not match the completed manifest');
 }
 const incomplete=()=>new ApiError(503,'inventory-ledger-incomplete','分割在庫履歴の保存状態を確認してください。');
 function pageRow(record){
- try{const raw=JSON.parse(record.payload),actual=movementRow(raw,record.ordinal);if(!same(actual,movementTable.columns.map(key=>record[key])))throw incomplete();return {ordinal:record.ordinal,movement:raw};}catch{throw incomplete();}
+ try{const header=JSON.parse(record.payload),raw=reconstructMovement(record,JSON.parse(record.attributes_json??"[]")),actual=movementRow(raw,record.ordinal),expected=movementTable.columns.map(key=>record[key]);if(!same(isMovementRelation(header)?actual.slice(0,-1):actual,isMovementRelation(header)?expected.slice(0,-1):expected))throw incomplete();return {ordinal:record.ordinal,movement:raw};}catch{throw incomplete();}
 }
 export async function readInventoryLedger(db,actor,storeId,{stockId=null,start=null,end=null,before=null,revision=null,limit=30}={}){
  const validNumber=value=>Number.isSafeInteger(value)&&value>=0;
  requireCondition((stockId===null||id(stockId))&&(start===null||isReportDate(start))&&(end===null||isReportDate(end))&&(!start||!end||start<=end)
  &&(before===null||validNumber(before)&&validNumber(revision))&&(revision===null||validNumber(revision))&&Number.isSafeInteger(limit)&&limit>=1&&limit<=30,400,'invalid-inventory-query','在庫履歴の検索条件を確認してください。');
  const rows=await readRows(db,`WITH access AS (SELECT s.id,s.revision,m.role,p.source_revision,p.ledger_revision,p.format_version,p.supported,p.movement_count,
+ (SELECT substr(payload,1,19)='NP-POS-SECTIONS-VH'||char(10) FROM np_state_chunks WHERE store_id=s.id AND position=0) AS deep_relations,
  (SELECT COUNT(*) FROM np_inventory_movements x WHERE x.store_id=s.id) AS actual_count,
  (SELECT MIN(ordinal) FROM np_inventory_movements x WHERE x.store_id=s.id) AS first_ordinal,
  (SELECT MAX(ordinal) FROM np_inventory_movements x WHERE x.store_id=s.id) AS last_ordinal FROM np_stores s
  JOIN np_store_access m ON m.store_id=s.id AND m.uid=? LEFT JOIN ${projectionTable} p ON p.store_id=s.id WHERE s.id=?)
- SELECT a.*,r.* FROM access a LEFT JOIN ${movementTable.name} r ON r.store_id=a.id AND a.role='admin' AND a.source_revision=a.revision AND a.supported=1 AND a.format_version=1
+ SELECT a.*,r.*,${movementAttributesSql('r')} attributes_json FROM access a LEFT JOIN ${movementTable.name} r ON r.store_id=a.id AND a.role='admin' AND a.source_revision=a.revision AND a.supported=1 AND a.format_version=1
  AND (? IS NULL OR a.ledger_revision=?) AND (? IS NULL OR r.stock_id=?) AND (? IS NULL OR r.business_date>=?) AND (? IS NULL OR r.business_date<=?) AND (? IS NULL OR r.ordinal<?)
  ORDER BY r.ordinal DESC LIMIT ?`,actor.uid,storeId,revision,revision,stockId,stockId,start,start,end,end,before,before,limit+1);
  const access=rows[0];requireCondition(access,403,'store-access','この店舗へのアクセス権がありません。');requireCondition(access.role==='admin',403,'forbidden','店舗管理者の権限が必要です。');
@@ -255,6 +263,7 @@ export async function readInventoryLedger(db,actor,storeId,{stockId=null,start=n
  requireCondition(revision===null||access.ledger_revision===revision,409,'inventory-ledger-updated','在庫履歴が更新されました。最初から確認してください。');
  requireCondition(access.actual_count===access.movement_count&&access.first_ordinal===(access.movement_count?0:null)&&access.last_ordinal===(access.movement_count?access.movement_count-1:null),503,'inventory-ledger-incomplete','在庫台帳の保存件数が一致しません。');
  const found=rows.filter(row=>row.movement_id!==null&&row.movement_id!==undefined);
+ if(access.deep_relations===1&&found.some(row=>!isMovementRelation(JSON.parse(row.payload))))throw incomplete();
  if(!stockId&&!start&&!end){const head=before??access.movement_count;requireCondition(head<=access.movement_count,400,'invalid-inventory-query','在庫履歴の表示位置を確認してください。');if(found.length!==Math.min(limit+1,head)||found.some((row,i)=>row.ordinal!==head-i-1))throw incomplete();}
  const records=[];let size=0;for(const record of found.slice(0,limit)){const item=pageRow(record),length=byteLength(JSON.stringify(item))+1;if(records.length&&size+length>pageMax)break;size+=length;records.push(item);}
  return {source:'indexed',revision:access.ledger_revision,records,nextBefore:found.length>records.length?records.at(-1).ordinal:null,movementCount:access.movement_count};

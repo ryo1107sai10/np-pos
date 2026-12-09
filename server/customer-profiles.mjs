@@ -100,12 +100,12 @@ export function validProfileEntry(e){
  return e?.name==='customers'&&e.external==='customer-profiles'&&e.count===0&&e.reversed===false&&['recordCount','recordBytes','storedRecordBytes','bytes','storedBytes','mediaCount','mediaBytes','childCount'].every(k=>natural(e[k]))&&e.bytes===e.recordBytes+2+Math.max(0,e.recordCount-1)&&e.storedBytes===e.storedRecordBytes+2+Math.max(0,e.recordCount-1)&&e.bytes>=e.storedBytes&&e.mediaBytes>=e.bytes-e.storedBytes&&e.mediaBytes<=maxEntityCustomerMediaBytes&&customerProfileBytes(e)<=maxProfileBytes&&(e.recordCount===0)===(e.recordBytes===0);
 }
 export function profileEntryFromManifest(manifest){
- if(typeof manifest!=='string'||!['NP-POS-SECTIONS-VE\n','NP-POS-SECTIONS-VF\n','NP-POS-SECTIONS-VG\n'].some(prefix=>manifest.startsWith(prefix)))return null;
+ if(typeof manifest!=='string'||!['NP-POS-SECTIONS-VE\n','NP-POS-SECTIONS-VF\n','NP-POS-SECTIONS-VG\n','NP-POS-SECTIONS-VH\n'].some(prefix=>manifest.startsWith(prefix)))return null;
  let entries;try{entries=JSON.parse(manifest.slice(19)).entries.filter(e=>e.external==='customer-profiles');}catch{throw fail();}
  check(entries.length===1&&validProfileEntry(entries[0]));return entries[0];
 }
-export const profileOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,19) IN ('NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10)) AND json_valid(${metadata}) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='customer-profiles' AND json_extract(value,'$.bytes')-json_extract(value,'$.mediaBytes')>=${profileOmissionThreshold}) THEN 1 ELSE 0 END`;
-export const profileBackupCondition="EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10)))";
+export const profileOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,19) IN ('NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)) AND json_valid(${metadata}) AND EXISTS(SELECT 1 FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='customer-profiles' AND json_extract(value,'$.bytes')-json_extract(value,'$.mediaBytes')>=${profileOmissionThreshold}) THEN 1 ELSE 0 END`;
+export const profileBackupCondition="EXISTS (SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)))";
 function mediaFromRows(rows){
  const refs=new Map();for(const row of rows)for(const [slot,length] of row.refs)refs.set(photoKey(row.id,slot),{id:row.id,slot,length});
  const e=entryOf(rows);return {mediaOmitted:true,mediaRefs:refs,mediaRows:new Map(),mediaCount:e.mediaCount,mediaBytes:e.mediaBytes,fullBytes:e.bytes,storedBytes:e.storedBytes};

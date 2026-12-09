@@ -1,3 +1,5 @@
+import {settingNodeTable} from './store-setting-nodes.mjs';
+import {movementAttributeTable,movementNodeTable} from './inventory-movement-relations.mjs';
 import {masterIntegrityTables} from './master-integrity.mjs';
 import {storeConfigTables} from './store-config-ledger.mjs';
 import {configRuleTables} from './config-rule-ledger.mjs';
@@ -48,7 +50,10 @@ export const backupColumns = Object.freeze({
   ...Object.fromEntries(targetedVisitTables.map(({name,columns})=>[name,['store_id',...columns]])),
   ...Object.fromEntries(masterTables.map(({name,columns})=>[name,['store_id',...columns]])),
   ...Object.fromEntries(masterIntegrityTables.map(({name,columns})=>[name,['store_id',...columns]])),
+  [movementAttributeTable.name]:['store_id',...movementAttributeTable.columns],
+  [movementNodeTable.name]:['store_id',...movementNodeTable.columns],
   ...Object.fromEntries(storeConfigTables.map(({name,columns})=>[name,['store_id',...columns]])),
+  [settingNodeTable.name]:['store_id',...settingNodeTable.columns],
   ...Object.fromEntries(masterRuleTables.map(({name,columns})=>[name,['store_id',...columns]])),
   ...Object.fromEntries(profileTables.map(({name,columns})=>[name,['store_id',...columns]])),
   ...Object.fromEntries(configRuleTables.map(({name,columns})=>[name,['store_id',...columns]])),

@@ -9,6 +9,7 @@ export const masterCatalogTable={name:'np_master_catalog',columns:['section','re
 export const masterRecipeTable={name:'np_master_recipe',columns:['section','record_id','ordinal','stock_section','stock_id','quantity_units','key_order']};
 export const masterTables=[masterCatalogTable,masterRecipeTable];
 export const maxMasterBytes=128*1024*1024,maxMasterActiveBytes=16*1024*1024,masterOmissionThreshold=2*1024*1024,masterDetailOmissionThreshold=2*1024*1024;
+export const masterWorkspaceLimit=deep=>deep?24*1024*1024:maxMasterActiveBytes;
 const encoder=new TextEncoder(),bytes=x=>encoder.encode(x).byteLength;
 const fail=()=>new ApiError(503,'master-catalog-incomplete','店舗マスター台帳の整合性を確認できません。元データは保持されています。');
 const unsupported=()=>new ApiError(422,'master-catalog-unavailable','分割保存できない店舗マスターがあります。元データは保持されています。');
@@ -86,13 +87,13 @@ export const masterExtensionBytes=entries=>(entries??[]).reduce((s,e)=>s+(e.exte
 export const masterActiveWorkspaceBytes=entries=>masterActiveBytes(entries)-masterExtensionBytes(entries);
 export const masterDetailsShouldOmit=entries=>masterExtensionBytes(entries)>=masterDetailOmissionThreshold||masterActiveBytes(entries)>maxMasterActiveBytes;
 export function validMasterEntry(e){return masterSections.includes(e?.name)&&e.external==='master-catalog'&&e.count===0&&e.reversed===false&&[e.recordCount,e.recordBytes,e.recipeCount,e.bytes].every(natural)&&e.bytes===2+e.recordBytes+Math.max(0,e.recordCount-1)&&(e.recordCount===0)===(e.recordBytes===0)&&(!archivedMaster(e.name)||e.recipeCount===0)&&(e.ruleCounts===undefined||masterRuleSections.includes(e.name)&&Array.isArray(e.ruleCounts)&&e.ruleCounts.length===5&&e.ruleCounts.every(natural));}
-export function validMasterEntries(entries,integrity=false){
- return Array.isArray(entries)&&new Set(entries.map(p=>p.name)).size===entries.length&&entries.every(e=>validMasterEntry(e)&&(integrity&&activeMasterSections.includes(e.name)?[e.extensionCount,e.extensionBytes,e.stockValueCount].every(natural)&&e.extensionBytes<=e.recordBytes&&(e.extensionCount===0)===(e.extensionBytes===0)&&e.stockValueCount===(e.name==='stock'?e.recordCount:0):e.extensionCount===undefined&&e.extensionBytes===undefined&&e.stockValueCount===undefined))&&masterBytes(entries)<=maxMasterBytes&&masterActiveWorkspaceBytes(entries)<=maxMasterActiveBytes;
+export function validMasterEntries(entries,integrity=false,deepRelationsMode=false){
+ return Array.isArray(entries)&&new Set(entries.map(p=>p.name)).size===entries.length&&entries.every(e=>validMasterEntry(e)&&(integrity&&activeMasterSections.includes(e.name)?[e.extensionCount,e.extensionBytes,e.stockValueCount].every(natural)&&e.extensionBytes<=e.recordBytes&&(e.extensionCount===0)===(e.extensionBytes===0)&&e.stockValueCount===(e.name==='stock'?e.recordCount:0):e.extensionCount===undefined&&e.extensionBytes===undefined&&e.stockValueCount===undefined))&&masterBytes(entries)<=maxMasterBytes&&masterActiveWorkspaceBytes(entries)<=masterWorkspaceLimit(deepRelationsMode);
 }
 export function masterEntriesFromManifest(manifest){
- if(typeof manifest!=='string'||!['NP-POS-SECTIONS-VD\n','NP-POS-SECTIONS-VE\n','NP-POS-SECTIONS-VF\n','NP-POS-SECTIONS-VG\n'].some(prefix=>manifest.startsWith(prefix)))return [];
+ if(typeof manifest!=='string'||!['NP-POS-SECTIONS-VD\n','NP-POS-SECTIONS-VE\n','NP-POS-SECTIONS-VF\n','NP-POS-SECTIONS-VG\n','NP-POS-SECTIONS-VH\n'].some(prefix=>manifest.startsWith(prefix)))return [];
  let entries;try{entries=JSON.parse(manifest.slice(19)).entries.filter(e=>e.external==='master-catalog');}catch{throw fail();}
- check(validMasterEntries(entries,manifest.startsWith('NP-POS-SECTIONS-VG\n'))&&['menu','cast','stock','tables'].every(k=>entries.some(e=>e.name===k)));return entries;
+ check(validMasterEntries(entries,['NP-POS-SECTIONS-VG\n','NP-POS-SECTIONS-VH\n'].some(prefix=>manifest.startsWith(prefix)),manifest.startsWith('NP-POS-SECTIONS-VH\n'))&&['menu','cast','stock','tables'].every(k=>entries.some(e=>e.name===k)));return entries;
 }
 export function encodeMasterSection(name,values,previous,{extended=false,integrity=false}={}){
  extended=extended&&masterRuleSections.includes(name);integrity=integrity&&activeMasterSections.includes(name);
@@ -112,9 +113,9 @@ export function encodeMasterSection(name,values,previous,{extended=false,integri
 }
 const sqlRoot=(alias,archived)=>`json_array(${masterCatalogTable.columns.map(c=>archived&&['key_order','detail_json'].includes(c)?`CASE WHEN ${alias}.section LIKE 'archived%' THEN NULL ELSE ${alias}.${c} END`:`${alias}.${c}`).join(',')})`;
 const sqlRecipes=alias=>`json(COALESCE((SELECT json_group_array(json_array(${masterRecipeTable.columns.join(',')})) FROM (SELECT ${masterRecipeTable.columns.join(',')} FROM np_master_recipe r WHERE r.store_id=${alias}.store_id AND r.section=${alias}.section AND r.record_id=${alias}.record_id ORDER BY r.ordinal)),'[]'))`;
-export const masterOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,19) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10)) AND json_valid(${metadata}) AND (SELECT COALESCE(SUM(json_extract(value,'$.bytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='master-catalog' AND json_extract(value,'$.name') LIKE 'archived%')>=${masterOmissionThreshold} THEN 1 ELSE 0 END`;
-export const masterDetailOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,19)='NP-POS-SECTIONS-VG'||char(10) AND json_valid(${metadata}) AND ((SELECT COALESCE(SUM(json_extract(value,'$.extensionBytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='master-catalog')>=${masterDetailOmissionThreshold} OR (SELECT COALESCE(SUM(json_extract(value,'$.bytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='master-catalog' AND json_extract(value,'$.name') NOT LIKE 'archived%')>${maxMasterActiveBytes}) THEN 1 ELSE 0 END`;
-export const masterBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10)))";
+export const masterOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,19) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)) AND json_valid(${metadata}) AND (SELECT COALESCE(SUM(json_extract(value,'$.bytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='master-catalog' AND json_extract(value,'$.name') LIKE 'archived%')>=${masterOmissionThreshold} THEN 1 ELSE 0 END`;
+export const masterDetailOmissionSql=(metadata,marker)=>`CASE WHEN substr(${marker},1,19) IN ('NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)) AND json_valid(${metadata}) AND ((SELECT COALESCE(SUM(json_extract(value,'$.extensionBytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='master-catalog')>=${masterDetailOmissionThreshold} OR (SELECT COALESCE(SUM(json_extract(value,'$.bytes')),0) FROM json_each(${metadata},'$.entries') WHERE json_extract(value,'$.external')='master-catalog' AND json_extract(value,'$.name') NOT LIKE 'archived%')>${maxMasterActiveBytes}) THEN 1 ELSE 0 END`;
+export const masterBackupCondition="EXISTS(SELECT 1 FROM np_state_chunks marker WHERE marker.store_id=? AND marker.position=0 AND substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VD'||char(10),'NP-POS-SECTIONS-VE'||char(10),'NP-POS-SECTIONS-VF'||char(10),'NP-POS-SECTIONS-VG'||char(10),'NP-POS-SECTIONS-VH'||char(10)))";
 export async function readMasterCatalogRows(db,actor,storeId,current,entries,{omitArchive=false,omitDetails=false,integrity=false}={}){
  if(!entries.length)return [];
  const access=actor?`SELECT s.id FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role=? LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid WHERE s.id=? AND s.revision=? AND p.profile_id IS ?`:'SELECT id FROM np_stores WHERE id=? AND revision=?';
@@ -124,8 +125,8 @@ export async function readMasterCatalogRows(db,actor,storeId,current,entries,{om
  requireCondition(rows.some(r=>r.kind==='meta'),409,'master-catalog-stale','店舗設定の保存版が変更されました。');return rows.filter(r=>r.kind==='record');
 }
 export function masterSqliteRows(sqlite,storeId){return sqlite.prepare(`SELECT 'record' kind,h.section,json_array(${sqlRoot('h',false)},${sqlRecipes('h')},${masterRuleReadSql('h')},${stockValueReadSql('h')},${masterExtensionReadSql('h',false)}) payload FROM np_master_catalog h WHERE h.store_id=?`).all(storeId);}
-export function decodeMasterCatalog(entries,raw,{omitArchive=false,omitDetails=false,integrity=false}={}){
- check(validMasterEntries(entries,integrity)&&Array.isArray(raw));const data=Object.fromEntries(entries.map(e=>[e.name,[]]));
+export function decodeMasterCatalog(entries,raw,{omitArchive=false,omitDetails=false,integrity=false,deepRelationsMode=false}={}){
+ check(validMasterEntries(entries,integrity,deepRelationsMode)&&Array.isArray(raw));const data=Object.fromEntries(entries.map(e=>[e.name,[]]));
  for(const row of raw){check(Object.hasOwn(data,row.section));const [root,recipes,rules,stockValues=[],extensionRows=[]]=JSON.parse(row.payload),entry=entries.find(e=>e.name===row.section);data[row.section].push(decodeMasterRecord(root,recipes,rules,stockValues,extensionRows,{stub:omitArchive&&archivedMaster(row.section),extended:Boolean(entry.ruleCounts),integrity:integrity&&activeMasterSections.includes(row.section),omitDetails}));}
  for(const e of entries){
   const rows=data[e.name];rows.sort((a,b)=>a.ordinal-b.ordinal);
