@@ -31,7 +31,7 @@ const reportOperations=new Set(['open','close','recordCashMovement','editCashMov
 const managerOperations=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket']);
 const adminOperations=new Set(['saveRolePolicy','saveControls','approveDiscount','rejectDiscount','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings',...archivedCashCommands,...scopedSettlementCommands,...scopedStaffPayrollCommands,...scopedCastPayrollCommands,'saveManagedAttendance','reviewCastAttendance','saveShift','removeShift']);
 const todayOnly=new Set([...managerOperations,'approveDiscount','rejectDiscount','setTicketCustomer','setTicketCompanion']);
-const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo','movements','cashMovements.history','payroll.records.history','attendance.history','work-schedule.history','tickets.closed-cache','tickets.completed-history','tickets.active-details','masters.archived-details','customers.profile-details','settings.rule-history','masters.active-extra','settings.legacy-details']);
+const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo','movements','cashMovements.history','payroll.records.history','attendance.history','work-schedule.history','tickets.closed-cache','tickets.completed-history','tickets.active-details','masters.archived-details','customers.profile-details','settings.rule-history','masters.active-extra','settings.legacy-details','printDocuments.history','tickets.legacy-details']);
 const natural=value=>Number.isSafeInteger(value)&&value>=0;
 const activeTicketCommands=new Set(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion']);
 export function verifiedLiveScope(result){
@@ -57,6 +57,7 @@ export function verifiedLiveScope(result){
     ||(scope.omittedFields?.includes('tickets.closed-cache')&&(state.day.status!=='closed'||state.tickets.length!==0||scope.commands.some(type=>type!=='open')))
     ||(scope.omittedFields?.includes('movements')&&(!Array.isArray(state.movements)||state.movements.length!==0))
     ||(scope.omittedFields?.includes('cashMovements.history')&&(!Array.isArray(state.cashMovements)||state.cashMovements.some(row=>row.date!==state.day.date)))
+    ||(scope.omittedFields?.includes('printDocuments.history')&&state.printDocuments!==undefined&&(!Array.isArray(state.printDocuments)||state.printDocuments.length))
     ||!Array.isArray(scope.openingCashHints)||scope.openingCashHints.some(hint=>!isReportDate(hint?.date)||!natural(hint.actualCash)||!scope.closedDates.includes(hint.date))
     ||new Set(scope.openingCashHints.map(hint=>hint.date)).size!==scope.openingCashHints.length)return null;
   const reports=roleGroupAllowed(state,role,'reports');
@@ -104,7 +105,7 @@ export function scopedCommandAllowed(scope,state,command){
     if(command.type!=='recordCashMovement'&&!scopedEditableCash(state,command.movementId))return false;
   }
   if(command.type==='issuePrintDocument'&&(command.date!==state.day.date||!state.tickets.some(row=>row.id===command.ticketId)))return false;
-  if(command.type==='recordPrintResult'&&(command.date!==state.day.date||!(state.printDocuments??[]).some(row=>row.id===command.documentId&&row.date===command.date)))return false;
+  if(command.type==='recordPrintResult'&&(command.date!==state.day.date||!scope.omittedFields?.includes('printDocuments.history')&&!(state.printDocuments??[]).some(row=>row.id===command.documentId&&row.date===command.date)))return false;
   if(command.type==='recordStockOperation'&&(command.kind==='purchaseCancellation'||!scopedPayee(state,command.cashPayment?.cashAccountId)))return false;
   if(command.type==='partialSettleTicket'&&state.terminalPaymentControl?.enabled)return false;
   return true;

@@ -1,3 +1,4 @@
+import {writeRelationalExport,demoExportText} from './relational-export.mjs';
 import {operationalLookupQuery,demoOperationalLookup,operationalLookupResponse,renderOperationalLookup} from './operational-record-ui.mjs';
 import {validInventorySummaryRange,localInventorySummary} from './inventory-range-summary.mjs';
 import {scopedCastPayrollAvailable,scopedCastPayrollActions,scopedCastPayrollReads} from './scoped-cast-payroll.mjs';
@@ -90,7 +91,7 @@ import { cashAccountOptions, readCashAccounts, renderCashAccountRow, renderCashA
 import { buildCashMovementCsv, getCashReport } from './cash-report.mjs';
 import { purchaseCancellationBlocker } from './inventory-operations.mjs';
 import { renderPrintHistory,renderPrintResult,printHistoryPageSize } from './print-history-ui.mjs';
-import { findPrintableTicket, getPrintAutoKind, getPrintDocuments, getPrintSettings, getPrintTenderReceived, individualReceiptKind, individualPaymentReceiptBasis, canIssueIndividualPaymentReceipt,canRecordPrintResult } from './print-domain.mjs';
+import { findPrintableTicket, getPrintAutoKind, getPrintDocuments, printVersion, getPrintSettings, getPrintTenderReceived, individualReceiptKind, individualPaymentReceiptBasis, canIssueIndividualPaymentReceipt,canRecordPrintResult } from './print-domain.mjs';
 import { printDocumentTitles, printSettingsDocumentKinds, renderDailyPayReceipt, renderExtensionQuote, renderPrintOptions, renderPrintPreview, renderPrintSettings, renderPrintTest } from './print-ui.mjs';
 import { eposReceiptDocuments, epsonAssistantLink, makeEposReceipt, readReceiptPrinter, receiptPrinterFromForm,
   renderReceiptPrinterFields, saveReceiptPrinter, sendEposLan } from './receipt-printer.mjs';
@@ -2544,18 +2545,40 @@ async function loadStoreConfigLookup(){
  }catch(error){if(modal===active)active.storeConfigLookup={section,field,error:error.message};}
  finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
 }
+async function exportRelationalBusiness(){
+ const active=modal;if(active?.type!=='archive-history'||active.exporting||!permittedAction('archive-search'))return;
+ if(!cloudState.store){downloadFile('np-pos-demo-split-'+state.day.date+'.ndjson',demoExportText(state),'application/x-ndjson');toast('サンプルデータを書き出しました。');return;}
+ if(!active.capacity?.printLedgerMode||!active.capacity.owner||cloudState.status!=='synced'||cloudState.pending)return;
+ const revision=cloudState.revision,storeId=cloudState.store.id,uid=cloudState.user?.uid,profileId=currentProfileId();
+ if(!window.confirm('顧客・従業員・営業履歴を含むデータを端末に保存します。安全な保管先を選び、保存が完了するまで店舗データの変更を避けてください。'))return;
+ let stream=null;const chunks=[];
+ active.exporting=true;active.exportProgress='書き出し準備中…';paintDialog();
+ const ensure=()=>{if(modal!==active||isDeviceLocked()||cloudState.store?.id!==storeId||cloudState.user?.uid!==uid||currentRole()!=='admin'||currentProfileId()!==profileId||cloudState.revision!==revision||cloudState.status!=='synced')throw new Error('保存版または店舗が変更されました。書き出しを最初から実行してください。');};
+ try{
+  const filename='np-pos-business-'+state.day.date+'-r'+revision+'.ndjson';
+  if(typeof window.showSaveFilePicker==='function'){
+   try{const handle=await window.showSaveFilePicker({suggestedName:filename,types:[{description:'NP POS 営業台帳',accept:{'application/x-ndjson':['.ndjson']}}]});stream=await handle.createWritable();}
+   catch(error){if(error.name==='AbortError')throw error;/* mobile/unsupported picker falls back to complete download */}
+  }
+  ensure();const manifest=await cloud.readRelationalExportManifest(revision);
+  const result=await writeRelationalExport(manifest,query=>cloud.readRelationalExportPage(query),async line=>{if(stream)await stream.write(line);else chunks.push(line);},{ensure,progress:({completed,total})=>{if(modal===active){active.exportProgress=`${completed.toLocaleString()} / ${total.toLocaleString()} 行を取得中…`;if(completed===total||completed%1000<500)paintDialog();}}});
+  ensure();if(stream)await stream.close();else downloadFile(filename,new Blob(chunks,{type:'application/x-ndjson'}),'application/x-ndjson');
+  active.exportProgress=`書き出し完了：${result.rows.toLocaleString()} 行`;toast('営業データを書き出しました。');
+ }catch(error){if(stream)try{await stream.abort();}catch{}if(modal===active)active.exportProgress=error.name==='AbortError'?'書き出しを中止しました。':error.message;}
+ finally{active.exporting=false;if(modal===active&&dialog.open)paintDialog();}
+}
 async function compactStorageFromArchive(kind){
-  const media=kind==='media',entities=kind==='entities',inventory=kind==='inventory',operational=kind==='operational',relations=kind==='relations',attendance=kind==='attendance',schedule=kind==='schedule',tickets=kind==='tickets',activeTickets=kind==='active-tickets',targetedTickets=kind==='targeted-tickets',profileRules=kind==='profile-rules',configScope=kind==='config-rule-scope',masterIntegrity=kind==='master-integrity',deepRelations=kind==='deep-relations';
-  const active=modal;if(active?.type!=='archive-history'||active.loading||!cloudState.store||cloudState.status!=='synced'||cloudState.pending||!(deepRelations?active.capacity?.deepRelationsEligible:masterIntegrity?active.capacity?.masterIntegrityEligible:configScope?active.capacity?.configRuleScopeEligible:profileRules?active.capacity?.profileRuleEligible:targetedTickets?active.capacity?.targetedTicketEligible:activeTickets?active.capacity?.activeTicketEligible:tickets?active.capacity?.ticketEligible:schedule?active.capacity?.scheduleEligible:attendance?active.capacity?.attendanceEligible:relations?active.capacity?.relationsEligible:operational?active.capacity?.typedEligible:entities?active.capacity?.entityEligible:media?active.capacity?.mediaEligible:inventory?active.capacity?.inventoryEligible:active.capacity?.eligible)||!permittedAction('archive-search'))return;
-  const reason=dialog.querySelector(deepRelations?'[name=deepRelationsReason]':masterIntegrity?'[name=masterIntegrityReason]':configScope?'[name=configRuleScopeReason]':profileRules?'[name=profileRuleCompactionReason]':targetedTickets?'[name=targetedTicketCompactionReason]':activeTickets?'[name=activeTicketCompactionReason]':tickets?'[name=ticketCompactionReason]':schedule?'[name=scheduleCompactionReason]':attendance?'[name=attendanceCompactionReason]':relations?'[name=relationsCompactionReason]':operational?'[name=operationalCompactionReason]':entities?'[name=entityCompactionReason]':media?'[name=mediaCompactionReason]':inventory?'[name=inventoryCompactionReason]':'[name=historyCompactionReason]')?.value.trim()??'';
+  const media=kind==='media',entities=kind==='entities',inventory=kind==='inventory',operational=kind==='operational',relations=kind==='relations',attendance=kind==='attendance',schedule=kind==='schedule',tickets=kind==='tickets',activeTickets=kind==='active-tickets',targetedTickets=kind==='targeted-tickets',profileRules=kind==='profile-rules',configScope=kind==='config-rule-scope',masterIntegrity=kind==='master-integrity',deepRelations=kind==='deep-relations',printLedger=kind==='print-ledger';
+  const active=modal;if(active?.type!=='archive-history'||active.loading||!cloudState.store||cloudState.status!=='synced'||cloudState.pending||!(printLedger?active.capacity?.printLedgerEligible:deepRelations?active.capacity?.deepRelationsEligible:masterIntegrity?active.capacity?.masterIntegrityEligible:configScope?active.capacity?.configRuleScopeEligible:profileRules?active.capacity?.profileRuleEligible:targetedTickets?active.capacity?.targetedTicketEligible:activeTickets?active.capacity?.activeTicketEligible:tickets?active.capacity?.ticketEligible:schedule?active.capacity?.scheduleEligible:attendance?active.capacity?.attendanceEligible:relations?active.capacity?.relationsEligible:operational?active.capacity?.typedEligible:entities?active.capacity?.entityEligible:media?active.capacity?.mediaEligible:inventory?active.capacity?.inventoryEligible:active.capacity?.eligible)||!permittedAction('archive-search'))return;
+  const reason=dialog.querySelector(printLedger?'[name=printLedgerReason]':deepRelations?'[name=deepRelationsReason]':masterIntegrity?'[name=masterIntegrityReason]':configScope?'[name=configRuleScopeReason]':profileRules?'[name=profileRuleCompactionReason]':targetedTickets?'[name=targetedTicketCompactionReason]':activeTickets?'[name=activeTicketCompactionReason]':tickets?'[name=ticketCompactionReason]':schedule?'[name=scheduleCompactionReason]':attendance?'[name=attendanceCompactionReason]':relations?'[name=relationsCompactionReason]':operational?'[name=operationalCompactionReason]':entities?'[name=entityCompactionReason]':media?'[name=mediaCompactionReason]':inventory?'[name=inventoryCompactionReason]':'[name=historyCompactionReason]')?.value.trim()??'';
   if(!reason||reason.length>300){active.capacityError='切替理由を300文字以内で入力してください。';paintDialog();return;}
   const revision=active.capacity.revision;
   if(revision!==cloudState.revision){active.capacityError='保存番号が更新されました。保存方式の事前確認を再実行してください。';paintDialog();return;}
-  const title=deepRelations?'V17入出庫・複合設定の独立台帳':masterIntegrity?'V16有効マスターと店舗設定台帳':configScope?'V15料金・歩合の適用日別台帳':profileRules?'V14顧客・商品設定台帳':targetedTickets?'V13利用中の対象伝票台帳':activeTickets?'V12対象伝票台帳':tickets?'V11営業伝票専用台帳':schedule?'V10日別勤務・シフト台帳':attendance?'V9勤怠台帳':relations?'V8関連レコード':operational?'業務台帳':entities?'個別レコード':media?'顧客写真':inventory?'在庫台帳':'締め済み履歴';
+  const title=printLedger?'V18印刷履歴・対象別営業台帳':deepRelations?'V17入出庫・複合設定の独立台帳':masterIntegrity?'V16有効マスターと店舗設定台帳':configScope?'V15料金・歩合の適用日別台帳':profileRules?'V14顧客・商品設定台帳':targetedTickets?'V13利用中の対象伝票台帳':activeTickets?'V12対象伝票台帳':tickets?'V11営業伝票専用台帳':schedule?'V10日別勤務・シフト台帳':attendance?'V9勤怠台帳':relations?'V8関連レコード':operational?'業務台帳':entities?'個別レコード':media?'顧客写真':inventory?'在庫台帳':'締め済み履歴';
   if(!window.confirm(`全端末を最新版に更新し、独立バックアップを確認しましたか？ ${title}の保存方式を切り替えます。`))return;
   const attempt=active.mediaAttempt?.kind===kind&&active.mediaAttempt.revision===revision&&active.mediaAttempt.reason===reason?active.mediaAttempt:{kind,revision,reason,operationId:crypto.randomUUID()};
   active.mediaAttempt=attempt;active.loading=true;active.capacityError='';paintDialog();
-  try{await (deepRelations?cloud.compactDeepRelations:masterIntegrity?cloud.compactMasterIntegrity:configScope?cloud.compactConfigRuleScope:profileRules?cloud.compactProfileRules:targetedTickets?cloud.compactTargetedTicketScope:activeTickets?cloud.compactActiveTicketScope:tickets?cloud.compactNativeTickets:schedule?cloud.compactWorkSchedule:attendance?cloud.compactAttendanceLedger:relations?cloud.compactOperationalRelations:operational?cloud.compactOperationalLedger:entities?cloud.compactStateEntities:media?cloud.compactCustomerMedia:inventory?cloud.compactInventoryLedger:cloud.compactClosedHistory)({expectedRevision:revision,reason,operationId:attempt.operationId});
+  try{await (printLedger?cloud.compactPrintLedger:deepRelations?cloud.compactDeepRelations:masterIntegrity?cloud.compactMasterIntegrity:configScope?cloud.compactConfigRuleScope:profileRules?cloud.compactProfileRules:targetedTickets?cloud.compactTargetedTicketScope:activeTickets?cloud.compactActiveTicketScope:tickets?cloud.compactNativeTickets:schedule?cloud.compactWorkSchedule:attendance?cloud.compactAttendanceLedger:relations?cloud.compactOperationalRelations:operational?cloud.compactOperationalLedger:entities?cloud.compactStateEntities:media?cloud.compactCustomerMedia:inventory?cloud.compactInventoryLedger:cloud.compactClosedHistory)({expectedRevision:revision,reason,operationId:attempt.operationId});
     if(modal===active&&dialog.open){active.capacity=await cloud.inspectClosedHistory();active.mediaAttempt=null;toast(`${title}の保存方式を切り替えました。`);}}
   catch(error){if(modal===active&&dialog.open)active.capacityError=`${error.message}　保存方式の事前確認から現在の状態を確認してください。`;}
   finally{active.loading=false;if(modal===active&&dialog.open)paintDialog();}
@@ -3186,9 +3209,9 @@ function paintDialog(layoutFileInput) {
     case 'merchant-reconciliation':
       present('決済明細照合',renderMerchantReconciliation(modal,{escape,button,yen},!cloudState.store),null,{style:'ops-modal modal-wide'});return;
     case 'print-history':
-      present('印刷結果管理',renderPrintHistory(state,modal.history,refundActor(),!cloudState.liveScope&&currentRole()!=='staff'&&currentRoleAllows('reports'),{escape,button}),null,{style:'ops-modal'});return;
+      present('印刷結果管理',renderPrintHistory(state,modal.history,refundActor(),canBrowsePrintPast(),{escape,button}),null,{style:'ops-modal'});return;
     case 'print-result': {
-      const row=(state.printDocuments??[]).find(item=>item.id===modal.printDocumentId);
+      const row=modal.printRecord??(state.printDocuments??[]).find(item=>item.id===modal.printDocumentId);
       if(!row||!canRecordPrintResult(row,refundActor(),state.day.date)){present('印刷結果の記録','<p class="notice">印刷結果を記録できません。</p>',null);return;}
       present('印刷結果の記録',renderPrintResult(row,{escape}),'結果を記録',{style:'ops-modal'});return;
     }
@@ -3969,7 +3992,7 @@ function paintDialog(layoutFileInput) {
 
 function printData(source, ticket, options, issued) {
   const {printKind:kind, printDate:date, printWidth:width, printRecipient:recipient, printPurpose:purpose,printPersonIndex:personIndex} = options;
-  const records = getPrintDocuments(source,ticket,date,kind,personIndex);
+  const records = options.printLedgerRemote?(options.printLatest?[options.printLatest]:[]):getPrintDocuments(source,ticket,date,kind,personIndex);
   return {
     ticket, kind, date, recipient, purpose,personIndex,
     tables:getTicketTableLabels(source,ticket),
@@ -3977,7 +4000,7 @@ function printData(source, ticket, options, issued) {
     settings:{...(options.printSettings ?? getPrintSettings(source)),width},
     storeName:cloudState.store?.name ?? '銀座店',
     issueNumber:issued?.number ?? (records.at(-1)?.number ?? 0) + 1,
-    issuedAt:(kind === 'check' || kind===individualReceiptKind ? issued?.at : records[0]?.at) ?? Date.now(),
+    issuedAt:(kind === 'check' || kind===individualReceiptKind ? issued?.at : options.printFirstAt??records[0]?.at) ?? Date.now(),
   };
 }
 
@@ -4064,7 +4087,21 @@ function buildExtensionQuote({ticketId, quotePlanIds, extensionMix, printWidth, 
     settings:{...getPrintSettings(source),width:printWidth},storeName:cloudState.store?.name ?? '銀座店'};
 }
 
-function openPrintDocument(id, date, kind, personIndex) {
+function scopedPrintLedger(){return cloudState.liveScope?.omittedFields?.includes('printDocuments.history')===true;}
+function canBrowsePrintPast(){return (!cloudState.liveScope||scopedPrintLedger())&&currentRole()!=='staff'&&currentRoleAllows('reports');}
+function openPrintHistory(history={date:state.day.date,status:'all',limit:printHistoryPageSize}){
+ openDialog('print-history',{history:scopedPrintLedger()?{date:history.date,status:history.status,remote:true,records:[],total:0,nextAfter:null}:history});
+ if(scopedPrintLedger())void loadPrintHistoryPage();
+}
+async function loadPrintHistoryPage(more=false){
+ const active=modal;if(active?.type!=='print-history'||active.history.loading||!scopedPrintLedger())return;
+ const model=active.history,revision=cloudState.revision,after=more?model.nextAfter:0;
+ if(after===null)return;model.loading=true;model.error='';paintDialog();
+ try{const result=await cloud.readPrintHistory({revision,date:model.date,status:model.status,after,limit:30});if(modal===active&&cloudState.revision===revision){model.records=more?[...model.records,...result.records]:result.records;model.total=result.total;model.nextAfter=result.nextAfter;}}
+ catch(error){if(modal===active)model.error=error.message;}
+ finally{model.loading=false;if(modal===active&&dialog.open)paintDialog();}
+}
+async function openPrintDocument(id, date, kind, personIndex) {
   if(!permittedAction('print-document')||cloudState.liveScope&&(date!==state.day.date||!state.tickets.some(row=>row.id===id)))return;
   if (!Object.hasOwn(printDocumentTitles,kind)) return;
   if (currentRole() === 'staff' && date !== state.day.date) return;
@@ -4073,12 +4110,19 @@ function openPrintDocument(id, date, kind, personIndex) {
   if (kind === 'invoice' && getPrintTenderReceived(ticket) === 0) return;
   if(kind===individualReceiptKind&&!canIssueIndividualPaymentReceipt(ticket,personIndex))return;
   const individual=kind===individualReceiptKind?individualPaymentReceiptBasis(ticket,personIndex):null;
-  const last = getPrintDocuments(state,ticket,date,kind,personIndex).at(-1);
+  let last=getPrintDocuments(state,ticket,date,kind,personIndex).at(-1),firstAt=null;
+  const remote=scopedPrintLedger();
+  if(remote){
+    const source=modal,revision=cloudState.revision;
+    try{const result=await cloud.readPrintHistory({latest:true,revision,date,ticketId:id,kind,version:printVersion(ticket,kind),personIndex:personIndex??-1});if(modal!==source||cloudState.revision!==revision||isDeviceLocked())return;last=result.record;firstAt=result.firstAt;}
+    catch(error){toast(error.message,{error:true});return;}
+  }
   const recipient = kind === 'invoice' && currentRoleAllows('customers')
     ? findCustomer(customerWorkspaceState(),ticket.customerId)?.receiptRecipient : '';
   const printSettings = getPrintSettings(state);
   openDialog('print-document',{printTicketId:id,printDate:date,printKind:kind,printWidth:printSettings.width,printSettings,
     ...(individual&&{printPersonIndex:personIndex,printIndividualAmount:individual.amount,printIndividualRevision:ticket.individualCheckout.settlementRevision}),
+    ...(remote&&{printLedgerRemote:true,printLatest:last,printFirstAt:firstAt,printRevision:cloudState.revision}),
     printRecipient:last?.recipient || recipient || '',
     printPurpose:last?.purpose || (kind === 'invoice' ? printSettings.invoicePurpose || 'ご飲食代' : kind===individualReceiptKind?'ご飲食代（分割支払分）':'')});
 }
@@ -4218,12 +4262,17 @@ async function issuePrintDocument(options) {
   const sameScope=()=>!isDeviceLocked()&&context.storeId===cloudState.store?.id&&context.uid===cloudState.user?.uid&&context.role===currentRole()&&context.profileId===currentProfileId();
   const {printTicketId:ticketId, printDate:date, printKind:kind,
     printRecipient:recipient, printPurpose:purpose,printPersonIndex:personIndex,printIndividualAmount:expectedIndividualAmount,printIndividualRevision:expectedIndividualRevision} = options;
+  if(options.printLedgerRemote&&options.printRevision!==cloudState.revision){toast('保存版が更新されました。印刷画面を開き直してください。',{error:true});return;}
+  const oldTicket=findPrintableTicket(state,ticketId,date),previousPrint=options.printLedgerRemote?options.printLatest:oldTicket&&getPrintDocuments(state,oldTicket,date,kind,personIndex).at(-1);
+  const expectedNumber=(previousPrint?.number??0)+1;
   const next = await commit({type:'issuePrintDocument',ticketId,date,kind,recipient,purpose,transport:transport.mode,paperWidth:Number(options.printWidth),...(kind===individualReceiptKind&&{personIndex,expectedIndividualAmount,expectedIndividualRevision})});
   if (!next||!sameScope()) return;
   const ticket = findPrintableTicket(next,ticketId,date);
-  const entry = ticket && getPrintDocuments(next,ticket,date,kind,personIndex).at(-1);
+  let entry=ticket&&getPrintDocuments(next,ticket,date,kind,personIndex).at(-1),firstAt=options.printFirstAt;
+  if(ticket&&scopedPrintLedger()){try{const result=await cloud.readPrintHistory({latest:true,revision:cloudState.revision,date,ticketId,kind,version:printVersion(ticket,kind),personIndex:personIndex??-1});if(!sameScope())return;entry=result.record;firstAt=result.firstAt;if(!entry||entry.number!==expectedNumber){toast('発行番号が更新されました。用紙を確認してから再発行してください。',{error:true});return;}}catch(error){toast('発行記録の確認が必要です。再発行前に印刷履歴を確認してください。',{error:true});return;}}
+
   if (!entry) return;
-  const issuedOptions = {...options,printRecipient:entry.recipient ?? recipient,printPurpose:entry.purpose ?? purpose};
+  const issuedOptions = {...options,printFirstAt:firstAt,printRecipient:entry.recipient ?? recipient,printPurpose:entry.purpose ?? purpose};
   const document = printData(next,ticket,issuedOptions,entry);
   void printThermalReceipt(renderPrintPreview(document,{escape,yen}),document.settings.width,transport,{tracked:true});
 }
@@ -4233,7 +4282,7 @@ async function settleAndPrint(command) {
   if (!next) return;
   const kind = getPrintAutoKind(getPrintSettings(next));
   if (kind === 'none') return;
-  openPrintDocument(command.ticketId,next.day.date,kind);
+  await openPrintDocument(command.ticketId,next.day.date,kind);
   if (kind === 'receipt' && modal?.type === 'print-document' && dialog.open) await issuePrintDocument(modal);
 }
 
@@ -5285,6 +5334,7 @@ function clickAction(target) {
     if(action==='archive-rule-cancel'){void cancelConfigRuleFromPage(id);return;}
     if(action==='archive-master-search'){void loadMasterCatalogLookup();return;}
     const result=modal.result;
+    if(action==='archive-relational-export'){void exportRelationalBusiness();return;}
     if(action==='archive-storage-check'){void inspectArchiveCapacity();return;}
     if(['archive-shift-new','archive-shift-edit','archive-shift-save','archive-shift-remove'].includes(action)){void manageOperationalShift(action,id||null);return;}
     if(['archive-attendance-new','archive-attendance-edit','archive-attendance-save','archive-attendance-void','archive-attendance-approve','archive-attendance-reject'].includes(action)){void manageOperationalAttendance(action,id||null);return;}
@@ -5294,7 +5344,7 @@ function clickAction(target) {
       modal.operational={...model,kind:action==='archive-completed-lines'?'line':'payment',target:id,recordId:'',after:null,result:null,error:''};paintDialog();void loadOperationalLookup(false);return;
     }
     if(action==='archive-operational-search'||action==='archive-operational-next'||action==='archive-operational-example'){void loadOperationalLookup(action==='archive-operational-next',action==='archive-operational-example'?id:null);return;}
-    if(['archive-deep-relations-compact','archive-master-integrity-compact','archive-config-rule-scope-compact','archive-profile-rules-compact','archive-targeted-tickets-compact','archive-media-compact','archive-history-compact','archive-entities-compact','archive-inventory-compact','archive-operational-compact','archive-relations-compact','archive-attendance-compact','archive-schedule-compact','archive-tickets-compact','archive-active-tickets-compact'].includes(action)){void compactStorageFromArchive(action==='archive-deep-relations-compact'?'deep-relations':action==='archive-master-integrity-compact'?'master-integrity':action==='archive-config-rule-scope-compact'?'config-rule-scope':action==='archive-profile-rules-compact'?'profile-rules':action==='archive-targeted-tickets-compact'?'targeted-tickets':action==='archive-active-tickets-compact'?'active-tickets':action==='archive-tickets-compact'?'tickets':action==='archive-schedule-compact'?'schedule':action==='archive-attendance-compact'?'attendance':action==='archive-relations-compact'?'relations':action==='archive-operational-compact'?'operational':action==='archive-entities-compact'?'entities':action==='archive-media-compact'?'media':action==='archive-inventory-compact'?'inventory':'history');return;}
+    if(['archive-print-ledger-compact','archive-deep-relations-compact','archive-master-integrity-compact','archive-config-rule-scope-compact','archive-profile-rules-compact','archive-targeted-tickets-compact','archive-media-compact','archive-history-compact','archive-entities-compact','archive-inventory-compact','archive-operational-compact','archive-relations-compact','archive-attendance-compact','archive-schedule-compact','archive-tickets-compact','archive-active-tickets-compact'].includes(action)){void compactStorageFromArchive(action==='archive-print-ledger-compact'?'print-ledger':action==='archive-deep-relations-compact'?'deep-relations':action==='archive-master-integrity-compact'?'master-integrity':action==='archive-config-rule-scope-compact'?'config-rule-scope':action==='archive-profile-rules-compact'?'profile-rules':action==='archive-targeted-tickets-compact'?'targeted-tickets':action==='archive-active-tickets-compact'?'active-tickets':action==='archive-tickets-compact'?'tickets':action==='archive-schedule-compact'?'schedule':action==='archive-attendance-compact'?'attendance':action==='archive-relations-compact'?'relations':action==='archive-operational-compact'?'operational':action==='archive-entities-compact'?'entities':action==='archive-media-compact'?'media':action==='archive-inventory-compact'?'inventory':'history');return;}
     if(action==='archive-period'){
       const start=dialog.querySelector('[name="archiveStart"]')?.value||'',end=dialog.querySelector('[name="archiveEnd"]')?.value||'';
       void loadArchivePeriod(start,end);return;
@@ -5532,16 +5582,16 @@ function clickAction(target) {
       }catch(error){if(modal===active&&dialog.open){active.result=null;active.period=period;active.csv=file?'':input;paintDialog();showError(error.message);}}finally{active.loading=false;if(target.isConnected)target.disabled=false;}})();return;
     }
   }
-  if(action==='print-history'){openDialog('print-history',{history:{date:state.day.date,status:'all',limit:printHistoryPageSize}});return;}
+  if(action==='print-history'){openPrintHistory();return;}
   if(modal?.type==='print-history'){
     if(action==='print-history-filter'){
-      const date=!cloudState.liveScope&&currentRole()!=='staff'&&currentRoleAllows('reports')?(dialog.querySelector('[name=printHistoryDate]')?.value||state.day.date):state.day.date;
-      const status=dialog.querySelector('[name=printHistoryStatus]')?.value||'all';modal.history={date,status,limit:printHistoryPageSize};paintDialog();return;
+      const date=canBrowsePrintPast()?(dialog.querySelector('[name=printHistoryDate]')?.value||state.day.date):state.day.date;
+      const status=dialog.querySelector('[name=printHistoryStatus]')?.value||'all';modal.history={date,status,limit:printHistoryPageSize,...(scopedPrintLedger()&&{remote:true,records:[],total:0,nextAfter:null})};paintDialog();if(scopedPrintLedger())void loadPrintHistoryPage();return;
     }
-    if(action==='print-history-more'){modal.history.limit+=printHistoryPageSize;paintDialog();return;}
+    if(action==='print-history-more'){if(scopedPrintLedger())void loadPrintHistoryPage(true);else{modal.history.limit+=printHistoryPageSize;paintDialog();}return;}
     if(action==='print-history-result'){
-      const row=(state.printDocuments??[]).find(item=>item.id===id);
-      if(row&&canRecordPrintResult(row,refundActor(),state.day.date)&&(row.date===state.day.date||!cloudState.liveScope&&currentRoleAllows('reports')))openDialog('print-result',{printDocumentId:id,history:modal.history});return;
+      const row=(modal.history.remote?modal.history.records:state.printDocuments??[]).find(item=>item.id===id);
+      if(row&&canRecordPrintResult(row,refundActor(),state.day.date)&&(row.date===state.day.date||!cloudState.liveScope&&currentRoleAllows('reports')))openDialog('print-result',{printDocumentId:id,history:modal.history,...(scopedPrintLedger()&&{printRecord:row,printRevision:cloudState.revision})});return;
     }
   }
   if (action === 'print-test' && modal?.type === 'print-settings' && permittedAction('print-settings')) {
@@ -5757,7 +5807,7 @@ function clickAction(target) {
     dialog.querySelector('[data-action=payment-brand-add]')?.focus();
     return;
   }
-  if (action === 'print-document') { openPrintDocument(id,target.dataset.date,target.dataset.printKind,target.dataset.personIndex===undefined?undefined:Number(target.dataset.personIndex)); return; }
+  if (action === 'print-document') { void openPrintDocument(id,target.dataset.date,target.dataset.printKind,target.dataset.personIndex===undefined?undefined:Number(target.dataset.personIndex)); return; }
   if (action === 'extension-quote' && modal?.type === 'extend') {
     const extensionId = dialog.querySelector('[name=extensionId]:checked')?.value;
     if (!extensionId) return;
@@ -7016,11 +7066,12 @@ function submitDialog(form) {
       commit({type:'saveCashAccounts',accounts:readCashAccounts(form)},'金庫と出金先を保存しました。');
       break;
     case 'print-result': {
-      const row=(state.printDocuments??[]).find(item=>item.id===modal.printDocumentId),history={...modal.history};
+      const row=modal.printRecord??(state.printDocuments??[]).find(item=>item.id===modal.printDocumentId),history={...modal.history};
+      if(modal.printRecord&&modal.printRevision!==cloudState.revision){showError('保存版が更新されました。印刷履歴を開き直してください。');break;}
       if(!permittedAction('print-history-result')||!row||!canRecordPrintResult(row,refundActor(),state.day.date)||row.date!==state.day.date&&!currentRoleAllows('reports')){showError('印刷結果を記録できません。');break;}
       const context={storeId:cloudState.store?.id,uid:cloudState.user?.uid,role:currentRole(),profileId:currentProfileId()};
       void commit({type:'recordPrintResult',documentId:row.id,date:row.date,status:value('printResultStatus'),reason:value('printResultReason')},'印刷結果を記録しました。').then(next=>{
-        if(next&&!isDeviceLocked()&&!dialog.open&&context.storeId===cloudState.store?.id&&context.uid===cloudState.user?.uid&&context.role===currentRole()&&context.profileId===currentProfileId())openDialog('print-history',{history});
+        if(next&&!isDeviceLocked()&&!dialog.open&&context.storeId===cloudState.store?.id&&context.uid===cloudState.user?.uid&&context.role===currentRole()&&context.profileId===currentProfileId())openPrintHistory(history);
       });break;
     }
     case 'print-document':
