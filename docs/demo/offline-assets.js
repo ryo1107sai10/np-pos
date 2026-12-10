@@ -1,12 +1,13 @@
 // Isolated public demo assets.
 self.npPosStatic = {
-  revision: '962cf1540716d0225d70',
+  revision: 'de4adce4d5234f471c3b',
   assets: [
     ["accessibility.css","sha256-SGLarOD/nZRjmyNE6lP1q4FsGjGo/mOJYfyvj55aAFI="],
     ["accounting-csv.mjs","sha256-2opI/96GwbkBldOwAlF2pXsFuTqYDYkgbbDkkfsS7mU="],
+    ["active-line-view.mjs","sha256-QtIijKRtgQV0N+cJRVljy2OANxc5U9g8Q3mvAInGBPs="],
     ["advanced-analytics.mjs","sha256-+VU2uZjZp3uUkLFjHLF6x6DJvrqRu1trqWUOVj3G/o8="],
     ["analytics.mjs","sha256-51XmgU+ejkxfL/HO3LFxfciZlVkBi0o1Hs4hN/O0aiM="],
-    ["app.mjs","sha256-z0G+qOSk59O/UepRaa1EMj39q8CdsCzN+a9NPaYJ54k="],
+    ["app.mjs","sha256-ZCdKnEMiI9T1lQ8zsm/V2ZP0MZd9SoRPpq9XrK8VB5I="],
     ["archive-history-ui.mjs","sha256-PVy9cQ+VN0/ADWcLC4fHwjGEcqRtTZnEBI6G3hoWynY="],
     ["archive-history.mjs","sha256-Qti+s05ql9NObPdzbF+barhkcwyV/G09saJzEdhqxcM="],
     ["archived-cash-ui.mjs","sha256-on4Uvsz6+N5wAfrlHzZxKQ05TqCX0SG/FKczMbcI5xQ="],
@@ -36,7 +37,7 @@ self.npPosStatic = {
     ["close-evidence.mjs","sha256-iSrWHx0qXjOaZJB0Y1my1BLASmxHKJYBm9rtJRPe480="],
     ["close-review.mjs","sha256-BshJMze4vmlG3CBDGmb5HiA/zG9COTwNQpuoSdrX/GI="],
     ["closed-period.mjs","sha256-ugpHtRpsOcArWNyeGvBop0EUIQ9XUXuho0Z5e2pM0Mc="],
-    ["cloud-client.mjs","sha256-+bLcMTfuAg2ET6OfoOl5ZO7Lu/XJ3G69vkSTvmnYp3k="],
+    ["cloud-client.mjs","sha256-z3+70U3MQQHRa24CSr6LeeuVwtxeu/DxIcc0BHKcKHU="],
     ["cloud-config.mjs","sha256-r3NPqkHrWpHIWjVd4PG7rbpZiaTabUCD8TP3HLkgWU0="],
     ["cloud-ui.css","sha256-5UCVBBsyVo/pziSUHMVBFa3AVbDnXOBVjwSA0nezIf8="],
     ["cloud-ui.mjs","sha256-8JYnrGxgFa/vJcOlWDh6MyiqBne/fktV74l0LAS6DcE="],
@@ -56,7 +57,7 @@ self.npPosStatic = {
     ["device-lock-ui.mjs","sha256-tczHd2Y8NRmCT6q59L5cmw7SDFzyFEI0KSm2ozf9mF0="],
     ["device-lock.css","sha256-B7cPd6BO5xP+0kI8T3sj61wjTQHFWZDvmdaq+sb/BGw="],
     ["device-lock.mjs","sha256-re914rkbmyhJJf9OSTv725X00ebIYCBd2l5ajk4NASI="],
-    ["engine.mjs","sha256-wVon1Z1EuKeFMzkkxH9VcyQyOn/qyzrWxX6vkQc5P6g="],
+    ["engine.mjs","sha256-Xh8SlIsDqEO/IErDoDqYyfVSbknGHg1RICuCEWzrKOI="],
     ["floor-layout.css","sha256-+fW9yIBbLvDkKQJ4l/XekVDMvAofSBaFFc7v61KloIQ="],
     ["floor-layout.mjs","sha256-7YgeOg7ITJlFdRT9crG+n0AhydZAF/Z527eGHm8cquI="],
     ["floor-queue-ui.mjs","sha256-jtEqd893Kwtn6xba79xyT2bxQglNyOfaFdVkjgWUYuY="],
@@ -70,7 +71,7 @@ self.npPosStatic = {
     ["help-compensation-ui.mjs","sha256-LXIYbly2N7Wbx/cve+Jx1sNRJhzTp/s+MrR1EcxNrK0="],
     ["help-compensation.mjs","sha256-duHcVLT+uAY0PI69uHNWk02HRuq0fcarQ3ldNkrrz9Y="],
     ["icons.mjs","sha256-CTvStBGrOoJTOKqOrmc9O33IlGLhMZxiugzIN6iUB9c="],
-    ["index.html","sha256-nUFmXW3TCv+klotqdy0IuuQvWlj2Bmj+eWN31uFIVso="],
+    ["index.html","sha256-1zOok7G6HD5Ad6d+rfG7qb5Id+RSvncIAsu9SDZYEko="],
     ["individual-checkout-ui.mjs","sha256-B0eHZ72YKz3tjkfav6X33x4SRf0MatIgsiMTahEf2Jo="],
     ["individual-checkout.mjs","sha256-oODEqQLirbzCim0OYYpQHAvnusn/ytM6h9ymIaazq1A="],
     ["inventory-ledger-ui.mjs","sha256-4c1LvkKB4pY40dbW4cq5nPJX+4bBGBAld7eKaXxPvcI="],
@@ -133,6 +134,7 @@ self.npPosStatic = {
     ["procurement-ui.mjs","sha256-fYXogxBx2uaDuqtxHf3TCIs19Y9rWAnxxtqaBlFSMbY="],
     ["procurement.mjs","sha256-rSCj+baNrrtpiC8D5p4WBOH9qgLWFSFDR0Nf+aHNJv8="],
     ["product-image.mjs","sha256-8RTjzdHJ9k+YT25r7sctRemktLJ9DMoAfexTvE2xlzE="],
+    ["professional.css","sha256-lbH+jwyJ6YKj2nvXpN/mBEdC2HfsyMyS7na+UAIP/CY="],
     ["profit-analysis-ui.mjs","sha256-2FT92FcedMW8bepYDipavEJCtNtnIW2NaJKmWrDAfVE="],
     ["profit-analysis.mjs","sha256-Drt9UFrADbHobzkHVRUxXqtDM4P5+O7HAJP0e3tFCr4="],
     ["protected-order-drafts.mjs","sha256-waX6nKNflEd8pJgdkS1R6F1aeo+wpKaRAjynJcajNL8="],
@@ -192,6 +194,6 @@ self.npPosStatic = {
     ["visit-end-notices.mjs","sha256-AGPmogjz2J8E0nMf6aT3Umg5rjH56aKxo+cC2+F0y+A="],
     ["workspace-extra.css","sha256-KZaZyHuK1tRCJIkoXXyciw0gqP0bKb1AQfJxV4+fbUA="],
     ["workspace-menu.css","sha256-bot3kja+YmvhNWTbjLQzJp3QwCw3cPhmasxs4+lzPWM="],
-    ["workspace-menu.mjs","sha256-aHkset9WhlTYpDi76Rszzt+VTLaYPyBE8TXeHOi3HGk="]
+    ["workspace-menu.mjs","sha256-TdVaiXKxa3CQMOicBXQd2ohcUBqdt61QVOL6kRBGpP4="]
   ],
 };

@@ -1350,7 +1350,14 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       const scope=activeScope;assertScope(scope);assertWorkspaceUnlocked();
       if(!isOnline()||scope.cold||current.status!=='synced'||current.conflict||scope.queue.length)throw new CloudError('sync-required','オンラインで最新の伝票を取得してください。');
       if(typeof id!=='string'||!current.state?.tickets.some(row=>row.id===id))throw new CloudError('native-ticket-focus','利用中の伝票を選択してください。');
-      scope.focusTicketId=id;stopRevisionWait();try{return await refreshStore(scope,{force:true,allowPatch:false});}finally{if(scope===activeScope)schedule();}
+      const requestToken={};scope.focusRequest=requestToken;scope.focusTicketId=id;stopRevisionWait();
+      try{return await refreshStore(scope,{force:true,allowPatch:false});}
+      catch(error){
+        // A failed large-receipt focus must not poison later floor polling.
+        // Do not clear a newer selection made while this request was pending.
+        if(scope===activeScope&&scope.focusRequest===requestToken&&scope.focusTicketId===id)scope.focusTicketId=null;
+        throw error;
+      }finally{if(scope.focusRequest===requestToken)delete scope.focusRequest;if(scope===activeScope)schedule();}
     },
     compactNativeTickets(input){return compactStorage(input,'tickets');},
     compactWorkSchedule(input){return compactStorage(input,'schedule');},

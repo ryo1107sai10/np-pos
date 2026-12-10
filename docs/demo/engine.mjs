@@ -271,12 +271,35 @@ export function getTicketForTable(state, tableId) {
 
 export const visitEndNoticeLeadMs = 10 * minute;
 
-export function tableStatus(state, tableId, now = Date.now()) {
-  const ticket = getTicketForTable(state, tableId);
+function statusForVisit(ticket, now) {
   if (!ticket) return 'available';
   if (ticket.status === 'paid') return 'paid';
   if (ticket.endsAt <= now) return 'overtime';
   return ticket.endsAt <= now + visitEndNoticeLeadMs ? 'soon' : 'active';
+}
+
+export function tableStatus(state, tableId, now = Date.now()) {
+  return statusForVisit(getTicketForTable(state,tableId),now);
+}
+
+// Make a short-lived read-only lookup for a single frame. Linked tables share
+// both the ticket and its pricing calculation; completed visits are scanned
+// only once, not once per table (including the one-second clock updates).
+export function createFloorLookup(state,now=Date.now()){
+  const byTable=new Map(),byTicket=new Map(),quotes=new Map();
+  for(const ticket of state.tickets){
+    if(!occupiedStatuses.has(ticket.status))continue;
+    byTicket.set(ticket.id,ticket);
+    for(const id of ticket.tableIds)if(!byTable.has(id))byTable.set(id,ticket);
+  }
+  return Object.freeze({
+    ticket:tableId=>byTable.get(tableId)??null,
+    status:tableId=>statusForVisit(byTable.get(tableId),now),
+    quote:ticketId=>{
+      if(!quotes.has(ticketId))quotes.set(ticketId,quoteVisit(byTicket.get(ticketId)??findTicket(state,ticketId)));
+      return quotes.get(ticketId);
+    }
+  });
 }
 
 function findTicket(state, ticketId) {
@@ -362,7 +385,10 @@ function outputCommission(map) {
 }
 
 export function quote(state, ticketId) {
-  const ticket = findTicket(state, ticketId);
+  return quoteVisit(findTicket(state,ticketId));
+}
+
+function quoteVisit(ticket){
   if(ticket.npTargetStub===true)return {...ticket.npFloorQuote,commission:[],commissionDetails:[]};
   if (ticket.settlement) return structuredClone(ticket.settlement);
   return calculateQuote(ticket);
