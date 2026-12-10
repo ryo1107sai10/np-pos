@@ -419,6 +419,36 @@ async function readDeepTicketHeader(db,actor,storeId,current,id,after,revision){
 }
 // Direct, revision/role-fenced pages of headers or children. Parent and row
 // identities are indexed; callers never need to reconstruct unrelated visits.
+// Selecting one receipt's child records is the common paginated path. Native
+// ordinals are already canonical and indexed; don't rank all the historical
+// candidates again for every page. Verify coverage for just this parent as
+// well as the manifest-level checks performed by the caller.
+async function readNativeChildrenByOrdinal(db,actor,storeId,current,{kind,parent,after,limit,revision}){
+ const table=tableFor(kind),keyColumn=kind==='line'?'line_id':'record_key';
+ const countColumn={line:'line_count',payment:'payment_count',deposit:'deposit_count'}[kind];
+ const rows=await readRows(db,`WITH access AS (${accessSql(actor,current)}),
+ target AS (SELECT a.id,h.ticket_id,h.${countColumn} expected FROM access a JOIN np_live_visits h ON h.store_id=a.id AND h.ticket_id=?),
+ coverage AS (SELECT COUNT(h.ordinal) n,COALESCE(MIN(h.ordinal),0) lo,COALESCE(MAX(h.ordinal),-1) hi,COUNT(DISTINCT h.ordinal) distinctCount
+ FROM target a CROSS JOIN ${table.name} h WHERE h.store_id=a.id AND h.ticket_id=a.ticket_id${kindFilter(kind)}),
+ candidates AS (SELECT h.ticket_id,h.${keyColumn} recordKey,h.logical_bytes,h.field_count,h.ordinal cursor
+ FROM target a CROSS JOIN ${table.name} h WHERE h.store_id=a.id AND h.ticket_id=a.ticket_id${kindFilter(kind)} AND h.ordinal>? ORDER BY h.ordinal LIMIT ${limit}),
+ page AS (SELECT *,SUM(logical_bytes) OVER(ORDER BY cursor) runningBytes,SUM(field_count) OVER(ORDER BY cursor) runningFields FROM candidates)
+ SELECT 'meta' tag,NULL cursor,json_array(COALESCE((SELECT expected FROM target),0),c.n,c.lo,c.hi,c.distinctCount) payload FROM access a CROSS JOIN coverage c WHERE ${marker('a')}
+ UNION ALL SELECT 'record',p.cursor,${payloadSql(kind)} FROM access a CROSS JOIN page p CROSS JOIN ${table.name} h
+ WHERE h.store_id=a.id AND h.ticket_id=p.ticket_id AND h.${keyColumn}=p.recordKey${kindFilter(kind)} AND p.runningBytes<=524288 AND p.runningFields<=15000 ORDER BY cursor`,...accessArgs(actor,storeId,current),parent,after??-1);
+ const meta=rows.find(row=>row.tag==='meta');requireCondition(meta,409,'native-ticket-stale','営業伝票の保存版または権限が更新されました。');
+ const [total,count,lo,hi,distinctCount]=JSON.parse(meta.payload);
+ if(!natural(total)||count!==total||distinctCount!==total||lo!==0||hi!==total-1)throw fail();
+ let previous=after??-1;
+ const selected=rows.filter(row=>row.tag==='record').map(row=>{
+  const [tuple,cells]=JSON.parse(row.payload),record=decodeRecord(kind,tuple,cells);
+  if(row.cursor!==previous+1||record.ordinal!==row.cursor||record.ticketId!==parent||row.cursor>=total)throw fail();
+  previous=row.cursor;return {cursor:row.cursor,...record};
+ });
+ if(!selected.length&&total>(after??-1)+1)throw new ApiError(413,'native-ticket-query-size','対象の明細が取得上限を超えています。');
+ return {revision,kind,rows:selected,next:selected.length&&selected.at(-1).cursor+1<total?selected.at(-1).cursor:null};
+}
+
 export async function readNativeTicketPage(db,actor,storeId,current,entry,{kind,id=null,parent=null,person=null,start=null,end=null,after=null,limit=20,revision}={}){
  requireCondition(kinds.includes(kind)&&current.role==='admin'&&!current.profileId&&revision===current.revision&&natural(revision)&&revision>0&&
   (id===null||validId(id))&&(parent===null||validId(parent))&&person===null&&start===null&&end===null&&(after===null||natural(after))&&natural(limit)&&limit>=1&&limit<=50&&
@@ -439,6 +469,7 @@ export async function readNativeTicketPage(db,actor,storeId,current,entry,{kind,
   for(const [key,value] of Object.entries(record.value))if(Array.isArray(value)){header[key]=null;descriptors.push([key,value.length,Math.max(1,value.length),bytes(JSON.stringify(value))]);}
   return {revision,kind,rows:[{cursor:record.ordinal,value:header,headerPayload:'!'+JSON.stringify([header,descriptors]),ticketId:id,ordinal:record.ordinal}],next:null};
  }
+ if(parent!==null&&id===null)return readNativeChildrenByOrdinal(db,actor,storeId,current,{kind,parent,after,limit,revision});
  const table=tableFor(kind),clauses=[],args=accessArgs(actor,storeId,current);
  const keyColumn=kind==='line'?'line_id':'record_key';
  if(parent!==null){clauses.push('h.ticket_id=?');args.push(parent);}

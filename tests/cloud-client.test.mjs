@@ -1104,3 +1104,20 @@ test('connectivity returning during durable scoped enqueue never enables online 
  assert.equal(svc.client.snapshot.pending,1);assert.equal(bodies.length,1);assert.equal(bodies[0].expectedRevision,30);
  assert.equal(bodies[0].liveScope,true);assert.equal(bodies[0].allowConcurrentOrder,undefined);
 });
+
+test('V20 an oversized selected receipt never poisons subsequent floor synchronization',async t=>{
+ const initial=createDemo('live'),target=initial.tickets.find(row=>row.status==='open');
+ const state={...initial,closedDays:[]};
+ const {client,setRevision,calls}=service(t,{readState({revision,query}){
+  if(query.has('focusTicket'))return failure('native-ticket-workspace-size',413);
+  return Response.json(scopedV3(revision,state));
+ }});
+ setRevision(35,state);await client.start();await client.enterStore('shop');
+ await assert.rejects(client.focusTicket(target.id),{code:'native-ticket-workspace-size'});
+ assert.equal(client.snapshot.status,'synced');
+ await client.retrySync();
+ const reads=calls.filter(c=>c.path.endsWith('/state'));
+ assert.equal(reads.filter(c=>c.query.has('focusTicket')).length,1);
+ assert.equal(reads.at(-1).query.has('focusTicket'),false);
+ assert.equal(client.snapshot.revision,35);
+});

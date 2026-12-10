@@ -14,6 +14,7 @@ import {writeTargetedVisitRows} from './targeted-visit-scope.mjs';
 import {verifiedLiveScope} from '../docs/live-scope.mjs';
 import {storageUsageModel} from '../docs/live-order-response.mjs';
 import {writeActiveArchiveRows,openArchiveTables} from './active-ticket-scope.mjs';
+import {writeProjectedArchiveExtensions} from './archive-line-extensions.mjs';
 import {writeNativeTicketRows,nativeTicketSqliteRows} from './live-ticket-ledger.mjs';
 import {closeFinancialValues} from '../docs/close-evidence.mjs';
 import {writeScheduleRows,scheduleSqliteRows,decodeScheduleRow} from './work-schedule.mjs';
@@ -2523,7 +2524,16 @@ test('V19 owner migration separates historical line extension trees without alte
  const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:1600});assert.deepEqual((await readState(restored.db,owner,id)).state,before.state);
 });
 
-test('V19 real local D1 edits, settles, departs and closes a receipt above 32 MiB without hydrating extensions',{skip:process.env.NP_POS_TEST_V19_FOCUS_D1!=='1'},async t=>{
+test('V20 projected archive copies each extension using a composite line-range index',t=>{
+ const {sqlite}=memoryDatabase(t),mock={prepare:sql=>({bind:(...args)=>({sql,args})})};
+ const row={id:'receipt-1',ordinal:3,records:[{kind:'line',key:'line-1',ordinal:0,projectedLegacy:true,legacyRange:[2,5],omittedBytes:17,tuple:[null,null,null,null,null,null,null,null,JSON.stringify(['id','legacyExtension'])]}]};
+ const statements=writeProjectedArchiveExtensions(mock,'store-1','2026-12-10',row,{lines:[{id:'line-1'}]},'EXISTS(SELECT 1 FROM np_stores s WHERE s.id=? AND s.revision=?)',['store-1',1]);
+ assert.equal(statements.length,2);
+ const {sql,args}=statements[1],plan=sqlite.prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(r=>r.detail);
+ assert.ok(plan.some(line=>/SEARCH f USING.*ticket_id=\?.*record_key=\?.*ordinal>\?.*ordinal<\?/.test(line)),plan.join(' | '));
+});
+
+test('V19 real local D1 edits, settles, departs and closes a receipt above 32 MiB without hydrating extensions',{skip:process.env.NP_POS_TEST_V19_FOCUS_D1!=='1'&&process.env.NP_POS_TEST_STORAGE_D1!=='1'},async t=>{
  let fixture=targetedDenseFixture(2,90);const targetId=fixture.tickets[0].id;
  for(const n of [100,50])fixture=apply(fixture,{type:'order',ticketId:targetId,items:Array.from({length:n},()=>({menuId:'nomination',quantity:1,castIds:['cast1']}))},Date.now());
  for(const line of fixture.tickets[0].lines)line.legacyExtension={description:'合'.repeat(50000),tags:[true,null,0.123456789]};
@@ -2562,6 +2572,16 @@ test('V19 real local D1 edits, settles, departs and closes a receipt above 32 Mi
  await call(root+'&actor=1',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payloads[1])},'reconnectRetry');
  r=await call(focused,{},'focusAfterRetry');assert.equal(r.revision,sameRevision+3);assert.equal(r.state.stock.find(v=>v.id==='soda').quantity,stockAfter);
  assert.equal(r.state.tickets.find(t=>t.id===targetId).lines.length,target.lines.length+4);
+ if(process.env.NP_POS_TEST_V20_ACTIVE_VIEW==='1'||process.env.NP_POS_TEST_STORAGE_D1==='1'){
+  const ids=new Set(),projected=r.state.tickets.find(t=>t.id===targetId).lines;let cursor=null,pages=0,total=0,max=0;
+  do{
+   const result=await readOperationalRecords(db,owner,id,{kind:'line',parent:targetId,revision:r.revision,after:cursor,limit:20});
+   for(const {record} of result.rows){const value=JSON.parse(record.at(-1));assert.equal(ids.has(value.id),false);ids.add(value.id);total+=Buffer.byteLength(JSON.stringify(value));if(target.lines.some(l=>l.id===value.id))assert.deepEqual(value.legacyExtension,target.lines.find(l=>l.id===value.id).legacyExtension);}
+   max=Math.max(max,Buffer.byteLength(JSON.stringify(result)));pages++;cursor=result.next;
+  }while(cursor!==null);
+  assert.deepEqual([...ids],projected.map(l=>l.id));assert.ok(total>32*1024*1024);assert.ok(max<600000);
+  t.diagnostic(JSON.stringify({activeViewRows:ids.size,activeViewBytes:total,activeViewMax:max,activeViewPages:pages}));
+ }
  await send({type:'settle',ticketId:targetId,payments:[{method:'cash',amount:quote(r.state,targetId).remaining}]});
  await send({type:'depart',ticketId:targetId});assert.ok(r.state.tickets.every(t=>t.id!==targetId));
  const staged=await db.prepare('SELECT COUNT(*) n FROM np_open_archive_line_extensions WHERE store_id=?').bind(id).first();assert.equal(staged.n,target.lines.length);
@@ -2608,4 +2628,28 @@ test('V19 booking records migrate to independent rows, browse by date and retain
  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM np_floor_booking_records WHERE store_id=?').get(id).n,1602);
  const restore=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:3000});
  const recovered=await readBookingHistory(restore.db,owner,id,{revision:r.revision,date:tomorrow,limit:10});assert.deepEqual(recovered,seated);
+});
+
+test('V20 receipt child keyset pages verify selected-parent ordinal coverage and preserve exact rows',async t=>{
+ let fixture=targetedDenseFixture(2,3),target=fixture.tickets[0],at=Date.now();
+ fixture=apply(fixture,{type:'deposit',ticketId:target.id,amount:100,method:'cash'},at);
+ const remaining=quote(fixture,target.id).remaining;
+ fixture=apply(fixture,{type:'settle',ticketId:target.id,payments:[{method:'cash',amount:100},{method:'cash',amount:remaining-100}]},at+1);
+ target=fixture.tickets.find(t=>t.id===target.id);
+ const {db,sqlite}=memoryDatabase(t),id=(await createStore(db,owner,'V20伝票明細検索')).store.id;
+ await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true,masterIntegrityMode:true,deepRelationsMode:true,printLedgerMode:true,streamedArchiveMode:true});
+ const snapshot=await readState(db,owner,id),revision=snapshot.revision;
+ for(const [kind,expected] of [['line',target.lines],['payment',target.payments],['deposit',target.deposits]]){
+  let after=null;const values=[];
+  do{const page=await readOperationalRecords(db,owner,id,{kind,parent:target.id,revision,after,limit:1});
+   assert.equal(page.rows.length,1);assert.equal(page.rows[0].cursor,values.length);
+   values.push(JSON.parse(page.rows[0].record.at(-1)));after=page.next;
+  }while(after!==null);
+  assert.deepEqual(values,expected);
+ }
+ const none=await readOperationalRecords(db,owner,id,{kind:'line',parent:'missing-ticket',revision,limit:1});assert.deepEqual(none.rows,[]);
+ // Simulate an incomplete restore on the throwaway test fixture: table-wide
+ // counts still agree, but the target's canonical ordinal coverage does not.
+ sqlite.prepare('UPDATE np_live_visit_lines SET ordinal=99 WHERE store_id=? AND ticket_id=? AND line_id=?').run(id,target.id,target.lines[1].id);
+ await assert.rejects(readOperationalRecords(db,owner,id,{kind:'line',parent:target.id,revision,limit:1}),{code:'native-ticket-incomplete'});
 });

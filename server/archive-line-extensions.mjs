@@ -91,11 +91,14 @@ export function writeProjectedArchiveExtensions(db,storeId,date,row,snapshot,con
   const payload=JSON.stringify(rows.slice(i,i+200)),root=openLineExtensions.root,n=openLineExtensions.nodes;
   const fields=['0','1','2','7','8','9'];
   out.push(prepared(db,`INSERT INTO ${root.name}(store_id,${root.columns.join(',')}) SELECT ?,${fields.map(k=>"json_extract(value,'$["+k+"]')").join(',')} FROM json_each(?) WHERE ${condition}`,storeId,payload,...args));
+  // Keep the small manifest on the outer side. SQLite otherwise often scans every
+  // native field of the store for each manifest entry, including large TEXT.
+  // CROSS JOIN preserves the indexed ticket / line / ordinal range lookup.
   out.push(prepared(db,`INSERT INTO ${n.name}(store_id,${n.columns.join(',')})
    SELECT ?,json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),
    f.ordinal-json_extract(j.value,'$[5]'),CASE WHEN f.ordinal=json_extract(j.value,'$[5]') THEN NULL ELSE f.parent_ordinal-json_extract(j.value,'$[5]') END,
    CASE WHEN f.ordinal=json_extract(j.value,'$[5]') THEN NULL ELSE f.field_name END,f.value_kind,f.value_text
-   FROM json_each(?) j JOIN np_live_visit_fields f ON f.store_id=? AND f.ticket_id=json_extract(j.value,'$[3]') AND f.record_kind='line' AND f.record_key=json_extract(j.value,'$[4]')
+   FROM json_each(?) j CROSS JOIN np_live_visit_fields f ON f.store_id=? AND f.ticket_id=json_extract(j.value,'$[3]') AND f.record_kind='line' AND f.record_key=json_extract(j.value,'$[4]')
     AND f.ordinal>=json_extract(j.value,'$[5]') AND f.ordinal<json_extract(j.value,'$[6]') WHERE ${condition}`,storeId,payload,storeId,...args));
  }
  return out;
