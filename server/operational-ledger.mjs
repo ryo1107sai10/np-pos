@@ -28,7 +28,8 @@ const nestedSection=(section,prefix)=>{
  try{const parts=JSON.parse(section.slice(prefix.length));return Array.isArray(parts)&&parts.length===2&&parts.every(id)?parts:null;}catch{return null;}
 };
 
-function operationalType(section,relational=false){
+function operationalType(section,relational,refundRelations){
+ if(refundRelations&&section==='partialRefunds')return {kind:'partial-refund',parent:null};
  if(section==='tickets')return {kind:'ticket',parent:null};
  const child=nestedSection(section,'@np-v5/ticket/');
  if(child&&['lines','payments','deposits'].includes(child[1]))return {kind:{lines:'line',payments:'payment',deposits:'deposit'}[child[1]],parent:child[0]};
@@ -43,49 +44,52 @@ function operationalType(section,relational=false){
 // Route actual records, not the empty-array sentinel. The V5 header envelope
 // retains exact field order/descriptors while child lines/tenders have their
 // own row and an indexed parent ticket identity.
-export function operationalRecord(section,position,payload,relational=false){
- const route=operationalType(section,relational);
+export function operationalRecord(section,position,payload,relational=false,refundRelations=false){
+ const route=operationalType(section,relational,refundRelations);
  if(!route||payload==='[]')return null;
  try{
   if(!natural(position)||typeof payload!=='string'||bytes(payload)>payloadLimit)throw unsupported();
   const envelope=route.kind==='ticket'||route.envelope, value=JSON.parse(envelope&&payload.startsWith('!')?payload.slice(1):payload);
   const entry=envelope&&payload.startsWith('!')?value[0]:value;
   if(!object(entry)&&!route.primitive||route.kind==='ticket'&&(!payload.startsWith('!')||!id(entry.id))||
-    ['line','payment','deposit'].includes(route.kind)&&!id(route.parent))throw unsupported();
+    ['line','payment','deposit'].includes(route.kind)&&!id(route.parent)||
+    route.kind==='partial-refund'&&(!id(entry.id)||!id(entry.ticketId)||!isReportDate(entry.refundDate)||!natural(entry.original?.settlement?.total)||!natural(entry.result?.settlement?.total)||entry.result.settlement.total>=entry.original.settlement.total))throw unsupported();
   if(!object(entry))return [section,position,route.kind,text(entry),route.parent,null,null,null,null,null,null,null,payload];
+  if(route.kind==='partial-refund')return [section,position,route.kind,entry.id,null,entry.refundDate,null,null,
+   entry.original.settlement.total-entry.result.settlement.total,text(entry.method),integer(entry.quantityChange?.refundQuantity),null,payload];
   const recordId=text(entry.id)??(route.kind.endsWith(':records')&&id(entry.castId??entry.personId)&&typeof entry.month==='string'?(entry.castId??entry.personId)+':'+entry.month:null);
   return [section,position,route.kind,recordId,route.parent,date(entry.date??entry.businessDate??entry.effectiveDate??entry.paidDate??(typeof entry.month==='string'?entry.month+'-01':null)),
    text(entry.castId??entry.personId),text(entry.status),integer(route.kind==='line'?entry.price:entry.amount??entry.settlement?.total??entry.snapshot?.net),
    text(entry.method),integer(entry.quantity),integer(entry.minutes),payload];
  }catch(error){if(error instanceof ApiError)throw error;throw unsupported();}
 }
-export function operationalRowsFromFields(fields,relational=false){
+export function operationalRowsFromFields(fields,relational=false,refundRelations=false){
  const result=new Map();
  for(const [section,pieces] of fields){
-  if(!operationalType(section,relational))continue;
-  const rows=pieces.map((payload,position)=>operationalRecord(section,position,payload,relational));
+  if(!operationalType(section,relational,refundRelations))continue;
+  const rows=pieces.map((payload,position)=>operationalRecord(section,position,payload,relational,refundRelations));
   if(rows.every(row=>row===null))continue;
   if(rows.some(row=>row===null))throw unsupported();
   result.set(section,rows);
  }
  return result;
 }
-export function unpackOperationalRows(rows,relational=false){
+export function unpackOperationalRows(rows,relational=false,refundRelations=false){
  const result=[];
  for(const row of rows){
   let data;try{data=JSON.parse(row.payload);if(data[0]==='V8')data=joinOperationalRecord(data[1],data[2]);}catch(error){if(error instanceof ApiError)throw error;throw invalid();}
   if(!Array.isArray(data)||data.length!==operationalTable.columns.length)throw invalid();
-  let expected;try{expected=operationalRecord(data[0],data[1],data.at(-1),relational);}catch{throw invalid();}
+  let expected;try{expected=operationalRecord(data[0],data[1],data.at(-1),relational,refundRelations);}catch{throw invalid();}
   if(!same(expected,data))throw invalid();
   result.push({section:data[0],position:data[1],payload:data.at(-1)});
  }
  return result;
 }
-export function mergeOperationalFields(sectionRows,typedRows,expectedCount,relational=false){
- const decoded=unpackOperationalRows(typedRows,relational);
+export function mergeOperationalFields(sectionRows,typedRows,expectedCount,relational=false,refundRelations=false){
+ const decoded=unpackOperationalRows(typedRows,relational,refundRelations);
  if(decoded.length!==expectedCount)throw invalid();
  // Base rows cannot masquerade as typed records; sentinels remain in the base.
- for(const row of sectionRows){let actual;try{actual=operationalRecord(row.section,row.position,row.payload,relational);}catch{throw invalid();}if(actual)throw invalid();}
+ for(const row of sectionRows){let actual;try{actual=operationalRecord(row.section,row.position,row.payload,relational,refundRelations);}catch{throw invalid();}if(actual)throw invalid();}
  return [...sectionRows,...decoded].sort((a,b)=>a.section.localeCompare(b.section)||a.position-b.position);
 }
 

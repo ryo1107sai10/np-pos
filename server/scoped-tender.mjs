@@ -13,6 +13,7 @@ const methods=['cash','card','qr'];
 const natural=n=>Number.isSafeInteger(n)&&n>=0;
 const cols=closedLedgerColumnsSql;
 const payload=(kind,alias)=>'json_array('+cols(kind,alias)+')';
+const projectedLinePayload=alias=>'json_array('+closedLedgerTables.lines.columns.map(column=>alias+'.'+column).join(',')+')';
 const headerBudget=160000,readBudget=512000,tenderBudget=150000;
 function parse(raw){try{const v=JSON.parse(raw);if(Array.isArray(v))return v;}catch{}throw failure();}
 const tableName=kind=>closedLedgerTables[kind].name;
@@ -40,6 +41,11 @@ function exactRow(values,kind,ord){
 // any children; unrelated days and receipts remain unloaded.
 export async function readScopedTenderContext(db,actor,storeId,current,command){
  const date=command.archiveDate,ordinal=command.recordOrdinal;
+ // Tender corrections do not consume legacy line extensions. Use the same
+ // frozen indexed line facts in the read and the write fence, without
+ // transferring or replacing the independently stored extension rows.
+ const projectedLines=current.storage.streamedArchiveMode===true;
+ const linePayload=projectedLines?projectedLinePayload('l'):payload('lines','l');
  requireCondition(current.role==='admin'&&!current.profileId&&validArchivedTenderCommand(command)&&archivedTenderDateAllowed(current.state,date),409,'live-scope-tender','締め済み伝票と保存版を確認してください。');
  const header=await readScopedRegisterHeader(db,actor,storeId,current,date);
  const archive=JSON.parse(header.archiveBefore);
@@ -59,7 +65,7 @@ export async function readScopedTenderContext(db,actor,storeId,current,command){
    AND t.payment_count BETWEEN 1 AND 10 AND t.deposit_count<=30 AND t.line_count<=300
  ), entities AS (
    SELECT 'tickets' AS kind,${payload('tickets','t')} AS payload FROM selected t
-   UNION ALL SELECT 'lines',${payload('lines','l')} FROM selected t JOIN np_closed_ledger_lines l ON l.store_id=t.store_id AND l.business_date=t.business_date AND l.record_ordinal=t.ordinal
+   UNION ALL SELECT 'lines',${linePayload} FROM selected t JOIN np_closed_ledger_lines l ON l.store_id=t.store_id AND l.business_date=t.business_date AND l.record_ordinal=t.ordinal
    UNION ALL SELECT 'tenders',${payload('tenders','p')} FROM selected t JOIN np_closed_ledger_tenders p ON p.store_id=t.store_id AND p.business_date=t.business_date AND p.record_ordinal=t.ordinal
  ), budget AS (SELECT COUNT(*) AS n,COALESCE(SUM(length(CAST(payload AS BLOB))),0) AS bytes,COALESCE(SUM(CASE WHEN kind<>'lines' THEN length(CAST(payload AS BLOB)) ELSE 0 END),0) AS tender_bytes FROM entities)
  SELECT kind,payload FROM entities,budget WHERE budget.n BETWEEN 2 AND 341 AND budget.bytes<=${readBudget} AND budget.tender_bytes<=${tenderBudget}`,
@@ -75,10 +81,10 @@ export async function readScopedTenderContext(db,actor,storeId,current,command){
  requireCondition(sameDay?currentCopies.length===1&&same(relevant(currentCopies[0]),relevant(ticket)):currentCopies.length===0,503,'tender-history-incomplete','現在の伝票と締め済み記録の整合性を確認できません。');
  const normalized=normalizeClosedLedgerDay({day,cancellations:[]});
  guard(normalized&&same(normalized.tickets[0],exactRow(ticketRow,'tickets',0))&&['lines','tenders'].every(kind=>{
-   const actual=raw[kind].map(({values})=>{const row=exactRow(values,kind,0);if(kind==='lines')row[row.length-1]=hydrateArchiveLinePayload(row.at(-1));return JSON.stringify(row);}).sort();
+   const actual=raw[kind].map(({values})=>{const row=exactRow(values,kind,0);if(kind==='lines'&&!projectedLines)row[row.length-1]=hydrateArchiveLinePayload(row.at(-1));return JSON.stringify(row);}).sort();
    return same(actual,normalized[kind].map(row=>JSON.stringify(row)).sort());
  }));
- return {...header,day,ticket,ordinal,raw,previous:current.state,sameDay};
+ return {...header,day,ticket,ordinal,raw,previous:current.state,sameDay,projectedLines};
 }
 
 const mutableHeader=new Set(['payments','tenderPayments','expectedCash','discrepancy','closeEvidence','ticketSnapshots']);
@@ -133,15 +139,15 @@ export function prepareScopedTenderReplacement(next,context){
  const archive=JSON.parse(context.archiveBefore),archiveAfter=JSON.stringify({...archive,expectedCash:after.expectedCash>=0?after.expectedCash:null,discrepancy:after.discrepancy});
  return {date:context.date,ordinal:context.ordinal,beforePayload:context.beforePayload,afterPayload,archiveBefore:context.archiveBefore,archiveAfter,
    byteDelta:bytes(JSON.stringify(after))-bytes(JSON.stringify(before)),ticketBefore:context.raw.tickets[0].text,
-   ticketAfter:newRow[13],paymentRows,beforeTenders:context.raw.tenders.map(row=>row.text),beforeLines:context.raw.lines.map(row=>row.text),lineCount:oldRow[10]};
+   ticketAfter:newRow[13],paymentRows,beforeTenders:context.raw.tenders.map(row=>row.text),beforeLines:context.raw.lines.map(row=>row.text),lineCount:oldRow[10],projectedLines:context.projectedLines};
 }
 // Guard the initial operation CAS, before any dependent mutation. Compare
 // exact selected ticket, tender rows and line rows, under the
 // parent revision fence. No mutation occurs if any check has changed.
-export const scopedTenderCasSql=`AND (? IS NULL OR (
+export const scopedTenderCasSql=projectedLines=>`AND (? IS NULL OR (
  EXISTS (SELECT 1 FROM np_closed_ledger_tickets t WHERE t.store_id=s.id AND t.business_date=? AND t.ordinal=? AND ${payload('tickets','t')}=?)
  AND (SELECT COUNT(*) FROM np_closed_ledger_lines l WHERE l.store_id=s.id AND l.business_date=? AND l.record_ordinal=?)=?
- AND NOT EXISTS (SELECT 1 FROM np_closed_ledger_lines l WHERE l.store_id=s.id AND l.business_date=? AND l.record_ordinal=? AND ${payload('lines','l')} NOT IN (SELECT value FROM json_each(?)))
+ AND NOT EXISTS (SELECT 1 FROM np_closed_ledger_lines l WHERE l.store_id=s.id AND l.business_date=? AND l.record_ordinal=? AND ${projectedLines?projectedLinePayload('l'):payload('lines','l')} NOT IN (SELECT value FROM json_each(?)))
  AND (SELECT COUNT(*) FROM np_closed_ledger_tenders t WHERE t.store_id=s.id AND t.business_date=? AND t.record_ordinal=?)=?
  AND NOT EXISTS (SELECT 1 FROM np_closed_ledger_tenders t WHERE t.store_id=s.id AND t.business_date=? AND t.record_ordinal=? AND ${payload('tenders','t')} NOT IN (SELECT value FROM json_each(?)))
 ))`;

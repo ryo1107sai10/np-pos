@@ -3,6 +3,7 @@
 // Never infer a missing archived receipt or alter a closed day's totals.
 import {refundApprovalEnabled,refundApprovalEntry} from './refund-approval.mjs';
 export const scopedSettlementCommands=Object.freeze(['correctSettledTicketCustomer','correctSettledTicketCompanion','correctSettledTicketPayments','correctSettledContents','refundSettledLine','cancelSettlement','reopenTicket','requestRefundApproval','reviewRefundApproval','executeRefundApproval','enableRefundApproval']);
+export const targetedPaidReceiptCommands=Object.freeze(['correctSettledContents','correctSettledTicketPayments','refundSettledLine']);
 const protectedTypes=new Set(['refundSettledLine','cancelSettlement']);
 const approvalIntent=action=>protectedTypes.has(action?.type)?action:action?.type==='disableRefundApproval'?{type:'settingsOnly'}:null;
 const corrections=new Set(scopedSettlementCommands.slice(0,6));
@@ -31,7 +32,7 @@ export function scopedSettlementAllowed(state,command){
  if(['reviewOnly','settingsOnly'].includes(intent.type))return true;
  if(state.day.status!=='open')return false;
  const ticket=state.tickets.find(row=>row.id===intent.ticketId);
- if(!ticket)return false;
+ if(!ticket||ticket.npTargetStub===true)return false;
  if(intent.type==='reopenTicket'){
    const cancellation=(state.cancelledSettlements??[]).find(row=>row.ticketId===intent.ticketId&&(intent.cancellationId===undefined||intent.cancellationId===row.id));
    if(cancellation&&cancellation.date!==state.day.date)return false;

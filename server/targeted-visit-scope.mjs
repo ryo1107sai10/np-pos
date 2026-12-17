@@ -2,6 +2,8 @@ import {ApiError,requireCondition} from './policy.mjs';
 import {prepared,readRows} from './db-queries.mjs';
 import {nativeActiveStatus,readFocusedNativeTicket,verifyNativeTicketCoverage,focusedTicketLimit,maxNativeTicketBytes,targetedTicketThreshold} from './live-ticket-ledger.mjs';
 import {getTicketAutoExtensionAt} from '../docs/auto-extension.mjs';
+import {archivedTenderCommand} from '../docs/scoped-tender.mjs';
+import {targetedPaidReceiptCommands} from '../docs/scoped-settlement.mjs';
 import {quote,summary} from '../docs/engine.mjs';
 
 export const targetedVisitTables=[
@@ -107,7 +109,7 @@ export async function prepareTargetedVisitScope(db,actor,storeId,current){
  check(totalBytes===entry.active.recordBytes&&actualTables===tableCount);
  current.storage.targetedFacts=facts;current.storage.targetedStubs=stubs;current.state={...current.state,tickets:stubs};return updateTargetedRollup(current);
 }
-export const targetedVisitCommands=new Set(['open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion','saveCustomer','saveFloorBooking','markFloorBookingArrival','closeFloorBooking']);
+export const targetedVisitCommands=new Set([...targetedPaidReceiptCommands,'open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion','saveCustomer','saveFloorBooking','markFloorBookingArrival','closeFloorBooking']);
 export async function focusTargetedVisit(db,actor,storeId,current,id,{required=false,projectLegacy=true}={}){
  if(!current.storage?.targetedTicketsOmitted)return current;
  const stub=current.storage.targetedStubs.find(row=>row.id===id);
@@ -127,11 +129,11 @@ export async function prepareTargetedCommand(db,actor,storeId,current,command,no
  // read-only floor stubs, verified on return before any writes.
  current.storage.ticketRows=[];current.state={...current.state,tickets:current.storage.targetedStubs};
  updateTargetedRollup(current);
- let id=command.ticketId??null;
+ let id=archivedTenderCommand(command)?null:command.ticketId??null;
  if(command.type==='setTableAutoExtension')id=current.state.tickets.find(row=>row.tableIds.includes(command.tableId))?.id??null;
  if(command.type==='syncAutoExtensions')id=current.state.tickets.find(row=>{const at=getTicketAutoExtensionAt(current.state,row);return at!==null&&at<=now;})?.id??null;
  const projectLegacy=new Set(['order','extend','extendOverdue','syncAutoExtensions','deposit','settle','move','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','discount','approveDiscount','rejectDiscount','adjustTicketEnd','setTicketCustomer','setTicketCompanion','issuePrintDocument']);
- if(current.storage.streamedArchiveMode)for(const type of ['depart','serve','kitchenStage','cancelLine','editTicketLine','cancelTicketExtension','adjustTicketGuests','void','editDeposit','cancelDeposit'])projectLegacy.add(type);
+ if(current.storage.streamedArchiveMode)for(const type of [...targetedPaidReceiptCommands,'depart','serve','kitchenStage','cancelLine','editTicketLine','cancelTicketExtension','adjustTicketGuests','void','editDeposit','cancelDeposit'])projectLegacy.add(type);
  if(id!==null)await focusTargetedVisit(db,actor,storeId,current,id,{required:true,projectLegacy:projectLegacy.has(command.type)});
  return current;
 }

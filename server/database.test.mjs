@@ -881,8 +881,8 @@ test('a queued online order cannot commit after membership revocation, and concu
     const statement=originalPrepare(sql);
     return {...statement,bind(...args){
       const bound=statement.bind(...args);
-      if(!sql.includes('operation_actor_uid')||!args.includes('queued-revoked-order'))return bound;
-      return {...bound,all:async()=>{const result=await bound.all();sawWaiter();return result;}};
+      if(!sql.includes('SELECT s.id, s.owner_uid, s.revision, m.role, p.profile_id')||!args.includes(helper.uid))return bound;
+      return {...bound,first:async()=>{const result=await bound.first();sawWaiter();return result;}};
     }};
   };
   const committing=applyCommand(db,owner,tenant,payload('queued-owner-order'));

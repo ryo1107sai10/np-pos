@@ -2,7 +2,7 @@ import {scopedCastPayrollCommands,validScopedCastPayrollCommand} from './scoped-
 import {scopedStaffPayrollCommands} from './scoped-staff-payroll.mjs';
 import {archivedTenderCommand,validArchivedTenderCommand,archivedTenderDateAllowed} from './scoped-tender.mjs';
 import {archivedCashCommands,validArchivedCashCommand} from './archived-cash.mjs';
-import {scopedSettlementCommands,scopedSettlementAllowed} from './scoped-settlement.mjs';
+import {scopedSettlementCommands,scopedSettlementAllowed,targetedPaidReceiptCommands} from './scoped-settlement.mjs';
 import {validCastRateCommand,castRateBook,pendingCastRateVersions} from './cast-rate-history.mjs';
 import {isReportDate} from './report-period.mjs';
 import {verifiedHistoryRevision} from './live-order-response.mjs';
@@ -37,13 +37,14 @@ const natural=value=>Number.isSafeInteger(value)&&value>=0;
 const activeTicketCommands=new Set([...bookingCommands,'open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion']);
 export function verifiedLiveScope(result){
   const scope=result?.liveScope,state=result?.state,role=result?.role;
+  const isLiveTicketCommand=type=>activeTicketCommands.has(type)||scope?.streamedArchiveMode===true&&targetedPaidReceiptCommands.includes(type);
   if(!scope||typeof scope!=='object'||Array.isArray(scope)||!['admin','manager','staff'].includes(role)||result.profileId!=null||result.restricted||result.historyReadOnly||result.unchanged||result.liveOrderPatch
     ||verifiedHistoryRevision(result)===null||!state||typeof state!=='object'||Array.isArray(state)||!isReportDate(state.day?.date)||!['open','closed'].includes(state.day?.status)
     ||!['tables','tickets','stock','menu','cast','closedDays'].every(field=>Array.isArray(state[field]))||state.closedDays.length
     ||(state.floorMonthSales!=null&&!natural(state.floorMonthSales))||!Array.isArray(scope.commands)||!scope.commands.every(type=>allowed.has(type))||new Set(scope.commands).size!==scope.commands.length
     ||!Array.isArray(scope.closedDates)||scope.closedDates.some(date=>!isReportDate(date))||new Set(scope.closedDates).size!==scope.closedDates.length
     ||(scope.omittedFields!==undefined&&(!Array.isArray(scope.omittedFields)||scope.omittedFields.some(field=>!allowedOmissions.has(field))||new Set(scope.omittedFields).size!==scope.omittedFields.length))
-    ||(scope.omittedFields?.includes('tickets.completed-history')&&(state.day.status!=='open'||state.tickets.some(ticket=>!['open','paid'].includes(ticket.status))||scope.commands.some(type=>!activeTicketCommands.has(type)&&!(type==='saveCustomer'&&(scope.customerProfileMode===true||scope.omittedFields.includes('customers.profile-details'))))||state.npActiveTicketRollup!==undefined))
+    ||(scope.omittedFields?.includes('tickets.completed-history')&&(state.day.status!=='open'||state.tickets.some(ticket=>!['open','paid'].includes(ticket.status))||scope.commands.some(type=>!isLiveTicketCommand(type)&&!(type==='saveCustomer'&&(scope.customerProfileMode===true||scope.omittedFields.includes('customers.profile-details'))))||state.npActiveTicketRollup!==undefined))
     ||(scope.streamedArchiveMode!==undefined&&scope.streamedArchiveMode!==true)||((scope.commands.some(type=>bookingCommands.has(type))||scope.omittedFields?.includes('floorBookings.history'))&&scope.streamedArchiveMode!==true)
     ||(scope.omittedFields?.includes('floorBookings.history')&&state.floorBookings!==undefined&&(!Array.isArray(state.floorBookings)||state.floorBookings.some(b=>!['reserved','waiting'].includes(b.status))))
     ||state.npTargetedRollup!==undefined||(scope.omittedFields?.includes('tickets.active-details')&&(!scope.omittedFields.includes('tickets.completed-history')||state.tickets.filter(t=>t.npTargetStub!==true).length>1||state.tickets.some(t=>t.npTargetStub===true&&(!Array.isArray(t.tableIds)||!t.tableIds.length||!natural(t.npFloorQuote?.total)||!natural(t.npFloorQuote?.remaining)||!Array.isArray(t.lines)||t.lines.length||!Array.isArray(t.payments)||t.payments.length||!Array.isArray(t.deposits)||t.deposits.length))))
@@ -53,7 +54,7 @@ export function verifiedLiveScope(result){
     ||(scope.masterIntegrityMode!==undefined&&scope.masterIntegrityMode!==true)
     ||((scope.omittedFields?.includes('masters.active-extra')||scope.omittedFields?.includes('settings.legacy-details')||scope.commands.some(type=>['saveRolePolicy','saveControls'].includes(type)))&&scope.masterIntegrityMode!==true)
     ||(scope.omittedFields?.includes('masters.active-extra')&&scope.commands.includes('saveLayout'))
-    || (scope.omittedFields?.includes('settings.rule-history')&&scope.commands.some(type=>!((activeTicketCommands.has(type)&&type!=='editTicketLine')||['saveCustomer','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule'].includes(type)||scope.masterIntegrityMode===true&&['saveRolePolicy','saveControls'].includes(type))))
+    || (scope.omittedFields?.includes('settings.rule-history')&&scope.commands.some(type=>!((isLiveTicketCommand(type)&&!['editTicketLine','correctSettledContents'].includes(type))||['saveCustomer','saveLayout','saveAutoExtensionSettings','saveCardFeeSettings','savePrintSettings','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule'].includes(type)||scope.masterIntegrityMode===true&&['saveRolePolicy','saveControls'].includes(type))))
     ||(!scope.omittedFields?.includes('customers.profile-details')&&state.customers?.some(row=>row.npCustomerStub===true))
     ||(scope.omittedFields?.includes('customers.profile-details')&&(!Array.isArray(state.customers)||state.customers.some(row=>row.npCustomerStub===true&&(!row.id||typeof row.name!=='string'||Object.hasOwn(row,'memo')||Object.hasOwn(row,'photo')||Object.hasOwn(row,'bottleKeeps')))))
     ||(!scope.omittedFields?.includes('tickets.active-details')&&state.tickets.some(t=>Object.hasOwn(t,'npTargetStub')||Object.hasOwn(t,'npFloorQuote')))
@@ -82,7 +83,9 @@ export function scopedCommandAllowed(scope,state,command){
   if(scopedCastPayrollCommands.includes(command.type)&&(scope.role!=='admin'||!validScopedCastPayrollCommand(command,state)))return false;
   if(command.type==='saveCustomer'&&(scope.role==='staff'||!command.customer||typeof command.customer!=='object'||Array.isArray(command.customer)||Object.hasOwn(command.customer,'creditEnabled')||Object.hasOwn(command.customer,'creditLimit')||command.customerId&&!state.customers?.some(row=>row.id===command.customerId&&!row.restricted)))return false;
   if(todayOnly.has(command.type)&&state.day.status!=='open')return false;
-  if(scopedSettlementCommands.includes(command.type)&&!(archivedTenderCommand(command)?scope.role==='admin'&&validArchivedTenderCommand(command)&&archivedTenderDateAllowed(state,command.archiveDate)&&scope.closedDates.includes(command.archiveDate):scopedSettlementAllowed(state,command)))return false;
+  if(scopedSettlementCommands.includes(command.type)&&!(archivedTenderCommand(command)?scope.role==='admin'&&validArchivedTenderCommand(command)&&archivedTenderDateAllowed(state,command.archiveDate)&&scope.closedDates.includes(command.archiveDate):(
+    (!scope.omittedFields?.includes('tickets.completed-history')||state.tickets.some(row=>row.id===command.ticketId&&row.status==='paid'))&&scopedSettlementAllowed(state,command)
+  )))return false;
   // Historical opening dates need the complete close context. A scope supports
   // only the next business date; the server also validates canonical rows.
   if(command.type==='open'&&(!isReportDate(command.date)||scope.closedDates.length&&command.date<=scope.closedDates.at(-1)))return false;

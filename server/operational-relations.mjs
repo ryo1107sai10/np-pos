@@ -158,7 +158,7 @@ export function relationalSqliteRows(sqlite,storeId){
 
 // No snapshot assembly; one authenticated, revision-fenced page of selected
 // roots and field rows. Limit both logical bytes and actual response size.
-const kinds=new Set(['ticket','line','payment','deposit','cast-attendance','cast-daily-attendance','shift','staffLabor:attendance','payroll:records','staffPayroll:records']);
+const kinds=new Set(['partial-refund','ticket','line','payment','deposit','cast-attendance','cast-daily-attendance','shift','staffLabor:attendance','payroll:records','staffPayroll:records']);
 const validId=v=>typeof v==='string'&&v.length>0&&v.length<=256&&!/[\u0000-\u001f]/.test(v);
 export async function readRelationalPage(db,actor,storeId,{kind,id=null,parent=null,person=null,start=null,end=null,after=null,revision,limit=20}={}){
  requireCondition(kinds.has(kind)&&[id,parent,person].every(v=>v===null||validId(v))&&Number.isSafeInteger(revision)&&revision>0&&Number.isSafeInteger(limit)&&limit>=1&&limit<=50&&

@@ -8,7 +8,7 @@ import {masterSections,masterBytes,masterActiveBytes,masterArchivedBytes,masterE
 import {nativeTicketManifestPrefix,activeTicketManifestPrefix,targetedTicketManifestPrefix,profileRuleManifestPrefix,targetedConfigRuleManifestPrefix,masterIntegrityManifestPrefix,deepRelationsManifestPrefix,isDeepRelationsManifest,printLedgerManifestPrefix,isPrintLedgerManifest,streamedArchiveManifestPrefix,isStreamedArchiveManifest,focusedTicketLimit,isMasterIntegrityManifest,isTargetedConfigRuleManifest,isProfileRuleManifest,isNativeTicketManifest,isActiveTicketManifest,isTargetedTicketManifest,targetedTicketThreshold,maxFocusedTicketBytes,maxNativeTicketBytes,maxActiveTicketBytes,activeTicketBytes,closedTicketOmissionThreshold,activeTicketOmissionThreshold,validNativeTicketEntry,encodeNativeTickets,decodeNativeTickets} from './live-ticket-ledger.mjs';
 import {scheduleManifestPrefix,isScheduleManifest,scheduleSections,maxDailyWorkBytes,maxShiftJournalBytes,scheduleOmissionThreshold,validScheduleEntry,scheduleBytes,encodeScheduleSection,decodeScheduleSections} from './work-schedule.mjs';
 import {relationalManifestPrefix,isRelationalManifest,attendanceManifestPrefix,isAttendanceManifest,attendanceRecordSections,attendancePartsFromFields,validAttendanceParts,attendancePartBytes,maxAttendanceRecordBytes,attendanceOmissionThreshold,validateRelationalFields,payrollRecordSections,payrollPartsFromFields,payrollPartsMatch,validPayrollParts,payrollPartBytes,maxPayrollRecordBytes,payrollOmissionThreshold,splitOperationalRecord} from './operational-relations.mjs';
-import {operationalManifestPrefix,isOperationalManifest,maxCashLedgerBytes,operationalRowsFromFields,mergeOperationalFields,encodeCashJournal,decodeCashJournal,validCashEntry} from './operational-ledger.mjs';
+import {operationalManifestPrefix,isOperationalManifest,maxCashLedgerBytes,operationalRecord,operationalRowsFromFields,mergeOperationalFields,encodeCashJournal,decodeCashJournal,validCashEntry} from './operational-ledger.mjs';
 import { ApiError } from './policy.mjs';
 import {isReportDate} from '../docs/report-period.mjs';
 import {closedHistoryCancellationsMatch,closedLedgerTables,normalizableClosedHistory,normalizeClosedLedgerDay,reconstructClosedHistory} from './closed-ledger.mjs';
@@ -448,7 +448,15 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
       if(replacement){entry.bytes+=replacement.byteDelta;if(!validExternalEntry(entry))invalidState();}
       totalBytes+=sectionCost(entry,entries.length);entries.push(entry);continue;
     }
-    const reversed = newestFirst.has(name) && Array.isArray(value);
+    // Refunds are appended oldest-first in the relational format so an
+    // additional refund never rewrites the previous records' ordinals.
+    const refundRelations=streamedArchiveMode&&name==='partialRefunds'&&Array.isArray(value)&&(
+      previousStorage?.refundRelations||value.every((row,position)=>{
+        try{return Boolean(splitOperationalRecord(operationalRecord(name,position,JSON.stringify(row),true,true)));}
+        catch(error){if(!(error instanceof ApiError)||!['operational-compaction-unavailable','operational-relations-unavailable'].includes(error.code))throw error;return false;}
+      })
+    );
+    const reversed = (newestFirst.has(name)||refundRelations) && Array.isArray(value);
     if(useMedia&&name==='customers')media=keepMedia?preserveMedia(value,previousStorage,{editCustomerId:editCustomerMediaId,maxBytes:mediaLimit(useEntities)}):splitCustomerMedia(value,{maxBytes:mediaLimit(useEntities)});
     const mediaEntry=useMedia&&name==='customers'?media:null;
     const storedValue=mediaEntry?mediaEntry.customers:reversed?[...value].reverse():value;
@@ -513,7 +521,8 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
       masterRemoved.push(...(previousStorage.masterRows[prior.name]??[]).map(row=>[prior.name,row.id]));
     }
   }
-  const typedFields=useTyped?operationalRowsFromFields(fields,useRelations):null,typedCount=typedFields?[...typedFields.values()].reduce((sum,rows)=>sum+rows.length,0)+omittedParts.reduce((sum,part)=>sum+part.count,0):0;
+  const refundRelations=entries.some(entry=>entry.name==='partialRefunds'&&entry.reversed);
+  const typedFields=useTyped?operationalRowsFromFields(fields,useRelations,refundRelations):null,typedCount=typedFields?[...typedFields.values()].reduce((sum,rows)=>sum+rows.length,0)+omittedParts.reduce((sum,part)=>sum+part.count,0):0;
   const payrollParts=useRelations?[...payrollPartsFromFields(typedFields),...payrollOmittedParts]:[];
   const attendanceParts=useAttendance?[...attendancePartsFromFields(typedFields),...attendanceOmittedParts]:[];
   if(useRelations&&!validPayrollParts(payrollParts))throw sizeError();
@@ -532,7 +541,7 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
       if(previousStorage.storeConfigRows[old.name]?.omitted)invalidState();storeConfigRemoved.push(old.name);
     }
   }
-  const typed=useTyped?{typedNormalized:true,...(streamedArchiveMode&&{streamedArchiveMode:true,normalizeStreamedArchive,...(bookingResult&&{bookingEntry:bookingResult.entry,bookingChanges:bookingResult.changes,bookingConvert:bookingResult.convert,bookingLoadedRows:bookingResult.rows??[],...(bookingResult.omitted&&{bookingsOmitted:true})})}),...(printLedgerMode&&{printLedgerMode:true,...(printResult&&{printEntry:printResult.entry,printChanges:printResult.changes,printConvert:printResult.convert,printLoadedRows:printResult.rows??[],...(printResult.omitted&&{printOmitted:true})})}),typedRowCount:typedCount,typedFields,...(useRelations&&{relationalNormalized:true,...relationStats,payrollParts,...(payrollOmittedParts.length&&{payrollOmittedParts}),...(payrollRecordPatch&&{payrollRecordPatch}),...(useAttendance&&{attendanceNormalized:true,attendanceParts,...(attendanceOmittedParts.length&&{attendanceOmittedParts}),...(attendanceRecordPatches.length&&{attendanceRecordPatches})}),...(useSchedule&&{scheduleNormalized:true,scheduleEntries,scheduleRows,scheduleChanges,...(previousStorage?.scheduleOmitted&&{scheduleOmitted:true})})}),
+  const typed=useTyped?{typedNormalized:true,...(streamedArchiveMode&&{streamedArchiveMode:true,normalizeStreamedArchive,...(bookingResult&&{bookingEntry:bookingResult.entry,bookingChanges:bookingResult.changes,bookingConvert:bookingResult.convert,bookingLoadedRows:bookingResult.rows??[],...(bookingResult.omitted&&{bookingsOmitted:true})})}),...(printLedgerMode&&{printLedgerMode:true,...(printResult&&{printEntry:printResult.entry,printChanges:printResult.changes,printConvert:printResult.convert,printLoadedRows:printResult.rows??[],...(printResult.omitted&&{printOmitted:true})})}),typedRowCount:typedCount,typedFields,...(refundRelations&&{refundRelations}),...(useRelations&&{relationalNormalized:true,...relationStats,payrollParts,...(payrollOmittedParts.length&&{payrollOmittedParts}),...(payrollRecordPatch&&{payrollRecordPatch}),...(useAttendance&&{attendanceNormalized:true,attendanceParts,...(attendanceOmittedParts.length&&{attendanceOmittedParts}),...(attendanceRecordPatches.length&&{attendanceRecordPatches})}),...(useSchedule&&{scheduleNormalized:true,scheduleEntries,scheduleRows,scheduleChanges,...(previousStorage?.scheduleOmitted&&{scheduleOmitted:true})})}),
     ...(profileResult&&{configRuleEntries,configRuleRows,configRuleChanges,configRuleRemoved,...(targetedConfigRules&&{targetedConfigRules:true}),...(previousStorage?.configRulesOmitted&&{configRulesOmitted:true}),profileEntry:profileResult.entry,profileRows:profileResult.rows,profileChanges:profileResult.changes,profilePatches:profileResult.patches,profileRemoved:profileResult.removed,...(previousStorage?.profilesOmitted&&{profilesOmitted:true})}),
     ...(masterIntegrityMode&&{masterIntegrityMode:true,...(deepRelationsMode&&{deepRelationsMode:true,normalizeDeepRelations}),storeConfigEntries,storeConfigRows,storeConfigChanges,storeConfigRemoved,...(previousStorage?.storeConfigOmitted&&{storeConfigOmitted:true}),...(previousStorage?.masterDetailsOmitted&&{masterDetailsOmitted:true})}),
     ...(targetedTicketMode&&{masterEntries,masterRows,masterChanges,masterRemoved,...(previousStorage?.mastersOmitted&&{mastersOmitted:true})}),
@@ -566,7 +575,7 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
   const names=new Set();let measured=2;const external=[];let mediaEntry;
   for(const [index,entry] of entries.entries()){
     if(!entry||typeof entry.name!=='string'||names.has(entry.name)||!Number.isSafeInteger(entry.bytes)||entry.bytes<1||
-      !Number.isSafeInteger(entry.count)||typeof entry.reversed!=='boolean'||(entry.reversed&&!newestFirst.has(entry.name)))invalidState();
+      !Number.isSafeInteger(entry.count)||typeof entry.reversed!=='boolean'||(entry.reversed&&!newestFirst.has(entry.name)&&!(entry.name==='partialRefunds'&&isStreamedArchiveManifest(manifest)&&entry.rowsVersion===1&&entry.external===undefined)))invalidState();
     if(entry.external!==undefined){
       if(entry.name==='closedDays'){if(!validExternalEntry(entry))invalidState();}
       else if(entry.name==='movements'){if(!validInventoryEntry(entry))invalidState();}
@@ -680,9 +689,10 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
     if(omittedParts.length&&operationalRows.some(row=>omittedParts.some(part=>row.section===part.section)))invalidState();
     const cashPartial=Boolean(cashEntry&&omitCashHistory===true);
     if(cashPartial&&!partial||!cashEntry&&cashRows.length||!typedNormalized&&operationalRows.length)invalidState();
+    const refundRelations=streamedArchiveMode&&entries.some(entry=>entry.name==='partialRefunds'&&entry.reversed);
     if(typedNormalized){
       if(operationalRows.some(row=>row.payload.startsWith('["V8",')!==relationalNormalized))invalidState();
-      sectionRows=mergeOperationalFields(sectionRows,operationalRows,typedCount-omittedParts.reduce((sum,part)=>sum+part.count,0),relationalNormalized);
+      sectionRows=mergeOperationalFields(sectionRows,operationalRows,typedCount-omittedParts.reduce((sum,part)=>sum+part.count,0),relationalNormalized,refundRelations);
     }
     const mediaPartial=Boolean(mediaEntry&&omitCustomerMedia===true);
     const inventoryPartial=Boolean(inventoryEntry&&omitInventory===true);
@@ -771,9 +781,9 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
     if(nativeTickets&&(ticketEntry.businessDate!==state.day?.date||ticketEntry.dayStatus!==state.day?.status))invalidState();
     let typed=null;
     if(typedNormalized){
-      const typedFields=operationalRowsFromFields(fields,relationalNormalized);
+      const typedFields=operationalRowsFromFields(fields,relationalNormalized,refundRelations);
       if([...typedFields.values()].reduce((sum,rows)=>sum+rows.length,0)+omittedParts.reduce((sum,part)=>sum+part.count,0)!==typedCount)invalidState();
-      typed={typedNormalized:true,...(streamedArchiveMode&&{streamedArchiveMode:true,...(bookingEntry&&{bookingEntry,bookingLoadedRows:bookingData,...(bookingPartial&&{bookingsOmitted:true})})}),...(printLedgerMode&&{printLedgerMode:true,...(printEntry&&{printEntry,printLoadedRows:printData,...(printPartial&&{printOmitted:true})})}),typedRowCount:typedCount,typedFields};
+      typed={typedNormalized:true,...(streamedArchiveMode&&{streamedArchiveMode:true,...(bookingEntry&&{bookingEntry,bookingLoadedRows:bookingData,...(bookingPartial&&{bookingsOmitted:true})})}),...(printLedgerMode&&{printLedgerMode:true,...(printEntry&&{printEntry,printLoadedRows:printData,...(printPartial&&{printOmitted:true})})}),typedRowCount:typedCount,typedFields,...(refundRelations&&{refundRelations})};
       if(relationalNormalized){
         const stats=validateRelationalFields(typedFields);stats.relationCellCount+=omittedParts.reduce((sum,p)=>sum+p.cells,0);stats.relationRecordBytes+=omittedParts.reduce((sum,p)=>sum+p.recordBytes,0);
         if(stats.relationCellCount!==relationCellCount||stats.relationRecordBytes!==relationRecordBytes||!payrollPartsMatch([...payrollPartsFromFields(typedFields),...payrollOmittedParts],payrollParts)||attendanceNormalized&&!payrollPartsMatch([...attendancePartsFromFields(typedFields),...attendanceOmittedParts],attendanceParts))invalidState();

@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { apply, businessDate, createDemo, quote, summary } from '../docs/engine.mjs';
+import { apply, businessDate, createDemo, quote, summary, previewPartialRefund, previewSettledContents } from '../docs/engine.mjs';
 import { applyCommand, compactClosedHistory, compactCustomerMedia, compactStateEntities, compactInventoryLedger, compactOperationalLedger, compactOperationalRelations, compactAttendanceLedger, compactWorkSchedule, compactNativeTickets, compactActiveTicketScope, compactTargetedTicketScope, compactProfileRules, compactConfigRuleScope, compactMasterIntegrity, compactDeepRelations, compactPrintLedger, compactStreamedArchive, readBookingHistory, readPrintHistory, readStoreConfig, readConfigRule, readScopedCustomerProfile, readCatalogMaster, runScheduledAutoExtensions, readOperationalRecords, readScopedCastPayrollMonth, readScopedStaffPayrollMonth, inspectClosedHistory, createStore, inviteMember, listArchiveHistory,listClosedLedger,listStores, migrateState, readState } from './database.mjs';
 import { databaseAdapter } from './restore-drill.mjs';
 import { decodeStoreSections, encodeStoreSections, maxStoreSnapshotBytes, maxFullStateBytes, maxNormalizedStoreBytes, maxMediaNormalizedStoreBytes, maxEntityNormalizedStoreBytes, normalizedHistorySqliteRows, sectionManifestPrefix, storeStorageUsage } from './state-storage.mjs';
@@ -2533,11 +2533,15 @@ test('V20 projected archive copies each extension using a composite line-range i
  assert.ok(plan.some(line=>/SEARCH f USING.*ticket_id=\?.*record_key=\?.*ordinal>\?.*ordinal<\?/.test(line)),plan.join(' | '));
 });
 
-test('V19 real local D1 edits, settles, departs and closes a receipt above 32 MiB without hydrating extensions',{skip:process.env.NP_POS_TEST_V19_FOCUS_D1!=='1'&&process.env.NP_POS_TEST_STORAGE_D1!=='1'},async t=>{
+test('V19 real local D1 edits, corrects, refunds and closes a receipt above 32 MiB without hydrating extensions',{skip:process.env.NP_POS_TEST_V19_FOCUS_D1!=='1'&&process.env.NP_POS_TEST_STORAGE_D1!=='1'},async t=>{
  let fixture=targetedDenseFixture(2,90);const targetId=fixture.tickets[0].id;
  for(const n of [100,50])fixture=apply(fixture,{type:'order',ticketId:targetId,items:Array.from({length:n},()=>({menuId:'nomination',quantity:1,castIds:['cast1']}))},Date.now());
  for(const line of fixture.tickets[0].lines)line.legacyExtension={description:'合'.repeat(50000),tags:[true,null,0.123456789]};
- for(const row of fixture.tickets.slice(1))for(const line of row.lines)delete line.legacyExtension;
+ const extensionCount=5;
+ for(const [index,line] of fixture.tickets[1].lines.entries()){
+  if(index<extensionCount)line.legacyExtension={description:'合'.repeat(50000)};
+  else delete line.legacyExtension;
+ }
  const target=fixture.tickets[0],logicalBytes=Buffer.byteLength(JSON.stringify(target));assert.ok(logicalBytes>32*1024*1024);
  const actors=[owner,staff,{uid:'v19-other-staff',email:'v19-other@example.test'}];
  const {proxy,db}=await capacityProxy(t,actors),id=(await createStore(db,owner,'V19 32MiB超伝票')).store.id;
@@ -2583,15 +2587,71 @@ test('V19 real local D1 edits, settles, departs and closes a receipt above 32 Mi
   t.diagnostic(JSON.stringify({activeViewRows:ids.size,activeViewBytes:total,activeViewMax:max,activeViewPages:pages}));
  }
  await send({type:'settle',ticketId:targetId,payments:[{method:'cash',amount:quote(r.state,targetId).remaining}]});
+ const paid=r.state.tickets.find(row=>row.id===targetId);
+ const paidReport=r.liveScope.todayReport;
+ assert.ok(verifiedLiveScope(r));
+ const amount=paid.payments[0].amount;
+ await send({type:'correctSettledTicketPayments',ticketId:targetId,payments:[{method:'card',amount}],reason:'決済種別をカードへ訂正'});
+ assert.equal(r.liveScope.todayReport.sales,paidReport.sales);
+ assert.equal(r.liveScope.todayReport.expectedCash,paidReport.expectedCash-amount);
+ await send({type:'correctSettledTicketPayments',ticketId:targetId,payments:[{method:'cash',amount}],reason:'レジ現金へ訂正'});
+ assert.equal(r.liveScope.todayReport.expectedCash,paidReport.expectedCash);
+ const edit={lineId:targetLine.id,quantity:1,price:targetLine.price-100,castIds:targetLine.castIds,discount:paid.discount};
+ const pricePreview=previewSettledContents(r.state,paid,edit);
+ await send({type:'correctSettledContents',ticketId:targetId,...edit,adjustmentMethod:'cash',reason:'会計済み明細の単価を訂正',expectedTotal:pricePreview.totals.total});
+ assert.equal(r.liveScope.todayReport.sales,paidReport.sales+pricePreview.change);
+ assert.equal(r.liveScope.todayReport.expectedCash,paidReport.expectedCash+pricePreview.change);
+ const corrected=await readLine(targetLine.id);
+ assert.equal(corrected.price,edit.price);
+ assert.deepEqual(corrected.legacyExtension,targetLine.legacyExtension);
+ const beforeRefund=r.liveScope.todayReport;
+ const correctedTicket=r.state.tickets.find(row=>row.id===targetId);
+ const refundLine=correctedTicket.lines.find(row=>row.menuId==='highball'&&row.cancelledAt==null);
+ const plan=previewPartialRefund(r.state,correctedTicket,refundLine.id,Date.now(),1);
+ const sodaBeforeRefund=r.state.stock.find(row=>row.id==='soda').quantity;
+ const refund={type:'refundSettledLine',ticketId:targetId,lineId:refundLine.id,refundQuantity:1,expectedQuantity:1,expectedRevision:correctedTicket.settlementRevision??0,expectedPaymentsCorrectedAt:correctedTicket.paymentsCorrectedAt??0,method:'cash',returnStock:true,expectedAmount:plan.amount,expectedTotal:plan.totals.total,reason:'明細単位の実返金'};
+ const refundBody={method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command:refund,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})};
+ const denied=await proxy.dispatchFetch(root+'&actor=1',refundBody);
+ assert.equal((await denied.json()).code,'forbidden');
+ r=await call(root,refundBody,'refund');
+ assert.ok(verifiedLiveScope(r));
+ assert.equal(r.liveScope.todayReport.sales,beforeRefund.sales-plan.amount);
+ assert.equal(r.liveScope.todayReport.expectedCash,beforeRefund.expectedCash-plan.amount);
+ assert.equal(r.state.partialRefunds.length,1);
+ assert.equal(r.state.stock.find(row=>row.id==='soda').quantity,sodaBeforeRefund+refundLine.stockUses.find(row=>row.stockId==='soda').quantity);
+ const refundRevision=r.revision,storedRefund=structuredClone(r.state.partialRefunds[0]);
+ const refundQuery={kind:'partial-refund',start:fixture.day.date,end:fixture.day.date,revision:refundRevision};
+ const entries=await readOperationalRecords(db,owner,id,refundQuery);
+ assert.deepEqual(entries.rows.map(row=>JSON.parse(row.record.at(-1))),[storedRefund]);
+ assert.equal(entries.rows[0].record[8],plan.amount);
+ assert.deepEqual((await readOperationalRecords(db,owner,id,{kind:'partial-refund',id:storedRefund.id,revision:refundRevision})).rows,entries.rows);
+ await assert.rejects(readOperationalRecords(db,staff,id,refundQuery),{code:'forbidden'});
+ r=await call(root,refundBody,'retryRefund');
+ assert.equal(r.revision,refundRevision);
+ assert.equal(r.state.partialRefunds.length,1);
  await send({type:'depart',ticketId:targetId});assert.ok(r.state.tickets.every(t=>t.id!==targetId));
  const staged=await db.prepare('SELECT COUNT(*) n FROM np_open_archive_line_extensions WHERE store_id=?').bind(id).first();assert.equal(staged.n,target.lines.length);
  const second=fixture.tickets[1].id;timing.largeSettle=timing.settle;timing.largeDepart=timing.depart;wire.largeSettle=wire.settle;wire.largeDepart=wire.depart;
  r=await call(root+'&focusTicket='+encodeURIComponent(second),{},'focusSecond');await send({type:'settle',ticketId:second,payments:[{method:'cash',amount:quote(r.state,second).remaining}]});await send({type:'depart',ticketId:second});
  await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});
- const archived=await db.prepare('SELECT COUNT(*) n FROM np_closed_ledger_line_extensions WHERE store_id=?').bind(id).first();assert.equal(archived.n,target.lines.length);
+ const archived=await db.prepare('SELECT COUNT(*) n FROM np_closed_ledger_line_extensions WHERE store_id=?').bind(id).first();assert.equal(archived.n,target.lines.length+extensionCount);
  const page=await listClosedLedger(db,owner,id,{date:fixture.day.date,kind:'lines',record:0,revision:r.historyRevision,limit:3});
- assert.deepEqual(page.records[0].line,firstLine);assert.deepEqual(page.records[1].line,changed);assert.deepEqual(page.records[2].line,cancelled);
+ assert.deepEqual(page.records[0].line,firstLine);assert.deepEqual(page.records[1].line,corrected);assert.deepEqual(page.records[2].line,cancelled);
  const legacyView=await readState(db,owner,id);assert.equal(legacyView.historyReadOnly,true);
+ // The five legacy extensions exceed the previous 512 KB scoped tender read
+ // budget. Check that closed tender correction leaves them byte-exact.
+ const historicalDate=fixture.day.date,nextDate=new Date(Date.parse(historicalDate)+86400000).toISOString().slice(0,10);
+ const beforeLines=await listClosedLedger(db,owner,id,{date:historicalDate,kind:'lines',record:1,revision:r.historyRevision,limit:2});
+ const tenders=await listClosedLedger(db,owner,id,{date:historicalDate,kind:'payments',record:1,revision:r.historyRevision,limit:2});
+ const oldAmount=tenders.records[0].tender.amount;
+ await send({type:'open',date:nextDate,openingCash:5000});
+ await send({type:'correctSettledTicketPayments',ticketId:second,archiveDate:historicalDate,recordOrdinal:1,payments:[{method:'card',amount:oldAmount}],reason:'締め済みの決済種別を訂正'});
+ const afterLines=await listClosedLedger(db,owner,id,{date:historicalDate,kind:'lines',record:1,revision:r.historyRevision,limit:2});
+ const afterTenders=await listClosedLedger(db,owner,id,{date:historicalDate,kind:'payments',record:1,revision:r.historyRevision,limit:2});
+ assert.deepEqual(afterLines.records,beforeLines.records);
+ assert.equal(afterTenders.records[0].tender.amount,oldAmount);
+ assert.equal(afterTenders.records[0].tender.method,'card');
+ assert.equal(r.liveScope.todayReport.expectedCash,5000);
  const manifest=await readRelationalExportManifest(db,owner,id,{revision:r.revision}),spec=manifest.tables.find(t=>t.table==='np_closed_ledger_line_extension_nodes');
  assert.ok(spec.count>target.lines.length);
  let cursor=null,viewRows=0,viewBytes=0,viewMax=0,pageCount=0;
@@ -2601,6 +2661,7 @@ test('V19 real local D1 edits, settles, departs and closes a receipt above 32 Mi
  if(process.env.NP_POS_TEST_V19_RESTORE==='1'){
   const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:6000});
   const recovered=await listClosedLedger(restored.db,owner,id,{date:fixture.day.date,kind:'lines',record:0,revision:r.revision,limit:3});assert.deepEqual(recovered.records,page.records);
+  const recoveredRefunds=await readOperationalRecords(restored.db,owner,id,{...refundQuery,revision:r.revision});assert.deepEqual(recoveredRefunds.rows,entries.rows);
  }
  t.diagnostic(JSON.stringify({logicalBytes,focusWire:wire.focus,archivedLines:archived.n,timing,wire}));
 });

@@ -945,6 +945,21 @@ async function revokePayrollMembership(db,actor,storeId,memberUid,oldRole,role,p
   return {ok:true};
 }
 
+// A successful order already has the exact committed state in memory. A
+// lightweight, fresh read still fences its response against revoked access,
+// role changes and a newer store revision.
+async function confirmOrderRevision(db,actor,storeId,revision,storage){
+  const row=await resultRow(db,`SELECT s.revision,m.role,p.profile_id,l.ledger_revision
+    FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=?
+    LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid
+    LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id AND l.source_revision=s.revision AND l.format_version=1 AND l.omitted_days=0
+    WHERE s.id=? AND s.revision=?`,actor.uid,storeId,revision);
+  if(!row||!['admin','manager','staff'].includes(row.role))return null;
+  enforceAdminMfa(actor,row.role);
+  return {unchanged:true,role:row.role,revision,...profileResponse(row),
+    ...(storage.format===3&&Number.isSafeInteger(row.ledger_revision)&&{historyRevision:row.ledger_revision})};
+}
+
 async function hasOnlyInterveningOrders(db, storeId, expectedRevision, latestRevision) {
   const distance = latestRevision - expectedRevision;
   if (distance <= 0 || distance > orderConcurrencyWindow) return false;
@@ -969,12 +984,12 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   const compactingMedia=operation==='compact-media',compactingEntities=operation==='compact-entities',compactingInventory=operation==='compact-inventory',compactingOperational=operation==='compact-operational',compactingRelations=operation==='compact-relations',compactingAttendance=operation==='compact-attendance',compactingSchedule=operation==='compact-schedule',compactingTickets=operation==='compact-tickets',compactingActiveTickets=operation==='compact-active-tickets',compactingTargetedTickets=operation==='compact-targeted-tickets',compactingProfileRules=operation==='compact-profile-rules',compactingConfigRuleScope=operation==='compact-config-rule-scope',compactingMasterIntegrity=operation==='compact-master-integrity',compactingDeepRelations=operation==='compact-deep-relations',compactingPrintLedger=operation==='compact-print-ledger',compactingStreamedArchive=operation==='compact-streamed-archive',compactingScoped=compactingStreamedArchive||compactingPrintLedger||compactingDeepRelations||compactingMasterIntegrity||compactingConfigRuleScope||compactingProfileRules||compactingTargetedTickets||compactingActiveTickets||compactingTickets||compactingSchedule||compactingMedia||compactingEntities||compactingInventory||compactingOperational||compactingRelations||compactingAttendance;
   const configRuleOpenDate=operation==='command'&&value.type==='open'&&isReportDate(value.date)?value.date:null;
   const patchOptions={configRuleOpenDate,omitExternalHistory:wantsPatch||wantsScope||compactingScoped,omitCustomerMedia:wantsScope||compactingStreamedArchive||compactingPrintLedger||compactingDeepRelations||compactingMasterIntegrity||compactingConfigRuleScope||compactingProfileRules||compactingTargetedTickets||compactingActiveTickets||compactingTickets||compactingSchedule||compactingEntities||compactingInventory||compactingOperational||compactingRelations||compactingAttendance,allowLiveScope:wantsScope||compactingScoped};
-  // Scope orders formerly loaded every complete live snapshot concurrently,
+  // Concurrent orders formerly loaded live snapshots before entering the lane,
   // and then loaded it again after waiting. Authorize membership with a
   // small read before the advisory lane instead. The complete, revision-
   // fenced state and command authorization are always checked INSIDE the lane,
   // and the original/new role must match (except an idempotent retry).
-  if(wantsScope&&canRebaseOrder&&!observed){
+  if(canRebaseOrder&&!observed){
     const initial=memberRequired(await findMembership(db,actor,storeId));
     enforceAdminMfa(actor,initial.role);
     return withLocalOrderLane(storeId,async()=>{
@@ -1119,13 +1134,6 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     await saveAutoExtensionSync(db, actor, storeId, current, now);
     throw new ApiError(409, 'auto-extension-updated', '自動延長で伝票が更新されました。伝票を開き直して金額を確認してください。');
   }
-  // Only already-authorized, online plain orders may use the local hint. A
-  // waiter re-reads the authorized database state before applying anything.
-  if(canRebaseOrder&&!observed)return withLocalOrderLane(storeId,async waited=>{
-    const latest=waited?await snapshot(db,actor,storeId,null,pendingOperation,hotOptions):current;
-    if(waited&&latest.recorded?.actor_uid!==actor.uid)checkAccess(latest.role,latest.profileId);
-    return saveOperation(db,actor,storeId,command,latest,undefined,orderRetries);
-  });
   const operator = { id: actor.uid, label: actor.email, role: current.role, ...(current.profileId && {profileId:current.profileId}) };
   const castBinding = operation === 'command' && value.type === 'bindCastAccount';
   const staffBinding = operation === 'command' && value.type === 'bindStaffPayrollAccount';
@@ -1390,7 +1398,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
       ${inventoryFence?'AND '+inventoryCoverageSql('s.id')+'=?':''}
       ${cashFence?'AND '+cashCoverageSql('s.id')+'=?':''}
       AND (? IS NULL OR EXISTS (SELECT 1 FROM np_closed_ledger_days d JOIN np_archive_days a ON a.store_id=d.store_id AND a.business_date=d.business_date WHERE d.store_id=s.id AND d.business_date=? AND d.day_payload=? AND a.summary=?))
-      ${storage.replacedExternalTender?scopedTenderCasSql:''}
+      ${storage.replacedExternalTender?scopedTenderCasSql(storage.replacedExternalTender.projectedLines):''}
       AND (? IS NULL OR EXISTS (SELECT 1 FROM np_store_access c WHERE c.store_id = s.id AND c.uid = ? AND c.role = ? AND c.source = 'direct'))
       AND (? IS NULL OR NOT EXISTS (
         SELECT mp.profile_id || '=' || nm.role FROM np_member_role_profiles mp
@@ -1424,7 +1432,9 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   // snapshot only if the final revision update changed no rows. The read is an
   // optimization, not authority to write: all retries repeat membership and
   // command guards with the new revision. Missing reads use the normal fallback.
-  const captureRetry = canRebaseOrder && orderRetries > 0;
+  // Small legacy snapshots are cheap to re-read on the uncommon CAS miss.
+  // Skip preparing the full retry query on every successful legacy order.
+  const captureRetry = canRebaseOrder && orderRetries > 0 && storage.format===3;
   if(captureRetry)statements.push(snapshotStatement(db,actor,storeId,null,pendingOperation,true,hotOptions));
   const results = await db.batch(statements);
   if (results[0]?.meta?.changes && storeStorageUsage(storage).warning && !storeStorageUsage(current.storage)?.warning) {
@@ -1504,7 +1514,9 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   }
   // Reauthorize at the committed revision as before. If no other write occurred,
   // there is no reason to transfer and decode the snapshot we just encoded.
-  const confirmed=await snapshot(db,actor,storeId,revision,null,hotOptions);
+  const confirmed=(canRebaseOrder&&!current.profileId
+    ?await confirmOrderRevision(db,actor,storeId,revision,storage)
+    :null)??await snapshot(db,actor,storeId,revision,null,hotOptions);
   const committed=confirmed.unchanged?{state:next,storage,revision,role:confirmed.role,historyRevision:confirmed.historyRevision,...(confirmed.profileId&&{profileId:confirmed.profileId})}:confirmed;
   if(hot){
     // A successful CAS is not proof that response privileges or archive revision
@@ -1803,7 +1815,7 @@ export async function readOperationalRecords(db,actor,storeId,query){
     }
   }
   const page=await readRelationalPage(db,actor,storeId,query);
-  for(const item of page.rows)requireCondition(JSON.stringify(operationalRecord(item.record[0],item.record[1],item.record.at(-1),true))===JSON.stringify(item.record),503,'operational-relations-incomplete','業務レコードの関連情報が一致しません。');
+  for(const item of page.rows)requireCondition(JSON.stringify(operationalRecord(item.record[0],item.record[1],item.record.at(-1),true,query.kind==='partial-refund'))===JSON.stringify(item.record),503,'operational-relations-incomplete','業務レコードの関連情報が一致しません。');
   return page;
 }
 
