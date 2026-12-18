@@ -75,7 +75,10 @@ export function verifyScopedCommand(current,command,historyRevision){
  if(current.storage.payrollOmittedParts?.length&&command.type==='seat')requireCondition(!command.castRotation?.length,409,'payroll-history-scope','給与確定履歴の確認が必要なヘルプ割当は大容量モードで利用できません。');
  if(scopedCastPayrollCommands.includes(command.type))requireCondition(current.role==='admin'&&validScopedCastPayrollCommand(command,current.state,current.revision),409,'cast-payroll-stale','給与月・キャストと最新試算の保存版を確認してください。');
  if(scopedSettlementCommands.includes(command.type))requireCondition(archivedTenderCommand(command)?current.role==='admin'&&validArchivedTenderCommand(command)&&archivedTenderDateAllowed(current.state,command.archiveDate)&&current.storage.externalEntry.dates.includes(command.archiveDate):(
-  (!current.storage.activeTicketsOmitted||current.state.tickets.some(row=>row.id===command.ticketId&&row.status==='paid'))&&scopedSettlementAllowed(current.state,command)
+  scopedSettlementAllowed(current.state,command,{
+    activeOnly:current.storage.activeTicketsOmitted,
+    legacyOmitted:current.storage.ticketRows?.some(row=>row.projectedLegacy)
+  })
  ),409,'live-scope-settlement','営業中の本日伝票のみ訂正・返金できます。外部決済や過去履歴を確認する伝票は対象外です。');
  if(command.type==='saveCustomer')requireCondition(command.customer&&typeof command.customer==='object'&&!Array.isArray(command.customer)&&!Object.hasOwn(command.customer,'creditEnabled')&&!Object.hasOwn(command.customer,'creditLimit'),400,'invalid-command','顧客の登録内容を確認してください。');
  const todayOnly=new Set(['recordCashMovement','editCashMovement','voidCashMovement','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion']);

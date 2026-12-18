@@ -2533,8 +2533,8 @@ test('V20 projected archive copies each extension using a composite line-range i
  assert.ok(plan.some(line=>/SEARCH f USING.*ticket_id=\?.*record_key=\?.*ordinal>\?.*ordinal<\?/.test(line)),plan.join(' | '));
 });
 
-test('V19 real local D1 edits, corrects, refunds and closes a receipt above 32 MiB without hydrating extensions',{skip:process.env.NP_POS_TEST_V19_FOCUS_D1!=='1'&&process.env.NP_POS_TEST_STORAGE_D1!=='1'},async t=>{
- let fixture=targetedDenseFixture(2,90);const targetId=fixture.tickets[0].id;
+test('V19 real local D1 edits, corrects, approves refunds and closes a receipt above 32 MiB without hydrating extensions',{skip:process.env.NP_POS_TEST_V19_FOCUS_D1!=='1'&&process.env.NP_POS_TEST_STORAGE_D1!=='1'},async t=>{
+ let fixture=targetedDenseFixture(3,90);const targetId=fixture.tickets[0].id;
  for(const n of [100,50])fixture=apply(fixture,{type:'order',ticketId:targetId,items:Array.from({length:n},()=>({menuId:'nomination',quantity:1,castIds:['cast1']}))},Date.now());
  for(const line of fixture.tickets[0].lines)line.legacyExtension={description:'合'.repeat(50000),tags:[true,null,0.123456789]};
  const extensionCount=5;
@@ -2542,11 +2542,17 @@ test('V19 real local D1 edits, corrects, refunds and closes a receipt above 32 M
   if(index<extensionCount)line.legacyExtension={description:'合'.repeat(50000)};
   else delete line.legacyExtension;
  }
+ const cancelId=fixture.tickets[2].id;
+ // This receipt fits independently, while the combined active state exceeds
+ // the full-read budget. Keep its detailed evidence to exercise cancellation.
+ for(const line of fixture.tickets[2].lines)delete line.legacyExtension;
+ fixture=apply(fixture,{type:'order',ticketId:cancelId,items:[{menuId:'highball',quantity:1,castIds:[]}]},Date.now());
  const target=fixture.tickets[0],logicalBytes=Buffer.byteLength(JSON.stringify(target));assert.ok(logicalBytes>32*1024*1024);
- const actors=[owner,staff,{uid:'v19-other-staff',email:'v19-other@example.test'}];
+ const reviewer={uid:'v22-reviewer',email:'v22-reviewer@example.test'};
+ const actors=[owner,staff,{uid:'v19-other-staff',email:'v19-other@example.test'},reviewer];
  const {proxy,db}=await capacityProxy(t,actors),id=(await createStore(db,owner,'V19 32MiB超伝票')).store.id;
  const storage=await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true,masterIntegrityMode:true,deepRelationsMode:true,printLedgerMode:true,streamedArchiveMode:true});assert.ok(storage.streamedArchiveMode);
- for(const actor of actors.slice(1)){await inviteMember(db,owner,id,actor.email,'staff');await listStores(db,actor);}
+ for(const actor of actors.slice(1)){await inviteMember(db,owner,id,actor.email,actor===reviewer?'admin':'staff');await listStores(db,actor);}
  const root='http://localhost/?'+new URLSearchParams({storeId:id,liveScope:'1'}),focused=root+'&focusTicket='+encodeURIComponent(targetId),timing={},wire={};
  const call=async(url,opts,key)=>{const start=performance.now(),res=await proxy.dispatchFetch(url,opts),body=await res.text();assert.equal(res.ok,true,body.slice(0,900));timing[key]=Math.round(performance.now()-start);wire[key]=Buffer.byteLength(body);return JSON.parse(body);};
  let r=await call(root,{},'floor');assert.ok(verifiedLiveScope(r));assert.ok(r.state.tickets.every(t=>t.npTargetStub));
@@ -2554,7 +2560,8 @@ test('V19 real local D1 edits, corrects, refunds and closes a receipt above 32 M
  const targetLine=target.lines[1],cancelLine=target.lines[2],firstLine=target.lines[0];
  const readLine=async lineId=>JSON.parse((await readOperationalRecords(db,owner,id,{kind:'line',id:lineId,parent:targetId,revision:r.revision})).rows[0].record.at(-1));
  assert.deepEqual(await readLine(targetLine.id),targetLine);
- const send=async command=>r=await call(root,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})},command.type);
+ const bodyFor=command=>({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})});
+ const send=async(command,actor=0)=>r=await call(actor?root+'&actor='+actor:root,bodyFor(command),command.type);
  await send({type:'serve',ticketId:targetId,lineId:targetLine.id});
  let changed=await readLine(targetLine.id);assert.deepEqual(changed.legacyExtension,targetLine.legacyExtension);assert.ok(changed.providedAt);
  await send({type:'cancelLine',ticketId:targetId,lineId:cancelLine.id,reason:'対象明細取消',returnStock:false});
@@ -2564,7 +2571,7 @@ test('V19 real local D1 edits, corrects, refunds and closes a receipt above 32 M
  // Three independent terminals use the same revision and receipt; a successful
  // response is deliberately discarded before retransmitting that operation ID.
  const sameRevision=r.revision,oldHistory=r.historyRevision,stockBefore=r.state.stock.find(v=>v.id==='soda').quantity;
- const payloads=actors.map(()=>({command:{type:'order',ticketId:targetId,items:[{menuId:'highball',quantity:1,castIds:[]}]},operationId:crypto.randomUUID(),expectedRevision:sameRevision,historyRevision:oldHistory,liveScope:true,allowConcurrentOrder:true}));
+ const payloads=actors.slice(0,3).map(()=>({command:{type:'order',ticketId:targetId,items:[{menuId:'highball',quantity:1,castIds:[]}]},operationId:crypto.randomUUID(),expectedRevision:sameRevision,historyRevision:oldHistory,liveScope:true,allowConcurrentOrder:true}));
  const parallelStart=performance.now();
  const responses=await Promise.all(payloads.map(async (body,i)=>{
   const res=await proxy.dispatchFetch(root+'&actor='+i,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),data=await res.text();assert.equal(res.ok,true,data.slice(0,800));return JSON.parse(data);
@@ -2609,10 +2616,28 @@ test('V19 real local D1 edits, corrects, refunds and closes a receipt above 32 M
  const refundLine=correctedTicket.lines.find(row=>row.menuId==='highball'&&row.cancelledAt==null);
  const plan=previewPartialRefund(r.state,correctedTicket,refundLine.id,Date.now(),1);
  const sodaBeforeRefund=r.state.stock.find(row=>row.id==='soda').quantity;
- const refund={type:'refundSettledLine',ticketId:targetId,lineId:refundLine.id,refundQuantity:1,expectedQuantity:1,expectedRevision:correctedTicket.settlementRevision??0,expectedPaymentsCorrectedAt:correctedTicket.paymentsCorrectedAt??0,method:'cash',returnStock:true,expectedAmount:plan.amount,expectedTotal:plan.totals.total,reason:'明細単位の実返金'};
- const refundBody={method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command:refund,operationId:crypto.randomUUID(),expectedRevision:r.revision,historyRevision:r.historyRevision,liveScope:true})};
- const denied=await proxy.dispatchFetch(root+'&actor=1',refundBody);
+ const refund={type:'refundSettledLine',ticketId:targetId,lineId:refundLine.id,refundQuantity:1,expectedQuantity:1,expectedRevision:correctedTicket.settlementRevision??0,expectedPaymentsCorrectedAt:correctedTicket.paymentsCorrectedAt??0,method:'cash',expectedAmount:plan.amount,expectedTotal:plan.totals.total,reason:'明細単位の実返金'};
+ const projectedCancel={type:'cancelSettlement',ticketId:targetId,mode:'accountingCorrection',reason:'原本の保護を確認'};
+ const blockedCancel=await proxy.dispatchFetch(root,bodyFor(projectedCancel));
+ assert.equal((await blockedCancel.json()).code,'live-scope-settlement');
+ await send({type:'enableRefundApproval',reason:'二者承認を検証'});
+ const denied=await proxy.dispatchFetch(root+'&actor=1',bodyFor(refund));
  assert.equal((await denied.json()).code,'forbidden');
+ const bypass=await proxy.dispatchFetch(root,bodyFor(refund));
+ assert.equal((await bypass.json()).code,'live-scope-settlement');
+ await send({type:'requestRefundApproval',refundAction:refund});
+ assert.equal(r.liveScope.todayReport.sales,beforeRefund.sales);
+ assert.equal(r.state.stock.find(row=>row.id==='soda').quantity,sodaBeforeRefund);
+ const approvalId=r.state.refundApproval.entries[0].id;
+ const review={type:'reviewRefundApproval',approvalId,decision:'approve',reason:'別の管理者が証跡を照合'};
+ const selfApprove=await proxy.dispatchFetch(root,bodyFor(review));
+ assert.match((await selfApprove.json()).message,/異なる/);
+ await send(review,3);
+ const staleExecution=bodyFor({type:'executeRefundApproval',approvalId,reason:'資金を照合',confirmExternal:true});
+ await send({type:'saveTicketNote',ticketId:cancelId,note:'無関係の伝票を別端末で更新'});
+ const stale=await proxy.dispatchFetch(root,staleExecution);
+ assert.equal((await stale.json()).code,'revision-conflict');
+ const refundBody=bodyFor({type:'executeRefundApproval',approvalId,reason:'実返金の資金移動を照合',confirmExternal:true});
  r=await call(root,refundBody,'refund');
  assert.ok(verifiedLiveScope(r));
  assert.equal(r.liveScope.todayReport.sales,beforeRefund.sales-plan.amount);
@@ -2621,20 +2646,39 @@ test('V19 real local D1 edits, corrects, refunds and closes a receipt above 32 M
  assert.equal(r.state.stock.find(row=>row.id==='soda').quantity,sodaBeforeRefund+refundLine.stockUses.find(row=>row.stockId==='soda').quantity);
  const refundRevision=r.revision,storedRefund=structuredClone(r.state.partialRefunds[0]);
  const refundQuery={kind:'partial-refund',start:fixture.day.date,end:fixture.day.date,revision:refundRevision};
- const entries=await readOperationalRecords(db,owner,id,refundQuery);
+ const entries=await readOperationalRecords(db,owner,id,{...refundQuery,parent:targetId});
  assert.deepEqual(entries.rows.map(row=>JSON.parse(row.record.at(-1))),[storedRefund]);
  assert.equal(entries.rows[0].record[8],plan.amount);
+ assert.deepEqual((await readOperationalRecords(db,owner,id,{...refundQuery,parent:cancelId})).rows,[]);
  assert.deepEqual((await readOperationalRecords(db,owner,id,{kind:'partial-refund',id:storedRefund.id,revision:refundRevision})).rows,entries.rows);
  await assert.rejects(readOperationalRecords(db,staff,id,refundQuery),{code:'forbidden'});
  r=await call(root,refundBody,'retryRefund');
  assert.equal(r.revision,refundRevision);
  assert.equal(r.state.partialRefunds.length,1);
+ assert.deepEqual(r.state.refundApproval.entries[0].history.map(row=>row.actor.id),[owner.uid,reviewer.uid,owner.uid]);
+ r=await call(root+'&focusTicket='+encodeURIComponent(cancelId),{},'focusCancellation');
+ await send({type:'settle',ticketId:cancelId,payments:[{method:'cash',amount:quote(r.state,cancelId).remaining}]});
+ const cancellationTicket=r.state.tickets.find(row=>row.id===cancelId);
+ const cancelBefore=r.liveScope.todayReport,stockBeforeCancellation=r.state.stock.find(row=>row.id==='soda').quantity;
+ const cancellation={type:'cancelSettlement',ticketId:cancelId,mode:'accountingCorrection',
+  reason:'誤った会計記録を取消',expectedRevision:cancellationTicket.settlementRevision??0,expectedPaymentsCorrectedAt:cancellationTicket.paymentsCorrectedAt??0};
+ await send({type:'requestRefundApproval',refundAction:cancellation});
+ const cancelApprovalId=r.state.refundApproval.entries[0].id;
+ await send({...review,approvalId:cancelApprovalId},3);
+ await send({type:'executeRefundApproval',approvalId:cancelApprovalId,reason:'誤計上の取消を記録',confirmExternal:false});
+ assert.equal(r.liveScope.todayReport.sales,cancelBefore.sales-cancellationTicket.settlement.total);
+ assert.equal(r.liveScope.todayReport.expectedCash,cancelBefore.expectedCash-cancellationTicket.settlement.total);
+ assert.ok(r.state.stock.find(row=>row.id==='soda').quantity>stockBeforeCancellation);
+ assert.deepEqual(r.state.cancelledSettlements[0].receipt.lines,cancellationTicket.lines);
+ assert.ok(r.state.tickets.every(row=>row.id!==cancelId));
  await send({type:'depart',ticketId:targetId});assert.ok(r.state.tickets.every(t=>t.id!==targetId));
  const staged=await db.prepare('SELECT COUNT(*) n FROM np_open_archive_line_extensions WHERE store_id=?').bind(id).first();assert.equal(staged.n,target.lines.length);
  const second=fixture.tickets[1].id;timing.largeSettle=timing.settle;timing.largeDepart=timing.depart;wire.largeSettle=wire.settle;wire.largeDepart=wire.depart;
  r=await call(root+'&focusTicket='+encodeURIComponent(second),{},'focusSecond');await send({type:'settle',ticketId:second,payments:[{method:'cash',amount:quote(r.state,second).remaining}]});await send({type:'depart',ticketId:second});
  await send({type:'close',actualCash:r.liveScope.todayReport.expectedCash});
  const archived=await db.prepare('SELECT COUNT(*) n FROM np_closed_ledger_line_extensions WHERE store_id=?').bind(id).first();assert.equal(archived.n,target.lines.length+extensionCount);
+ const savedCancellation=await listClosedLedger(db,owner,id,{date:fixture.day.date,kind:'tickets',revision:r.historyRevision,limit:5});
+ assert.ok(savedCancellation.records.some(row=>row.kind==='cancellation'&&row.ticketId===cancelId));
  const page=await listClosedLedger(db,owner,id,{date:fixture.day.date,kind:'lines',record:0,revision:r.historyRevision,limit:3});
  assert.deepEqual(page.records[0].line,firstLine);assert.deepEqual(page.records[1].line,corrected);assert.deepEqual(page.records[2].line,cancelled);
  const legacyView=await readState(db,owner,id);assert.equal(legacyView.historyReadOnly,true);

@@ -169,7 +169,18 @@ export async function readRelationalPage(db,actor,storeId,{kind,id=null,parent=n
  // relational payload includes personal and accounting fields.
  const filter=[`h.record_kind=?`],args=[kind==='cast-daily-attendance'?'cast-attendance':kind];
  if(kind==='cast-attendance'||kind==='cast-daily-attendance'){filter.push('h.section=?');args.push(kind==='cast-attendance'?'castAttendance':'attendances');}
- for(const [column,value] of [['record_id',id],['parent_id',parent],['person_id',person]])if(value!==null){filter.push('h.'+column+'=?');args.push(value);}
+ const refund=kind==='partial-refund';
+ for(const [column,value] of [['record_id',id],['parent_id',refund?null:parent],['person_id',person]])if(value!==null){filter.push('h.'+column+'=?');args.push(value);}
+ if(refund&&parent!==null){
+  // Cancellation and archived receipts have no live parent key. Match the
+  // preserved ticket ID field of the independent refund record.
+  filter.push(`EXISTS (SELECT 1 FROM np_operation_cells f WHERE f.store_id=h.store_id AND f.section=h.section AND f.entity_key=h.entity_key
+     AND f.parent_ordinal=0 AND f.field_name='ticketId' AND f.value_kind='string' AND f.value_text=?)`);
+  args.push(parent);
+ }
+ const refundAvailability=refund?`NOT EXISTS (SELECT 1 FROM np_state_chunks marker JOIN json_each(substr(marker.payload,20),'$.entries') e
+   WHERE marker.store_id=a.id AND marker.position=0 AND json_extract(e.value,'$.name')='partialRefunds'
+     AND json_extract(e.value,'$.bytes')>2 AND json_extract(e.value,'$.reversed')<>1)`:'1';
  if(start!==null){filter.push('h.business_date BETWEEN ? AND ?');args.push(start,end);}
  // A kind may span multiple sections (e.g. cast attendance aliases); cursor
  // uses a stable encoded row number within a fixed revision.
@@ -182,12 +193,13 @@ export async function readRelationalPage(db,actor,storeId,{kind,id=null,parent=n
   FROM access a JOIN np_operation_entities h ON h.store_id=a.id WHERE ${markerSql('a')} AND ${filter.join(' AND ')}
  ), page AS (SELECT *,SUM(logical_bytes) OVER(ORDER BY cursor) AS running_bytes,SUM(cell_count) OVER(ORDER BY cursor) AS running_cells
     FROM (SELECT * FROM candidates WHERE cursor>? ORDER BY cursor LIMIT ${limit+1}))
- SELECT 'meta' AS kind,NULL AS cursor,json_array((SELECT COUNT(*) FROM candidates)) AS payload FROM access a WHERE ${markerSql('a')}
+ SELECT 'meta' AS kind,NULL AS cursor,json_array((SELECT COUNT(*) FROM candidates),${refundAvailability}) AS payload FROM access a WHERE ${markerSql('a')}
  UNION ALL
  SELECT 'record',p.cursor,${relationalPayloadSql()} FROM access a JOIN page p JOIN np_operation_entities h ON h.store_id=a.id AND h.section=p.section AND h.entity_key=p.entity_key
  WHERE p.running_bytes<=524288 AND p.running_cells<=15000 AND p.cursor<? ORDER BY cursor`,actor.uid,storeId,revision,...args,after??-1,(after??-1)+limit+1);
  const meta=rows.find(row=>row.kind==='meta');requireCondition(meta,409,'operational-query-stale','対象店舗の権限・保存版・V8保存方式を確認してください。');
- const [total]=JSON.parse(meta.payload);if(!isNatural(total))throw invalid();
+ const [total,available]=JSON.parse(meta.payload);if(!isNatural(total))throw invalid();
+ requireCondition(available===1,409,'refund-ledger-unavailable','返金履歴の分割保存が完了していません。日報や伝票履歴で確認してください。');
  const result=rows.filter(row=>row.kind==='record').map(row=>{
   let raw;try{const [tag,root,cells]=JSON.parse(row.payload);if(tag!=='V8')throw invalid();raw=joinOperationalRecord(root,cells);}catch(e){throw invalid();}
   return {cursor:row.cursor,record:raw};

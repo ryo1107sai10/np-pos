@@ -3,7 +3,7 @@ import {prepared,readRows} from './db-queries.mjs';
 import {nativeActiveStatus,readFocusedNativeTicket,verifyNativeTicketCoverage,focusedTicketLimit,maxNativeTicketBytes,targetedTicketThreshold} from './live-ticket-ledger.mjs';
 import {getTicketAutoExtensionAt} from '../docs/auto-extension.mjs';
 import {archivedTenderCommand} from '../docs/scoped-tender.mjs';
-import {targetedPaidReceiptCommands} from '../docs/scoped-settlement.mjs';
+import {scopedSettlementIntent,targetedPaidReceiptCommands} from '../docs/scoped-settlement.mjs';
 import {quote,summary} from '../docs/engine.mjs';
 
 export const targetedVisitTables=[
@@ -129,7 +129,8 @@ export async function prepareTargetedCommand(db,actor,storeId,current,command,no
  // read-only floor stubs, verified on return before any writes.
  current.storage.ticketRows=[];current.state={...current.state,tickets:current.storage.targetedStubs};
  updateTargetedRollup(current);
- let id=archivedTenderCommand(command)?null:command.ticketId??null;
+ const intent=scopedSettlementIntent(current.state,command);
+ let id=archivedTenderCommand(command)?null:intent?.ticketId??command.ticketId??null;
  if(command.type==='setTableAutoExtension')id=current.state.tickets.find(row=>row.tableIds.includes(command.tableId))?.id??null;
  if(command.type==='syncAutoExtensions')id=current.state.tickets.find(row=>{const at=getTicketAutoExtensionAt(current.state,row);return at!==null&&at<=now;})?.id??null;
  const projectLegacy=new Set(['order','extend','extendOverdue','syncAutoExtensions','deposit','settle','move','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','discount','approveDiscount','rejectDiscount','adjustTicketEnd','setTicketCustomer','setTicketCompanion','issuePrintDocument']);
