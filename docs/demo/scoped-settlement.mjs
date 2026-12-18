@@ -1,9 +1,9 @@
 // In the partial workspace only today's *live* receipt may be changed.
 // The entire cancellation, refund and approval journals are still present.
 // Never infer a missing archived receipt or alter a closed day's totals.
-import {refundApprovalEnabled,refundApprovalEntry} from './refund-approval.mjs';
+import {refundApprovalCommands,refundApprovalEnabled,refundApprovalEntry} from './refund-approval.mjs';
 export const scopedSettlementCommands=Object.freeze(['correctSettledTicketCustomer','correctSettledTicketCompanion','correctSettledTicketPayments','correctSettledContents','refundSettledLine','cancelSettlement','reopenTicket','requestRefundApproval','reviewRefundApproval','executeRefundApproval','enableRefundApproval']);
-export const targetedPaidReceiptCommands=Object.freeze(['correctSettledContents','correctSettledTicketPayments','refundSettledLine']);
+export const targetedPaidReceiptCommands=Object.freeze(['correctSettledContents','correctSettledTicketPayments','refundSettledLine','cancelSettlement',...refundApprovalCommands]);
 const protectedTypes=new Set(['refundSettledLine','cancelSettlement']);
 const approvalIntent=action=>protectedTypes.has(action?.type)?action:action?.type==='disableRefundApproval'?{type:'settingsOnly'}:null;
 const corrections=new Set(scopedSettlementCommands.slice(0,6));
@@ -26,13 +26,15 @@ function noHiddenReceivable(state,ticket){
  return ![...(ticket.payments??[]),...(ticket.deposits??[])].some(row=>row.method==='receivable')
    &&!(ticket.settlement?.receivable>0)&&!(state.receivables??[]).some(row=>row.ticketId===ticket.id&&row.cancelledAt==null);
 }
-export function scopedSettlementAllowed(state,command){
+export function scopedSettlementAllowed(state,command,{activeOnly=false,allowTargetStub=false,legacyOmitted=false}={}){
  const intent=scopedSettlementIntent(state,command);
  if(!intent)return false;
  if(['reviewOnly','settingsOnly'].includes(intent.type))return true;
  if(state.day.status!=='open')return false;
  const ticket=state.tickets.find(row=>row.id===intent.ticketId);
- if(!ticket||ticket.npTargetStub===true)return false;
+ if(!ticket||activeOnly&&ticket.status!=='paid')return false;
+ if(intent.type==='cancelSettlement'&&legacyOmitted)return false;
+ if(ticket.npTargetStub===true)return allowTargetStub&&activeOnly&&ticket.status==='paid'&&targetedPaidReceiptCommands.includes(intent.type);
  if(intent.type==='reopenTicket'){
    const cancellation=(state.cancelledSettlements??[]).find(row=>row.ticketId===intent.ticketId&&(intent.cancellationId===undefined||intent.cancellationId===row.id));
    if(cancellation&&cancellation.date!==state.day.date)return false;

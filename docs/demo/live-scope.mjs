@@ -84,7 +84,10 @@ export function scopedCommandAllowed(scope,state,command){
   if(command.type==='saveCustomer'&&(scope.role==='staff'||!command.customer||typeof command.customer!=='object'||Array.isArray(command.customer)||Object.hasOwn(command.customer,'creditEnabled')||Object.hasOwn(command.customer,'creditLimit')||command.customerId&&!state.customers?.some(row=>row.id===command.customerId&&!row.restricted)))return false;
   if(todayOnly.has(command.type)&&state.day.status!=='open')return false;
   if(scopedSettlementCommands.includes(command.type)&&!(archivedTenderCommand(command)?scope.role==='admin'&&validArchivedTenderCommand(command)&&archivedTenderDateAllowed(state,command.archiveDate)&&scope.closedDates.includes(command.archiveDate):(
-    (!scope.omittedFields?.includes('tickets.completed-history')||state.tickets.some(row=>row.id===command.ticketId&&row.status==='paid'))&&scopedSettlementAllowed(state,command)
+    scopedSettlementAllowed(state,command,{
+      activeOnly:scope.omittedFields?.includes('tickets.completed-history'),
+      legacyOmitted:scope.omittedFields?.includes('tickets.legacy-details')
+    })
   )))return false;
   // Historical opening dates need the complete close context. A scope supports
   // only the next business date; the server also validates canonical rows.

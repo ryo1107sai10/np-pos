@@ -7,7 +7,7 @@ import {scopedStaffPayrollAvailable,scopedStaffPayrollActions,scopedStaffPayroll
 import {archivedTenderView} from './scoped-tender.mjs';
 import {archivedCashCommands,archivedCashView} from './archived-cash.mjs';
 import {buildScopedAccounting,validAccountingRange,renderScopedAccounting} from './scoped-accounting.mjs';
-import {scopedSettlementAllowed} from './scoped-settlement.mjs';
+import {scopedSettlementAllowed,scopedSettlementIntent} from './scoped-settlement.mjs';
 import {localInventoryPage,renderInventoryLedger,validInventoryHistoryFilters} from './inventory-ledger-ui.mjs';
 import {parseMerchantCsv,reconcileMerchant,merchantTemplate,syntheticMerchantCsv,merchantResultCsv} from './merchant-reconciliation.mjs';
 import {renderMerchantReconciliation} from './merchant-reconciliation-ui.mjs';
@@ -662,6 +662,30 @@ const scopedActionCommand=Object.freeze({
 });
 
 function refundActor(){return cloudState.store?{id:cloudState.user?.uid,label:cloudState.user?.email??'店舗管理者',role:currentRole()}:demoActor();}
+function scopedApprovalAvailable(entry,allowTargetStub=false){
+  const scope=cloudState.liveScope,command={type:'executeRefundApproval',approvalId:entry.id};
+  const ticketId=scopedSettlementIntent(state,command)?.ticketId;
+  return scope.commands.includes(command.type)&&scopedSettlementAllowed(state,command,{
+    activeOnly:scope.omittedFields?.includes('tickets.completed-history'),
+    allowTargetStub,
+    legacyOmitted:scope.omittedFields?.includes('tickets.legacy-details')&&state.tickets.some(row=>row.id===ticketId&&row.npTargetStub!==true)
+  });
+}
+async function openRefundApproval(action,approvalId,decision){
+  if(cloudState.liveScope&&(action==='refund-approval-execute'||decision==='approve')){
+    const entry=refundApprovalEntry(state,approvalId),ticketId=entry?.command.ticketId;
+    const storeId=cloudState.store?.id;
+    if(ticketId&&state.tickets.some(row=>row.id===ticketId&&row.npTargetStub===true)){
+      try{await cloud.focusTicket(ticketId);}
+      catch(error){toast(error.message,{error:true});return;}
+      if(cloudState.store?.id!==storeId||page!=='refund-approvals'||dialog.open)return;
+    }
+    if(!entry||!permittedAction(action)||!scopedApprovalAvailable(entry)){
+      toast('対象の伝票と承認内容を最新の状態で確認してください。',{error:true});return;
+    }
+  }
+  openDialog(action,{approvalId,decision});
+}
 function approvalPage(){page='refund-approvals';history.replaceState(null,'','#refund-approvals');window.scrollTo(0,0);}
 function permittedAction(action) {
   if (isDeviceLocked()) return false;
@@ -701,7 +725,10 @@ function permittedAction(action) {
     }
     if(['audit-log','audit-more'].includes(action))return currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.pending;
     if(['cancelled-receipt','scope-cancelled-page'].includes(action))return currentRole()==='admin'&&cloudState.status==='synced'&&Boolean(cloudState.liveScope.todayReport);
-    if(action.startsWith('refund-approval-'))return currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.pending&&cloudState.liveScope.commands.includes('reviewRefundApproval')&&['refund-approval-enable','refund-approval-disable','refund-approval-review','refund-approval-execute','refund-approval-export'].includes(action);
+    if(action.startsWith('refund-approval-')){
+      const command={'refund-approval-enable':'enableRefundApproval','refund-approval-disable':'requestRefundApproval','refund-approval-review':'reviewRefundApproval','refund-approval-execute':'executeRefundApproval','refund-approval-export':'reviewRefundApproval'}[action];
+      return currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.pending&&cloudState.liveScope.commands.includes(command);
+    }
     if(['scope-today-receipt','scope-today-csv','scope-cash-csv'].includes(action))return cloudState.status==='synced'&&Boolean(cloudState.liveScope.todayReport)&&currentRoleAllows('reports')&&(action!=='scope-cash-csv'||currentRole()!=='staff');
     if(['scope-report-prev','scope-report-next'].includes(action))return ['reports','cash','stock'].includes(page)&&canOpenPage(page);
     if(['print-history','print-history-filter','print-history-more'].includes(action))return roleAllowsAction(state,currentRole(),action,currentProfileId())&&currentRoleAllows('printing');
@@ -1096,7 +1123,8 @@ function receiptActions(ticket, date) {
     (row.depositChange?.reductions?.length?`<details class="field-help"><summary>元の前受金・返金明細</summary><ul>${row.depositChange.reductions.map(reduction=>{const before=row.depositChange.before.find(item=>item.id===reduction.depositId);return `<li>${escape(tenderMethods[reduction.method])}${before?.brandName?` ${escape(before.brandName)}`:''}：元本 ${yen(reduction.baseAmount)} ・ 加算 ${yen(reduction.feeAmount)}（返金 ${yen(reduction.amount)}）<br>前受金ID ${escape(reduction.depositId)}</li>`;}).join('')}</ul></details>`:'')+
     (row.paymentChange?.reductions?.length?`<details class="field-help"><summary>元決済・返金明細</summary><ul>${row.paymentChange.reductions.map(reduction=>{const before=row.paymentChange.before.find(payment=>payment.id===reduction.paymentId);return `<li>${escape(tenderMethods[reduction.method])}${before?.brandName?` ${escape(before.brandName)}`:''} ${yen(before?.amount??0)} → ${yen((before?.amount??0)-reduction.amount)}（返金 ${yen(reduction.amount)}${reduction.baseAmount!==undefined?`：元本 ${yen(reduction.baseAmount)}・加算 ${yen(reduction.feeAmount)}`:''}）<br>決済ID ${escape(reduction.paymentId)}${row.paymentChange.terminalEvidence?.find(item=>item.paymentId===reduction.paymentId)?.reference?` / 端末確認 ${escape(row.paymentChange.terminalEvidence.find(item=>item.paymentId===reduction.paymentId).reference)}`:''}</li>`;}).join('')}</ul></details>`:'')).join('');
   const partial=state.day.status==='open' ? button('部分返金','partial-refund',{id:ticket.id,glyph:'wallet',tone:'quiet'}) : '';
-  return prints + `<div class="ops-actions">${partial}${refunds.length ? '' : button('会計を取り消す','cancel-settlement',{id:ticket.id,glyph:'x',tone:'danger'})}</div>${history}
+  const projectedReceipt=cloudState.liveScope?.omittedFields?.includes('tickets.legacy-details')&&state.tickets.some(row=>row.id===ticket.id&&row.npTargetStub!==true);
+  return prints + `<div class="ops-actions">${partial}${refunds.length||projectedReceipt ? '' : button('会計を取り消す','cancel-settlement',{id:ticket.id,glyph:'x',tone:'danger'})}</div>${history}
     ${refunds.length ? '<p class="field-help">部分返金済み：全額取消や帳簿上の金額・支払方法の訂正はできません。</p>' : ''}`;
 }
 
@@ -1394,7 +1422,7 @@ function render({ preserveFocus = false } = {}) {
     else if(page==='customers'&&cloudState.liveScope)view=customerUI.renderScopedCustomers(customerWorkspaceState(),{...customerUIApi(),query:customersQuery,listPage:scopedCustomerPage});
     else if (page === 'customers') view = customerUI.renderCustomers(customerWorkspaceState(),
       {...customerUIApi(),query:customersQuery,filter:customerFilters});
-    else if(page==='refund-approvals')view=renderRefundApprovalPage(state,refundActor().id,{escape,yen,button,demo:!cloudState.store&&!demoPractice,identityLabel:demoRefundReviewer?'管理者B':'管理者A',canFinalize:cloudState.liveScope?entry=>scopedSettlementAllowed(state,{type:'executeRefundApproval',approvalId:entry.id}):undefined},now);
+    else if(page==='refund-approvals')view=renderRefundApprovalPage(state,refundActor().id,{escape,yen,button,demo:!cloudState.store&&!demoPractice,identityLabel:demoRefundReviewer?'管理者B':'管理者A',canFinalize:cloudState.liveScope?entry=>scopedApprovalAvailable(entry,true):undefined},now);
     else if(page==='coupons')view=renderCoupons(state,{escape,yen,button,search:couponSearch,filter:couponFilter});
     else if(page==='customer-insights')view=renderCustomerInsights(state,customerInsightView,{escape,yen,button,role:currentRole()});
     else if(page==='profit')view=renderProfitAnalysis(state,profitMonth||state.day.date.slice(0,7),{escape,yen,button});
@@ -5617,7 +5645,7 @@ function clickAction(target) {
   if(action==='stocktake-review'){openDialog(action,{stocktakeRequestId:id,stocktakeDecision:target.dataset.decision});return;}
   if(action==='refund-approval-demo-user'){if(!cloudState.store&&currentRole()==='admin'&&!dialog.open){demoRefundReviewer=!demoRefundReviewer;render();}return;}
   if(action==='refund-approval-export'){downloadFile(`np-pos-refund-approvals-${state.day.date}.csv`,buildRefundApprovalCsv(state),'text/csv;charset=utf-8');return;}
-  if(['refund-approval-enable','refund-approval-disable','refund-approval-review','refund-approval-execute'].includes(action)){openDialog(action,{approvalId:id,decision:target.dataset.decision});return;}
+  if(['refund-approval-enable','refund-approval-disable','refund-approval-review','refund-approval-execute'].includes(action)){void openRefundApproval(action,id,target.dataset.decision);return;}
   if(action==='coupon-new'){openDialog(action,{code:'C-'+crypto.randomUUID().slice(0,8).toUpperCase()});return;}
   if(action==='coupon-apply'){openDialog(action,{ticketId:id});return;}
   if(action==='coupon-remove'){const ticket=state.tickets.find(row=>row.id===id);if(ticket?.coupon)openDialog(action,{ticketId:id,couponId:ticket.coupon.couponId});return;}
