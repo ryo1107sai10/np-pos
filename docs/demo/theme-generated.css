@@ -715,8 +715,13 @@
   :where(html[data-theme="dark"]) .device-lock-card .device-lock-error { color: #ffc1d3; }
   :where(html[data-theme="dark"]) .device-lock-recovery summary { color: #b5d4ff; }
   /* kitchen.css */
-  :where(html[data-theme="dark"]) .kitchen-overdue { border-color: #c56c25 !important; }
-  :where(html[data-theme="dark"]) .kitchen-overdue h3 { color: inherit; }
+  :where(html[data-theme="dark"]) .np-kitchen-heading > span, :where(html[data-theme="dark"]) .np-kitchen-section > summary > span, :where(html[data-theme="dark"]) .np-kitchen-meta, :where(html[data-theme="dark"]) .np-kitchen-empty { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-kitchen-filters .btn[aria-pressed=true] { color: var(--np-brand,var(--accent)); border-color: var(--np-brand-line,var(--line)); background: var(--np-brand-soft,var(--panel)); }
+  :where(html[data-theme="dark"]) .np-kitchen-card, :where(html[data-theme="dark"]) .np-kitchen-section { background: var(--np-surface,var(--panel)); color: var(--np-ink,var(--text)); }
+  :where(html[data-theme="dark"]) .np-kitchen-stage { background: var(--np-raised,var(--panel)); color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-kitchen-stage[data-stage=ready], :where(html[data-theme="dark"]) .np-kitchen-stage[data-stage=served] { color: var(--np-positive,var(--text)); }
+  :where(html[data-theme="dark"]) .np-kitchen-warning { color: var(--np-warning,var(--text)); }
+  :where(html[data-theme="dark"]) .np-kitchen-options > summary { color: var(--np-subtle,var(--muted)); }
   /* guest-order.css */
   :where(html[data-theme="dark"]) .guest-qr { background: #202b40; border-color: #405e87; color: #eef3ff; }
   :where(html[data-theme="dark"]) .guest-staff-request { border-color: #405e87; }
