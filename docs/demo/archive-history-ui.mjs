@@ -32,7 +32,7 @@ export function demoClosedLedgerPage(state,{date,kind='day',record,after=null,re
   return {...common,records,nextAfter:page.length>limit?records.at(-1).ordinal:null};
 }
 
-function renderLedger(modal,{escape,yen,button,registerCorrection,cashCorrection,paymentCorrection}){
+function renderLedger(modal,{escape,yen,button,registerCorrection,cashCorrection,paymentCorrection,receiptOptions}){
   const ledger=modal.ledger,result=ledger.result,header=ledger.header,selected=ledger.selected;
   const money=value=>value==null?'—':yen(value),count=value=>value==null?'—':escape(value);
   const table=(headers,rows)=>`<table class="np-history-table"><thead><tr>${headers.map(label=>`<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map((value,index)=>`<td data-label="${headers[index]}">${value}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
@@ -56,7 +56,7 @@ function renderLedger(modal,{escape,yen,button,registerCorrection,cashCorrection
   const rows=ledger.kind==='lines'?(result?.records??[]).map(row=>[escape(typeof row.line?.name==='string'?row.line.name:'商品'),count(row.quantity),money(row.unitPriceYen),money(row.totalYen),row.cancelledAt==null?'有効':'取消'])
     :(result?.records??[]).filter(row=>Object.hasOwn(tenderLabels,row.method)).map(row=>[tenderLabels[row.method],money(row.amountYen),money(row.cardFeeYen)]);
   const detail=rows.length?table(ledger.kind==='lines'?['商品','数量','単価','金額','状態']:['決済方法','金額','決済加算'],rows):modal.failed?'':'<p class="notice">表示できる明細はありません。</p>';
-  return `${intro}${info}${page}${failed}<p><strong>伝票 No. ${count(selected?.number)}　${escape(sections[ledger.kind]??'明細')}</strong></p><p class="form-hint" style="overflow-wrap:anywhere">伝票ID：${escape(selected?.ticketId??'—')}</p><div class="actions">${tabs}</div>${detail}${paymentCorrection?`<div class="actions">${button('支払方法を訂正','archive-tender-correct',{id:paymentCorrection.ticket.id,tone:'primary'})}</div>`:''}
+  return `${intro}${info}${page}${failed}<p><strong>伝票 No. ${count(selected?.number)}　${escape(sections[ledger.kind]??'明細')}</strong></p><p class="form-hint" style="overflow-wrap:anywhere">伝票ID：${escape(selected?.ticketId??'—')}</p><div class="actions">${tabs}</div>${detail}${paymentCorrection ? receiptOptions(`<div class="actions">${button('支払方法を訂正','archive-tender-correct',{id:paymentCorrection.ticket.id,tone:'primary'})}</div>`) : ''}
     <div class="actions">${button('詳細伝票一覧へ','archive-ledger-list',{tone:'quiet'})}${back}${reload}${prev}${more}</div>`;
 }
 
@@ -120,8 +120,8 @@ function renderPeriod(modal,{escape,yen,button}){
     <p>日別ページ ${page+1} / ${Math.ceil(result.days/30)}</p><div class="actions">${page?button('前の30日','archive-period-prev',{tone:'quiet'}):''}${(page+1)*30<result.days?button('次の30日','archive-period-next',{tone:'quiet'}):''}</div>`:'<p class="notice">対象の確定済み営業日がありません。売上が0円だったという意味ではありません。</p>'}</section>`;
 }
 
-export function renderArchiveHistory(modal,{escape,yen,button,registerCorrection,cashCorrection,paymentCorrection}){
-  if(modal.ledger)return renderLedger(modal,{escape,yen,button,registerCorrection,cashCorrection,paymentCorrection});
+export function renderArchiveHistory(modal,{escape,yen,button,registerCorrection,cashCorrection,paymentCorrection,receiptOptions=(actions)=>actions}){
+  if(modal.ledger)return renderLedger(modal,{escape,yen,button,registerCorrection,cashCorrection,paymentCorrection,receiptOptions});
   const result=modal.result;
   const money=value=>value==null?'—':yen(value);
   const count=value=>value==null?'—':escape(value);

@@ -649,7 +649,16 @@
     :where(html[data-theme="dark"]) .workspace-menu { background: #1e304a; }
   }
   /* ticket-history.css */
-  :where(html[data-theme="dark"]) .np-history-form, :where(html[data-theme="dark"]) .np-history-results { background: var(--panel); }
+  :where(html[data-theme="dark"]) .np-history { color: var(--np-ink, var(--text)); }
+  :where(html[data-theme="dark"]) .np-history-form, :where(html[data-theme="dark"]) .np-history-results { background: var(--np-surface, var(--panel)); }
+  :where(html[data-theme="dark"]) .np-history-date [aria-pressed="true"] { background: var(--np-brand-soft); color: var(--np-brand); border-color: var(--np-brand-line); }
+  :where(html[data-theme="dark"]) .np-history-options summary { background: var(--np-raised); color: var(--np-ink); }
+  :where(html[data-theme="dark"]) .np-history-summary span { color: var(--np-subtle); }
+  :where(html[data-theme="dark"]) .np-history-totals { color: var(--np-subtle); }
+  :where(html[data-theme="dark"]) .np-history-row { background: transparent; color: var(--np-ink); }
+  :where(html[data-theme="dark"]) .np-history-row:hover { background: var(--np-raised); }
+  :where(html[data-theme="dark"]) .np-history-row-main span { color: var(--np-subtle); }
+  :where(html[data-theme="dark"]) .np-history-row > .icon { color: var(--np-subtle); }
   :where(html[data-theme="dark"]) .np-history-note { color: var(--muted); }
   :where(html[data-theme="dark"]) .np-history-table th { color: var(--muted); }
   :where(html[data-theme="dark"]) .np-history-link { border-color: transparent; background: #29243d; color: #d5c9ff; }

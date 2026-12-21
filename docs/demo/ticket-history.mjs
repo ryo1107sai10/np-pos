@@ -1,25 +1,27 @@
 import { encodeCsv } from './csv-file.mjs';
 import { isAssignedCustomer } from './customers.mjs';
 import { getTableLabel, getTicketTableLabels, quote } from './engine.mjs';
-import { getReportPeriod } from './report-period.mjs';
+import { getReportDay, getReportPeriod, isReportDate } from './report-period.mjs';
 
 const methods = { cash:'現金', card:'カード', qr:'QR決済' };
 const statuses = { paid:'会計済み', departed:'退店済み', cancelled:'会計取消', void:'伝票取消' };
 const time = new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const pageSize = 30;
 let remembered;
 
-function defaults(state, {workspaceId,role}) {
-  if (remembered && remembered.workspaceId === workspaceId && remembered.role === role && remembered.date === state.day.date) return remembered.filters;
-  return { start:`${state.day.date.slice(0,7)}-01`,end:state.day.date,payment:[],status:'',query:'',tableId:'' };
+function defaults(state, {workspaceId,role,scoped}) {
+  if (remembered?.workspaceId === workspaceId && remembered?.role === role && remembered?.date === state.day.date
+    && remembered?.scoped === scoped) return remembered.filters;
+  return { start:state.day.date,end:state.day.date,payment:[],status:'',query:'',tableId:'' };
 }
 
 export function selectTicketHistoryTable(state, {workspaceId,role}, tableId) {
   const {date} = state.day;
-  remembered = {workspaceId,role,date,filters:{start:`${date.slice(0,7)}-01`,end:date,payment:[],status:'',query:'',tableId}};
+  remembered = {workspaceId,role,date,scoped:false,filters:{start:`${date.slice(0,7)}-01`,end:date,payment:[],status:'',query:'',tableId}};
 }
 
 function normalize(value) {
-  return String(value).normalize('NFKC').toLowerCase().replace(/\s/gu,'');
+  return String(value).normalize('NFKC').toLowerCase().replace(/\s/gu,'').replace(/[‐‑–−]/gu,'-');
 }
 
 function paymentKinds(ticket) {
@@ -31,9 +33,9 @@ function makeRow(state, date, ticket, canViewCustomer, tableId, cancelled) {
   const status = cancelled ? 'cancelled' : ticket.status;
   let at = cancelled?.at ?? ticket.voidedAt ?? ticket.settledAt ?? ticket.createdAt;
   let tableLabels = getTicketTableLabels(state,ticket);
+  const visitedTables = new Set([...(ticket.tableHistory ?? []).map(({tableId}) => tableId), ...ticket.tableIds]);
   if (tableId) {
     const assignments = ticket.tableHistory ?? [];
-    const visitedTables = new Set([...assignments.map((entry) => entry.tableId), ...ticket.tableIds]);
     if (!visitedTables.has(tableId)) return null;
     const firstUse = assignments.find((entry) => entry.tableId === tableId && Number.isFinite(entry.attachedAt));
     at = firstUse?.attachedAt ?? ticket.createdAt;
@@ -42,34 +44,41 @@ function makeRow(state, date, ticket, canViewCustomer, tableId, cancelled) {
   return {
     id:cancelled?.id ?? ticket.id, number:ticket.number, date, at,
     time:Number.isFinite(at) ? time.format(at) : '', status, mergedInto:ticket.mergedInto,
-    room:tableLabels.join('・'), customer:canViewCustomer(ticket) && typeof ticket.customer === 'string' ? ticket.customer : '',
+    room:tableLabels.join('・'), tableSearch:[...visitedTables].map((id) => getTableLabel(state,id)), customer:canViewCustomer(ticket) && typeof ticket.customer === 'string' ? ticket.customer : '',
     guests:ticket.admittedGuests ?? ticket.guests,
     methods:paymentKinds(ticket),
     total:status === 'void' ? null : ticket.settlement?.total ?? quote({...state,tickets:[ticket]},ticket.id).total,
   };
 }
 
-export function getTicketHistory(state, filters, { role,workspaceId } = {}) {
-  const period = getReportPeriod(state,{...filters,mode:'range'});
-  if (!period.valid) return { rows:[], total:0, count:0, error:period.error };
+export function getTicketHistory(state, filters, { role, workspaceId, scoped = false, todayTickets } = {}) {
+  const {start,end} = filters;
+  const empty = {rows:[],total:0,count:0,guests:0};
+  if (!isReportDate(start) || !isReportDate(end) || start > end)
+    return {...empty,error:'開始日と終了日を、日付の順に指定してください。'};
+  if (scoped && (start !== state.day.date || end !== state.day.date || !todayTickets)) return {...empty,unavailable:true};
+  const days = scoped ? [{date:start,settledTickets:todayTickets,tickets:[]}]
+    : start === end ? [getReportDay(state,start)].filter(Boolean) : getReportPeriod(state,{start,end,mode:'range'}).days;
   const demoManager = !workspaceId && role === 'manager';
   const assigned = demoManager ? new Set((state.customers ?? [])
     .filter((customer) => isAssignedCustomer(state,customer,'demo-manager')).map(({id}) => id)) : null;
   const canViewCustomer = (ticket) => !assigned || assigned.has(ticket.customerId) || ticket.seatedByUid === 'demo-manager';
-  const rows = period.days.flatMap(({date,settledTickets,tickets}) => [
+  const rows = days.flatMap(({date,settledTickets,tickets}) => [
     ...settledTickets.map((ticket) => makeRow(state,date,ticket,canViewCustomer,filters.tableId)),
     ...tickets.filter(({status}) => status === 'void').map((ticket) => makeRow(state,date,ticket,canViewCustomer,filters.tableId)),
   ]);
-  for (const cancellation of state.cancelledSettlements ?? []) {
-    if (cancellation.date >= period.start && cancellation.date <= period.end && cancellation.receipt) {
+  for (const cancellation of scoped ? [] : state.cancelledSettlements ?? []) {
+    if (cancellation.date >= start && cancellation.date <= end && cancellation.receipt) {
       rows.push(makeRow(state,cancellation.date,cancellation.receipt,canViewCustomer,filters.tableId,cancellation));
     }
   }
   const query = normalize(filters.query ?? '');
+  const numberQuery = /^(?:no\.?|#)0*(\d+)$/u.exec(query)?.[1];
   const payments = Array.isArray(filters.payment) ? filters.payment : filters.payment ? [filters.payment] : [];
   const filtered = rows.filter((row) => row && (!filters.status || row.status === filters.status)
     && (!payments.length || row.methods.some((method) => payments.includes(method)))
-    && (!query || [row.customer,row.room,`No.${row.number}`].some((value) => normalize(value).includes(query))));
+    && (!query || (numberQuery ? String(row.number) === numberQuery
+      : [row.customer,row.room,`No.${row.number}`,...row.tableSearch].some((value) => normalize(value).includes(query)))));
   filtered.sort((a,b) => b.date.localeCompare(a.date) || (b.at ?? 0) - (a.at ?? 0) || b.number - a.number);
   const settled = filtered.filter(({status}) => status === 'paid' || status === 'departed');
   const total = settled.reduce((sum,row) => sum + row.total,0);
@@ -83,59 +92,77 @@ function options(dictionary, selected, allLabel) {
     `<option value="${value}"${selected === value ? ' selected' : ''}>${label}</option>`).join('')}`;
 }
 
-function renderRows(result, api) {
-  const { escape, icon, yen } = api;
+function renderRows(result, filters, state, api, page = 0) {
+  const {escape, icon, yen, scoped, button} = api;
   if (result.error) return `<p class="np-history-message" role="alert">${escape(result.error)}</p>`;
-  const dateHeading = result.tableId ? '営業日・使用開始' : '営業日';
-  const rows = result.rows.map((row) => {
+  const isToday = filters.start === state.day.date && filters.end === state.day.date;
+  const range = filters.start === filters.end ? escape(filters.start) : `${escape(filters.start)} 〜 ${escape(filters.end)}`;
+  const title = `<div class="np-history-summary"><h2>${isToday ? '今日の伝票' : '検索結果'}</h2><span>${range}</span></div>`;
+  if (result.unavailable) return title + `<div class="np-history-message">
+    <p>${isToday ? '本営業日の伝票一覧を取得できません。' : '過去の営業日は締め済み台帳をご確認ください。'}</p>
+    ${isToday && api.completedArchive ? button?.('本日完了伝票の明細','archive-open-completed',{glyph:'ticket',tone:'secondary'}) ?? '' : ''}</div>`;
+  const rows = result.rows.slice(page * pageSize, (page + 1) * pageSize).map((row) => {
     const {status,id,number,date,time:clock,room,customer,guests,methods:kinds,total} = row;
-    const restore = status === 'void' && !row.mergedInto && api.role === 'admin' && date === api.currentOpenDate;
-    const detail = status === 'void' ? restore
-      ? `<button type="button" class="np-history-link" data-action="reopen-ticket" data-id="${escape(id)}">No. ${escape(number)} を復元</button>`
-      : `<button class="np-history-link" type="button" data-action="history-receipt"
-          data-id="${escape(id)}" data-date="${escape(date)}" aria-label="取消済みの伝票 No. ${escape(number)}">
-          No. ${escape(number)} ${icon('chevron-right',15)}</button>`
-      : `<button class="np-history-link" type="button" data-action="${status === 'cancelled' ? 'cancelled-receipt' : 'history-receipt'}"
-          data-id="${escape(id)}" data-date="${escape(date)}" aria-label="${status === 'cancelled' ? '会計取消' : '会計内容'} No. ${escape(number)} ${escape(date)}">
-          No. ${escape(number)} ${icon('chevron-right',15)}</button>`;
-    return `<tr>
-      <td data-label="${dateHeading}">${escape(date)} ${escape(clock)}</td>
-      <td data-label="伝票">${detail}</td><td data-label="卓・人数">${escape(room || '—')}${Number.isFinite(guests) ? ` · ${guests}名` : ''}</td>
-      <td data-label="顧客">${escape(customer || '—')}</td><td data-label="支払方法">${kinds.map((method) => methods[method]).join('・') || '—'}</td>
-      <td data-label="状態"><span class="np-history-status${status === 'cancelled' || status === 'void' ? ' np-history-status-cancelled' : ''}">${row.mergedInto?'統合済み':statuses[status]}</span></td>
-      <td data-label="税込金額" class="np-history-amount">${total == null ? '—' : yen(total)}</td>
-    </tr>`;
+    const action = status === 'cancelled' ? 'cancelled-receipt' : scoped ? 'scope-today-receipt' : 'history-receipt';
+    const label = status === 'void' ? '取消済みの伝票' : status === 'cancelled' ? '会計取消' : '会計内容';
+    const context = [customer,Number.isFinite(guests) ? `${guests}名` : '',kinds.map((method) => methods[method]).join('・')].filter(Boolean);
+    return `<li><button type="button" class="np-history-row" data-action="${action}" data-id="${escape(id)}" data-date="${escape(date)}"
+      aria-label="${label} No. ${escape(number)}${status === 'void' ? '' : ` ${escape(date)}`}">
+      <span class="np-history-row-main"><strong>${escape(room || '卓未設定')}</strong><span>No. ${escape(number)} · ${isToday ? '' : `${escape(date)} `}${escape(clock)}</span>
+        ${context.length ? `<span>${escape(context.join(' · '))}</span>` : ''}</span>
+      <span class="np-history-row-end"><span class="np-history-status${status === 'cancelled' || status === 'void' ? ' np-history-status-cancelled' : ''}">${row.mergedInto?'統合済み':statuses[status]}</span>
+        <strong class="np-history-amount">${total == null ? '—' : yen(total)}</strong></span>
+      ${icon('chevron-right',16)}</button></li>`;
   });
-  return `<div class="np-history-summary"><p role="status"><strong>${result.rows.length}件</strong>表示
-    <span>確定売上 ${yen(result.total)}（${result.count}組・${result.guests}名）</span>
-    <span>客単価 ${result.averageSpend == null ? '—' : yen(result.averageSpend)}</span></p>
-      <button type="button" class="btn btn-secondary" data-history-export${rows.length ? '' : ' disabled'}>CSVを出力</button></div>
-    ${result.tableId && rows.length ? `<p class="np-history-note">金額と人数は伝票全体の値です。卓移動・連結で同じ伝票が別の卓の履歴にも表示されます。</p>` : ''}
-    ${rows.length ? `<table class="np-history-table"><thead><tr>${[dateHeading,'伝票','卓・人数','顧客','支払方法','状態','税込金額'].map((label) => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`
-      : '<p class="np-history-message">条件に一致する伝票がありません。</p>'}`;
+  const pageCount = Math.ceil(result.rows.length / pageSize);
+  return `${title}<p class="np-history-totals" role="status"><strong>${result.rows.length}件</strong>${result.rows.length ? `<span>確定売上 ${yen(result.total)}（${result.count}組・${result.guests}名）</span>
+    <span>客単価 ${result.averageSpend == null ? '—' : yen(result.averageSpend)}</span>` : ''}</p>
+    ${result.tableId && rows.length ? '<p class="np-history-note">金額と人数は伝票全体の値です。卓移動・連結で同じ伝票が別の卓の履歴にも表示されます。</p>' : ''}
+    ${rows.length ? `<ul class="np-history-list">${rows.join('')}</ul>` : '<p class="np-history-message">条件に一致する伝票がありません。</p>'}
+    ${pageCount > 1 ? `<div class="np-history-pagination" aria-label="伝票のページ">
+      <button type="button" class="btn" data-history-page="${page - 1}"${page === 0 ? ' disabled' : ''}>前の30件</button>
+      <span>${page + 1} / ${pageCount}</span>
+      <button type="button" class="btn" data-history-page="${page + 1}"${page + 1 === pageCount ? ' disabled' : ''}>次の30件</button></div>` : ''}`;
 }
 
 export function renderTicketHistory(state, api) {
-  api = {...api,currentOpenDate:state.day.status === 'open' ? state.day.date : null};
   const filters = defaults(state,api);
-  const { escape } = api;
+  const { escape,icon,button,scoped } = api;
   const tableOptions = [...state.tables, ...(state.archivedTables ?? [])].map((table,index) => {
     const details = [table.area,index >= state.tables.length ? '削除済み' : ''].filter(Boolean).join('・');
     return `<option value="${escape(table.id)}"${filters.tableId === table.id ? ' selected' : ''}>${escape(table.name + (details ? `（${details}）` : ''))}</option>`;
   }).join('');
+  const result = getTicketHistory(state,filters,api);
+  const isToday = filters.start === state.day.date && filters.end === state.day.date;
+  const archive = button?.('締め済み履歴を分割表示','archive-open',{glyph:'calendar'}) ?? '';
+  const printHistory = button?.('印刷結果管理','print-history',{glyph:'printer'}) ?? '';
   return `<section class="np-history" aria-label="伝票履歴">
     <form class="np-history-form" aria-label="伝票履歴を絞り込む">
-      <label class="field"><span>開始日</span><input type="date" name="start" value="${escape(filters.start)}" required></label>
-      <label class="field"><span>終了日</span><input type="date" name="end" value="${escape(filters.end)}" required></label>
-      <label class="field"><span>卓</span><select name="tableId"><option value="">すべての卓</option>${tableOptions}</select></label>
-      <fieldset class="choices"><legend>支払方法（複数可）</legend><div class="payment-filter">
-        ${Object.entries(methods).map(([method,label])=>`<label class="inline-check"><input type="checkbox" name="payment"
-          value="${method}"${filters.payment.includes(method) ? ' checked' : ''}>${label}</label>`).join('')}</div></fieldset>
-      <label class="field"><span>状態</span><select name="status">${options(statuses,filters.status,'すべて')}</select></label>
-      <label class="field np-history-query"><span>顧客名・卓・伝票番号</span><input type="search" name="query" maxlength="100" value="${escape(filters.query)}" placeholder="例　A-03"></label>
-      <button type="submit" class="btn btn-primary">検索</button>
+      <div class="np-history-search">
+        <label class="field"><span class="sr-only">卓名・伝票番号・顧客名</span><input type="search" name="query" maxlength="100"
+          value="${escape(filters.query)}" placeholder="卓名・伝票番号・顧客名" autocomplete="off"></label>
+        <button type="submit" class="btn btn-primary">検索</button>
+      </div>
+      <div class="np-history-date">
+        <label class="field"><span>営業日</span><input type="date" name="start" value="${escape(filters.start)}" required${scoped ? ` max="${escape(state.day.date)}"` : ''}></label>
+        <button type="button" class="btn btn-secondary" data-history-today aria-pressed="${isToday}">今日</button>
+        <details class="np-history-options"${filters.end !== filters.start || filters.tableId || filters.status || filters.payment.length ? ' open' : ''}>
+          <summary>絞り込み${icon('chevron-down',16)}</summary>
+          <div class="np-history-options-body">
+            ${scoped ? '' : `<label class="field"><span>終了日（期間指定）</span><input type="date" name="end" value="${filters.end === filters.start ? '' : escape(filters.end)}"></label>`}
+            <label class="field"><span>卓</span><select name="tableId"><option value="">すべての卓</option>${tableOptions}</select></label>
+            <label class="field"><span>状態</span><select name="status">${options(scoped ? {paid:statuses.paid,departed:statuses.departed} : statuses,filters.status,'すべて')}</select></label>
+            <fieldset class="choices"><legend>支払方法（複数可）</legend><div class="payment-filter">
+              ${Object.entries(methods).map(([method,label])=>`<label class="inline-check"><input type="checkbox" name="payment"
+                value="${method}"${filters.payment.includes(method) ? ' checked' : ''}>${label}</label>`).join('')}</div></fieldset>
+            <div class="np-history-tools"><button type="button" class="btn btn-secondary" data-history-export${result.rows.length ? '' : ' disabled'}>CSVを出力</button>
+              ${printHistory}</div>
+          </div>
+        </details>
+      </div>
     </form>
-    <div class="np-history-results">${renderRows(getTicketHistory(state,filters,api),api)}</div>
+    <section class="np-history-results" aria-label="伝票の一覧" tabindex="-1">${renderRows(result,filters,state,api)}</section>
+    ${archive ? `<div class="np-history-tools">${archive}</div>` : ''}
   </section>`;
 }
 
@@ -146,21 +173,42 @@ export function buildTicketHistoryCsv(result) {
 }
 
 export function bindTicketHistory(root, state, api) {
-  api = {...api,currentOpenDate:state.day.status === 'open' ? state.day.date : null};
   const history = root.querySelector('.np-history');
   if (!history) return;
   const form = history.querySelector('form');
+  const results = history.querySelector('.np-history-results');
+  const today = form.querySelector('[data-history-today]');
+  const exportButton = form.querySelector('[data-history-export]');
   let filters = defaults(state,api);
   let result;
-  form.addEventListener('submit',(event) => {
-    event.preventDefault();
+  function search() {
     const data = new FormData(form);
-    filters = {...Object.fromEntries(data),payment:data.getAll('payment')};
-    remembered = { workspaceId:api.workspaceId,role:api.role,date:state.day.date,filters };
+    filters = {...Object.fromEntries(data),end:data.get('end') || data.get('start'),payment:data.getAll('payment')};
+    remembered = {workspaceId:api.workspaceId,role:api.role,date:state.day.date,scoped:api.scoped,filters};
     result = getTicketHistory(state,filters,api);
-    history.querySelector('.np-history-results').innerHTML = renderRows(result,api);
+    results.innerHTML = renderRows(result,filters,state,api);
+    today.setAttribute('aria-pressed',String(filters.start === state.day.date && filters.end === state.day.date));
+    exportButton.disabled = !result.rows.length;
+  }
+  form.addEventListener('submit',(event) => {event.preventDefault();search();});
+  form.addEventListener('change',(event) => {
+    if (event.target.name && event.target.name !== 'query' && form.checkValidity()) search();
   });
   history.addEventListener('click',(event) => {
+    if (event.target.closest('[data-history-today]')) {
+      form.elements.start.value = state.day.date;
+      if (form.elements.end) form.elements.end.value = '';
+      search();
+      return;
+    }
+    const page = event.target.closest('[data-history-page]');
+    if (page && !page.disabled) {
+      result ??= getTicketHistory(state,filters,api);
+      results.innerHTML = renderRows(result,filters,state,api,Number(page.dataset.historyPage));
+      results.focus();
+      results.scrollIntoView({block:'start'});
+      return;
+    }
     if (!event.target.closest('[data-history-export]')) return;
     result ??= getTicketHistory(state,filters,api);
     if (!result.rows.length) return;

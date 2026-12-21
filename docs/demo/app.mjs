@@ -578,6 +578,7 @@ function canOpenPage(key) {
   if(cloudState?.liveScope){
     if(!['admin','manager','staff'].includes(role))return false;
     if(key==='floor')return true;
+    if(key==='tickets')return role!=='staff'&&Boolean(cloudState.liveScope.todayReport)&&roleAllowsPage(state,role,key,currentProfileId());
     if(key==='kitchen')return roleGroupAllowed(state,role,'orders')&&roleAllowsPage(state,role,key);
     if(key==='stock')return roleGroupAllowed(state,role,'inventory')&&roleAllowsPage(state,role,key);
     if(key==='payroll')return !cloudState.liveScope.omittedFields?.includes('work-schedule.history')&&!cloudState.liveScope.omittedFields?.includes('attendance.history')&&!cloudState.liveScope.omittedFields?.includes('payroll.records.history')&&role==='admin'&&scopedCastPayrollAvailable(cloudState.liveScope)&&roleAllowsPage(state,role,key);
@@ -927,13 +928,11 @@ function renderTop() {
     cashReportInterval.mode === 'day' && (!cashReportInterval.date || cashReportInterval.date === state.day.date));
   const date = prettyDate.format(new Date(`${state.day.date}T12:00:00+09:00`));
   return `<div class="workspace-top"><div class="workspace-top-leading">${renderWorkspaceMenuTrigger()}<div class="open-meta"><span class="workspace-store">${icon('store',15)}<span class="store-label">${escape(cloudState.store?.name ?? '銀座店')}</span><span class="mobile-wordmark"><img src="np-pos.svg" width="20" height="20" alt="">NP POS</span></span><span class="meta-sep"></span><span class="business-date">${icon('calendar',15)}<span>${date} 営業日</span></span></div></div><div class="workspace-time"><span class="live ${isOpen ? '' : 'closed'}"><span class="dot"></span>${isOpen ? '営業中' : '営業時間外'}</span><span class="meta-sep"></span><time id="workspace-time">${dateTime.format(Date.now())}</time><span>JST</span></div></div>
-    <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div>${page === 'reports' ? '' : `<div class="actions">
+    <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div>${['reports','tickets'].includes(page) ? '' : `<div class="actions">
     ${page === 'floor' ? renderFloorActions(isOpen) : ''}
     ${isOpen && activeCashReport ? button('閉店処理','close',{glyph:'checkout'}) : ''}
     ${page==='commission'?button('期間別歩合','commission-campaigns',{glyph:'settings'}):''}
-    ${page==='tickets'?button('締め済み履歴を分割表示','archive-open',{glyph:'calendar'}):''}
     ${page==='cash'&&!cloudState.liveScope?button('締め済み期間集計','archive-open-period',{glyph:'calendar'}):''}
-    ${page==='tickets'?button('印刷結果管理','print-history',{glyph:'printer'}):''}
     ${page==='cash'?button('決済明細照合','merchant-open',{glyph:'wallet'}):''}
     ${page === 'stock' ? button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'}) + button('発注・仕入先','procurement',{glyph:'box'}) + button('品目設定', 'stock-settings', { glyph: 'settings' }) : ''}${demoPractice || page==='floor' ? '' : renderCloudEntry(cloudModel(), {escape, icon})}</div>`}</header>`;
 }
@@ -1140,15 +1139,33 @@ function settledCorrectionActions(ticket) {
   return customer + companions + payment + contents;
 }
 
+function historyReceiptOptions(actions) {
+  return page === 'tickets' && actions ? `<details class="report-options receipt-options">
+    <summary>その他${icon('chevron-down',16)}</summary><div class="report-options-body">${actions}</div></details>` : actions;
+}
+
 function receiptActions(ticket, date) {
   if (!['paid','departed'].includes(ticket.status)) return '';
+  const historyView = page === 'tickets';
   const hasTender = getPrintTenderReceived(ticket) > 0;
-  const prints = `<div class="ops-actions">${printButton(ticket,date,'receipt','レシートを印刷',{tone:'secondary'})}
-    ${printButton(ticket,date,'invoice','領収書を印刷',{disabled:!hasTender})}${settledCorrectionActions(ticket)}</div>
-    ${hasTender ? '' : '<p class="field-help">領収書は、この会計で受け取った金額がある場合に発行できます。</p>'}${individualReceiptActions(ticket,date)}${currentRole()==='admin'&&ticket.terminalPlanId?renderTerminalReceipt(getTerminalPlan(state,ticket.terminalPlanId),{escape,yen}):''}`;
-  if (currentRole() !== 'admin'||cloudState.liveScope&&(state.day.status!=='open'||ticket.terminalPlanId||ticketHasReceivable(state,ticket)||!state.tickets.some(row=>row.id===ticket.id))) return prints;
+  const printLabel = (kind,name) => historyView && getPrintDocuments(state,ticket,date,kind).length
+    ? `${name}を再印刷` : `${name}を印刷`;
+  const prints = printButton(ticket,date,'receipt',printLabel('receipt','レシート'),{tone:'secondary'})
+    + printButton(ticket,date,'invoice',printLabel('invoice','領収書'),{disabled:!hasTender});
+  const individual = individualReceiptActions(ticket,date);
+  const corrections = settledCorrectionActions(ticket);
+  const audit = ticketAuditButton(ticket,date);
+  const terminal = currentRole()==='admin'&&ticket.terminalPlanId ? renderTerminalReceipt(getTerminalPlan(state,ticket.terminalPlanId),{escape,yen}) : '';
+  const printHint = prints && !hasTender ? '<p class="field-help">領収書は、この会計で受け取った金額がある場合に発行できます。</p>' : '';
+  const controls = (refunds = '') => historyView ? historyReceiptOptions(
+    otherActionGroup('印刷',prints) + printHint + individual + otherActionGroup('訂正',corrections)
+    + otherActionGroup('返金・取消',refunds) + otherActionGroup('履歴',audit)
+  ) : `<div class="ops-actions">${prints}${corrections}</div>${printHint}${individual}${terminal}
+    ${refunds ? `<div class="ops-actions">${refunds}</div>` : ''}${audit}`;
+  const includeTerminal = historyView ? terminal : '';
+  if (currentRole() !== 'admin'||cloudState.liveScope&&(state.day.status!=='open'||ticket.terminalPlanId||ticketHasReceivable(state,ticket)||!state.tickets.some(row=>row.id===ticket.id))) return controls() + includeTerminal;
   if (state.receivables?.some((entry) => entry.ticketId === ticket.id && entry.cancelledAt == null && entry.collections.length)) {
-    return prints;
+    return controls() + includeTerminal;
   }
   const refunds=partialRefundsFor(state,ticket.id);
   const history=refunds.map(row=>`<p class="field-help">${escape(row.refundDate)} 部分返金${row.quantityChange?` ${row.quantityChange.refundQuantity}点（残り ${row.quantityChange.remainingQuantity}点）`:''} ${Object.entries(row.refundPayments).filter(([,amount])=>amount>0).map(([method,amount])=>`${escape(tenderMethods[method])} ${yen(amount)}`).join('・')} ・ ${escape(row.reason)}</p>`+
@@ -1157,7 +1174,8 @@ function receiptActions(ticket, date) {
     (row.paymentChange?.reductions?.length?`<details class="field-help"><summary>元決済・返金明細</summary><ul>${row.paymentChange.reductions.map(reduction=>{const before=row.paymentChange.before.find(payment=>payment.id===reduction.paymentId);return `<li>${escape(tenderMethods[reduction.method])}${before?.brandName?` ${escape(before.brandName)}`:''} ${yen(before?.amount??0)} → ${yen((before?.amount??0)-reduction.amount)}（返金 ${yen(reduction.amount)}${reduction.baseAmount!==undefined?`：元本 ${yen(reduction.baseAmount)}・加算 ${yen(reduction.feeAmount)}`:''}）<br>決済ID ${escape(reduction.paymentId)}${row.paymentChange.terminalEvidence?.find(item=>item.paymentId===reduction.paymentId)?.reference?` / 端末確認 ${escape(row.paymentChange.terminalEvidence.find(item=>item.paymentId===reduction.paymentId).reference)}`:''}</li>`;}).join('')}</ul></details>`:'')).join('');
   const partial=state.day.status==='open' ? button('部分返金','partial-refund',{id:ticket.id,glyph:'wallet',tone:'quiet'}) : '';
   const projectedReceipt=cloudState.liveScope?.omittedFields?.includes('tickets.legacy-details')&&state.tickets.some(row=>row.id===ticket.id&&row.npTargetStub!==true);
-  return prints + `<div class="ops-actions">${partial}${refunds.length||projectedReceipt ? '' : button('会計を取り消す','cancel-settlement',{id:ticket.id,glyph:'x',tone:'danger'})}</div>${history}
+  const cancel = refunds.length||projectedReceipt ? '' : button('会計を取り消す','cancel-settlement',{id:ticket.id,glyph:'x',tone:'danger'});
+  return controls(partial+cancel) + includeTerminal + `${history}
     ${refunds.length ? '<p class="field-help">部分返金済み：全額取消や帳簿上の金額・支払方法の訂正はできません。</p>' : ''}`;
 }
 
@@ -1369,6 +1387,13 @@ function operationLinks() {
       data:page === key ? 'aria-current="page"' : ''})).join('');
 }
 
+function ticketHistoryUI() {
+  const scope = cloudState.liveScope;
+  return {escape,icon,yen,button,role:currentRole(),workspaceId:cloudState.store?.id,scoped:Boolean(scope),
+    todayTickets:scope ? scopedTodayReceipts(state,scope.todayReport) : undefined,
+    completedArchive:scope?.omittedFields?.includes('tickets.completed-history')};
+}
+
 function renderOperationsNav() {
   if (!['cash','customers'].includes(page)) return '';
   const links = operationLinks();
@@ -1467,9 +1492,10 @@ function render({ preserveFocus = false } = {}) {
   const scopeBanner=cloudState.liveScope?`<section class="panel" aria-label="営業限定モード"><h3>営業限定モード（履歴は分割取得）</h3><p>営業に必要な最新データを取得しています。対応操作はオンラインで確定できます。締め済み履歴は保持されています。${cloudState.liveScope.omittedFields?.includes('masters.active-extra')?' 有効マスターの追加詳細はID別に取得します。':''}${cloudState.liveScope.omittedFields?.includes('settings.legacy-details')?' 共通設定の旧拡張項目は個別閲覧から確認できます。':''}${cloudState.liveScope.omittedFields?.includes('settings.rule-history')?' 料金・歩合は適用中の設定だけを取得します。以前の版と予約の取消は、料金・歩合設定の個別閲覧をご利用ください。':''}${cloudState.liveScope.omittedFields?.includes('movements')?' 入出庫履歴も独立台帳に保存し、必要なページだけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('cashMovements.history')?' 入出金履歴は営業日単位で取得しています。':''}${cloudState.liveScope.omittedFields?.includes('attendance.history')?' 勤怠は直近・未退勤・確認待ちのみ表示し、履歴の検索と訂正・対象月の給与試算は業務台帳の個別閲覧から行います。':''}${cloudState.liveScope.omittedFields?.includes('masters.archived-details')?' 退役マスターの詳細は対象IDごとに取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.active-details')?' 利用中の卓一覧は要約表示し、選択した伝票の明細だけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.completed-history')?' 退店済み伝票は全件取得せず、売上・決済・レジ残高を独立集計しています。管理者は業務台帳の「本日完了伝票一覧」から明細を選択できます。':''}${cloudState.liveScope.omittedFields?.includes('tickets.closed-cache')?' 締め済みの大容量伝票を別保存しています。履歴から個別に確認でき、開店すると通常営業を再開できます。閉店伝票の一括取得が必要な変更は制限しています。':''}${cloudState.liveScope.omittedFields?.includes('work-schedule.history')?' 日別勤務集計と過去・将来のシフトは業務台帳で対象日を指定して取得できます。':''}${cloudState.liveScope.omittedFields?.includes('payroll.records.history')?' 給与履歴は全件取得せず、締め済み履歴の「業務台帳の個別閲覧」から対象者・月の閲覧と下書き・確定ができます。一部の履歴全量を必要とする操作は制限されます。':''}</p>
     ${cloudState.status==='synced'?'<p class="form-hint">端末PINを設定すると、通信断の際に通常注文を送信待ちとして保持できます。</p>':`<p class="notice" role="status">表示は最後に取得した保存版です。${cloudState.scopedOfflineReady&&navigator.onLine===false?'通常注文のみ送信待ちに保存できます。売上・在庫・会計の確定は再接続後です。':'同期が完了するまで営業操作はできません。'}</p>`}
     ${cloudState.coldOffline?'':`<div class="actions">${page==='floor'&&canOpenPage('reports')?button('本営業日の日報','navigate',{id:'reports',glyph:'chart',tone:'primary'}):''}${button('締め済み履歴を分割表示','archive-open',{glyph:'history'})}${page==='floor'?button('締め済み期間集計','archive-open-period',{glyph:'calendar',tone:'primary'}):''}${currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.liveScope?.omittedFields?.includes('payroll.records.history')?button('日付指定の給与集計','archive-payroll-range-open',{glyph:'calendar'}):''}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'})}</div>`}</section>`:'';
-  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + (page === 'reports' ? '' : scopeBanner) + offlineRestartNotice();
+  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + (['reports','tickets'].includes(page) ? '' : scopeBanner) + offlineRestartNotice();
   let floorNotices = [];
   let visitEndNotices = [];
+  const historyUI = page === 'tickets' && hasWorkspace() ? ticketHistoryUI() : null;
   let content;
   if(cloudState.store&&cloudState.historyReadOnly){
     content=`<header class="page-head"><div><h1>締め済み履歴の分割閲覧</h1><p>過去の履歴と営業データの保護</p></div><div class="actions">${renderWorkspaceMenuTrigger()}${renderCloudEntry(model,{escape,icon})}</div></header>${banner}<section class="panel"><h2>履歴の閲覧専用</h2><p class="notice">営業データの全体を取得できません。通常の売上集計・注文・会計を表示・確定しません。履歴は削除せず、店舗管理者へご確認ください。</p>${currentRole()==='admin'?`<p>締め済みの営業日・伝票・明細をサーバーから分割して確認できます。</p><div class="actions">${button('締め済み履歴を分割表示','archive-open',{glyph:'calendar',tone:'primary'})}${button('締め済み期間集計','archive-open-period',{glyph:'calendar'})}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history',tone:'secondary'})}${button('再取得','cloud-sync-retry',{glyph:'refresh',tone:'quiet'})}</div>`:'<p>店舗管理者は締め済みの履歴を確認できます。</p>'}</section>`;
@@ -1515,7 +1541,7 @@ function render({ preserveFocus = false } = {}) {
     else if(page==='profit')view=renderProfitAnalysis(state,profitMonth||state.day.date.slice(0,7),{escape,yen,button});
     else if(page==='operational-alerts')view=renderOperationalAlerts(state,{escape,button});
     else if (page === 'kitchen') view=renderKitchenBoard(state,{escape,button,canEdit:permittedAction('kitchen-stage'),now});
-    else if (page === 'tickets') view = renderTicketHistory(state,{escape,icon,yen,role:currentRole(),workspaceId:cloudState.store?.id});
+    else if (page === 'tickets') view = renderTicketHistory(state,historyUI);
     else if (page === 'analytics' || page === 'product-sales') view = renderAnalytics(page,state,{escape,icon,yen,range:analyticsRange,laborReport,
       canViewCost:currentRoleAllows('inventory'),includeCustomers:currentRole()==='admin'});
     else if (page === 'payroll') {
@@ -1552,7 +1578,7 @@ function render({ preserveFocus = false } = {}) {
       if (page === 'analytics' || filters.valid) view += renderLaborHighlights(state,filters,{escape,icon,yen,report:laborReport});
     }
     const practice = demoPractice ? renderPracticeProgress(getPracticeStatus(state),{button,escape,icon}) : '';
-    content = renderTop() + banner + practice + renderOperationsNav() + view;
+    content = renderTop() + banner + practice + renderOperationsNav() + view + (page === 'tickets' ? scopeBanner : '');
   }
   app.innerHTML = `<div class="shell">${renderSide()}<main class="workspace" id="workspace" data-page="${escape(page)}" tabindex="-1">${content}</main></div>`;
   fitDetailViewport();
@@ -1561,7 +1587,7 @@ function render({ preserveFocus = false } = {}) {
     if((selector==='.detail-inner'||selector==='.ticket-lines')&&previousTicket!==newTicket)continue;
     const el=app.querySelector(selector);if(el){el.scrollTop=top;el.scrollLeft=left;}
   }
-  if (hasWorkspace() && page === 'tickets') bindTicketHistory(app,state,{escape,icon,yen,role:currentRole(),workspaceId:cloudState.store?.id});
+  if (historyUI) bindTicketHistory(app,state,historyUI);
   if (workspaceMenu.open) refreshWorkspaceMenu();
   document.title = `NP POS | ${pages[page].title}`;
   lastAutoExtensionNotices = autoNoticesKey(floorNotices);
@@ -3092,7 +3118,7 @@ function paintDialog(layoutFileInput) {
     if(currentRole()!=='admin'){present('締め済み営業日・伝票概要','<p class="notice">店舗管理者の権限が必要です。</p>',null);return;}
     const registerCorrection=permittedAction('archive-register-correct')?scopedRegisterRecord(cloudState.liveScope,state,modal.ledger?.header,cloudState.historyRevision):null;
     const cashCorrection=currentArchivedCashView(modal.ledger?.header);
-    present('締め済み営業日・伝票概要',renderArchiveHistory(modal,{escape,yen,button,registerCorrection,cashCorrection,paymentCorrection:permittedAction('archive-tender-correct')&&!modal.failed?archivedTenderView(state,modal.ledger,cloudState.liveScope,cloudState.historyRevision):null})+(!modal.ledger&&!modal.result?.day?renderOperationalLookup(modal,cloudState.historyReadOnly?null:state,{escape,yen,button,cloud:Boolean(cloudState.store),canShiftWrite:!cloudState.store||(!cloudState.liveScope||cloudState.liveScope.commands.includes('saveShift'))&&cloudState.storage?.scheduleNormalized===true&&!cloudState.historyReadOnly&&cloudState.status==='synced'&&!cloudState.pending,canAttendanceWrite:!cloudState.store||(!cloudState.liveScope||cloudState.liveScope.commands.includes('saveManagedAttendance')||cloudState.liveScope.commands.includes('saveStaffAttendance'))&&cloudState.storage?.attendanceNormalized===true&&!cloudState.historyReadOnly&&cloudState.status==='synced'&&!cloudState.pending,canWrite:!cloudState.store||(!cloudState.liveScope||cloudState.liveScope.commands.includes('savePayrollDraft')||cloudState.liveScope.commands.includes('saveStaffPayrollDraft'))&&cloudState.storage?.relationalNormalized===true&&!cloudState.historyReadOnly&&cloudState.status==='synced'&&!cloudState.pending}):'')+(!modal.ledger&&!modal.result?.day?renderMasterCatalogLookup(modal)+renderConfigRuleLookup(modal)+renderStoreConfigLookup(modal):''),null,{style:'ops-modal'});return;
+    present('締め済み営業日・伝票概要',renderArchiveHistory(modal,{escape,yen,button,registerCorrection,cashCorrection,receiptOptions:historyReceiptOptions,paymentCorrection:permittedAction('archive-tender-correct')&&!modal.failed?archivedTenderView(state,modal.ledger,cloudState.liveScope,cloudState.historyRevision):null})+(!modal.ledger&&!modal.result?.day?renderOperationalLookup(modal,cloudState.historyReadOnly?null:state,{escape,yen,button,cloud:Boolean(cloudState.store),canShiftWrite:!cloudState.store||(!cloudState.liveScope||cloudState.liveScope.commands.includes('saveShift'))&&cloudState.storage?.scheduleNormalized===true&&!cloudState.historyReadOnly&&cloudState.status==='synced'&&!cloudState.pending,canAttendanceWrite:!cloudState.store||(!cloudState.liveScope||cloudState.liveScope.commands.includes('saveManagedAttendance')||cloudState.liveScope.commands.includes('saveStaffAttendance'))&&cloudState.storage?.attendanceNormalized===true&&!cloudState.historyReadOnly&&cloudState.status==='synced'&&!cloudState.pending,canWrite:!cloudState.store||(!cloudState.liveScope||cloudState.liveScope.commands.includes('savePayrollDraft')||cloudState.liveScope.commands.includes('saveStaffPayrollDraft'))&&cloudState.storage?.relationalNormalized===true&&!cloudState.historyReadOnly&&cloudState.status==='synced'&&!cloudState.pending}):'')+(!modal.ledger&&!modal.result?.day?renderMasterCatalogLookup(modal)+renderConfigRuleLookup(modal)+renderStoreConfigLookup(modal):''),null,{style:'ops-modal'});return;
   }
   const ticket = modal.ticketId ? state.tickets.find((item)=>item.id===modal.ticketId) : null;
   const id = modal.ticketId;
@@ -3920,7 +3946,7 @@ function paintDialog(layoutFileInput) {
       present('退店を確定',`${headline}<p class="form-copy">${escape(titles(ticket))}を空席に戻します。確定済みの伝票は営業レポートから確認できます。</p>`,'退店・卓を解放');
       return;
     case 'receipt':
-      present(`会計内訳 No. ${ticket.number}`, headline + receiptBody(ticket, q) + receiptActions(ticket,state.day.date) + ticketAuditButton(ticket,state.day.date), null,{style:'individual-checkout-dialog'});
+      present(`会計内訳 No. ${ticket.number}`, headline + receiptBody(ticket, q) + receiptActions(ticket,state.day.date), null,{style:'individual-checkout-dialog'});
       return;
     case 'history-receipt': {
       const archived = modal.receipt;
@@ -3929,15 +3955,18 @@ function paintDialog(layoutFileInput) {
       const header = `<div class="modal-context">${icon('calendar',16)}<strong>${escape(modal.date)}</strong><span>${info}</span></div>`;
       const totals = archived.settlement ?? quote({ ...state, tickets: [archived] }, archived.id);
       if (archived.status === 'void' && archived.mergedInto) {
-        present(`統合済みの伝票 No. ${archived.number}`,header+`<p class="ops-highlight">No. ${archived.mergedInto.ticketNumber} へ統合されました。元伝票には会計額を計上しません。</p>`+ticketAuditButton(archived,modal.date),null); return;
+        present(`統合済みの伝票 No. ${archived.number}`,header+`<p class="ops-highlight">No. ${archived.mergedInto.ticketNumber} へ統合されました。元伝票には会計額を計上しません。</p>` + historyReceiptOptions(ticketAuditButton(archived,modal.date)),null); return;
       }
       if (archived.status === 'void') {
         present(`取消済みの伝票 No. ${archived.number}`,header + '<p class="ops-highlight">未会計のまま取消済み。以下は取消時の注文内容で、確定売上には含まれません。</p>'
           + (archived.voidReason ? `<p class="form-copy">取消理由：${escape(archived.voidReason)}</p>` : '')
-          + receiptBody(archived,totals) + ticketAuditButton(archived,modal.date),null);
+          + receiptBody(archived,totals) + historyReceiptOptions(
+            (page === 'tickets' && modal.date === state.day.date && state.day.status === 'open'
+              ? button('伝票を再オープン','reopen-ticket',{id:archived.id,glyph:'refresh'}) : '')
+            + ticketAuditButton(archived,modal.date)),null);
         return;
       }
-      present(`会計内訳 No. ${archived.number}`, header + receiptBody(archived, totals) + receiptActions(archived,modal.date) + ticketAuditButton(archived,modal.date), null,{style:'individual-checkout-dialog'});
+      present(`会計内訳 No. ${archived.number}`, header + receiptBody(archived, totals) + receiptActions(archived,modal.date), null,{style:'individual-checkout-dialog'});
       return;
     }
     case 'partial-refund': {
@@ -4037,8 +4066,8 @@ function paintDialog(layoutFileInput) {
         .filter(method => record.refundPayments[method] > 0).map(method => `${tenderMethods[method]} ${yen(record.refundPayments[method])}`).join('・') || '返金受取額なし'}`
         : '帳簿上の訂正';
       present(`取消済みの会計 No. ${record.ticketNumber}`,`<p class="ops-highlight">取消済み · ${escape(record.date)}<br>${refundInfo}<br>${escape(record.reason)}</p>
-        ${receiptBody(receipt,receipt.settlement)}${record.reopenedTicketId ? '<p class="field-help">この会計は再オープン済みです。</p>' : ''}${reopen}
-        ${ticketAuditButton(receipt,record.date)}`,null,{style:'ops-modal'});
+        ${receiptBody(receipt,receipt.settlement)}${record.reopenedTicketId ? '<p class="field-help">この会計は再オープン済みです。</p>' : ''}
+        ${historyReceiptOptions(reopen+ticketAuditButton(receipt,record.date))}`,null,{style:'ops-modal'});
       return;
     }
     case 'reopen-ticket': {
