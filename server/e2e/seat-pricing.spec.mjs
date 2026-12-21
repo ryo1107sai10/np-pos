@@ -5,7 +5,7 @@ for(const viewport of [{width:1280,height:900},{width:390,height:844}])test(`are
   await page.setViewportSize(viewport);
   await page.goto('/#floor');
   await page.getByRole('button',{name:'メニューを開く',exact:true}).click();
-  await page.locator('#workspace-menu summary').filter({hasText:/^店舗設定$/}).click();await page.getByRole('button',{name:'セット料金・フリータイム',exact:true}).click();
+  await page.locator('#workspace-menu').getByRole('searchbox',{name:'機能を検索'}).fill('セット料金・フリータイム');await page.getByRole('button',{name:'セット料金・フリータイム',exact:true}).click();
   await page.getByRole('combobox',{name:'フロアAの初回セット'}).selectOption('vip60');
   await page.getByRole('button',{name:'セット料金設定を保存',exact:true}).click();
   await expect(page.getByRole('dialog')).not.toBeVisible();

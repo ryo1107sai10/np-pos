@@ -6,11 +6,13 @@ test('demo menu photo is resized and persists; sold-out products stay visible bu
  await page.goto('/#floor');
  await expect(page.getByRole('heading',{name:'ホール',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'ホールのその他',exact:true}).click();await page.getByRole('button',{name:'店舗設定',exact:true}).click();
+ await page.getByRole('button',{name:'メニュー設定',exact:true}).click();
  await page.locator('.store-editor-row[data-id=nuts]').click();
  await page.locator('[data-menu-image-file]').setInputFiles(fileURLToPath(new URL('../../docs/np-pos-192.png',import.meta.url)));
  await expect(page.locator('[data-menu-image-status]')).toContainText('写真を読み込みました');
  await page.getByRole('button',{name:'店舗設定を保存',exact:true}).click();
  await expect(page.getByRole('dialog')).not.toBeVisible();
+ await page.goto('/#floor');
  await page.getByRole('button',{name:'ホールのその他',exact:true}).click();await page.getByRole('button',{name:'本日の売切設定',exact:true}).click();
  await page.getByRole('listitem').filter({hasText:'ミックスナッツ'}).getByRole('button',{name:'本日売切にする'}).click();
  await page.locator('[name=reason]').fill('在庫確認テスト');await page.getByRole('button',{name:'本日売切を確定',exact:true}).click();

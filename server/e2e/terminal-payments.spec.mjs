@@ -3,7 +3,7 @@ test('terminal result handling stays pending after reload, fails safely, retries
  await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());
  await page.setViewportSize({width:390,height:844});await page.goto('/#floor');
  await page.getByRole('button',{name:'メニューを開く',exact:true}).click();
- await page.locator('#workspace-menu summary').filter({hasText:/^店舗設定$/}).click();await page.getByRole('button',{name:'端末決済の結果確認',exact:true}).click();
+ await page.locator('#workspace-menu').getByRole('searchbox',{name:'機能を検索'}).fill('端末決済の結果確認');await page.getByRole('button',{name:'端末決済の結果確認',exact:true}).click();
  await page.locator('[name=terminalEnabled]').check();await page.locator('[name=reason]').fill('外部端末の照合を必須化');
  await page.getByRole('button',{name:'設定を保存',exact:true}).click();await expect(page.getByRole('dialog')).not.toBeVisible();
  await page.getByRole('button',{name:/A-03 空席/}).click();await page.getByRole('button',{name:'来店を確定',exact:true}).click();
