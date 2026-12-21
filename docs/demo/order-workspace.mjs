@@ -32,7 +32,7 @@ export function renderOrderQuantity(quantity,{button}){
 }
 
 export function renderOrderReviewButton({button}){
-  return button('<span>注文内容</span><small id="order-summary" data-order-summary aria-live="polite"></small>','order-review',{
+  return button('<span>注文内容</span><small id="order-summary" data-order-summary aria-live="polite"><span data-order-count></span><strong class="money" data-order-value></strong></small>','order-review',{
     cls:'np-order-review-button',tone:'secondary',data:'aria-label="注文内容" aria-describedby="order-summary" aria-controls="order-review" aria-expanded="false"'
   });
 }

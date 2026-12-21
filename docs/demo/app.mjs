@@ -14,6 +14,7 @@ import {renderMerchantReconciliation} from './merchant-reconciliation-ui.mjs';
 import {createProtectedDraftVault,openProtectedDraftCache} from './protected-order-drafts.mjs';
 import {orderDraftIdentity,orderDraftLifetime} from './order-drafts.mjs';
 import {createOrderDraftStore,orderDraftScope,orderDraftVisit,captureOrderForm,restoreOrderForm,demoOrderDraftKey} from './order-drafts.mjs';
+import {nextTableAction,tableMatchesFilter,visitAmount,visitCountdown} from './visit-workflow.mjs';
 import {findOrderProducts,renderOrderFilters,renderOrderQuantity,renderOrderReviewButton} from './order-workspace.mjs';
 import {stocktakeBasis,stocktakeApprovalEnabled,stocktakeEntries,stocktakeRequestFresh} from './stocktake-approval.mjs';
 import {renderStocktakeApprovals} from './stocktake-approval-ui.mjs';
@@ -102,7 +103,7 @@ import { findPrintableTicket, getPrintAutoKind, getPrintDocuments, printVersion,
 import { printDocumentTitles, printSettingsDocumentKinds, renderDailyPayReceipt, renderExtensionQuote, renderPrintOptions, renderPrintPreview, renderPrintSettings, renderPrintTest } from './print-ui.mjs';
 import { eposReceiptDocuments, epsonAssistantLink, makeEposReceipt, readReceiptPrinter, receiptPrinterFromForm,
   renderReceiptPrinterFields, saveReceiptPrinter, sendEposLan } from './receipt-printer.mjs';
-import { createPayrollCarryDemo,createHelpCompensationDemo, createCustomerInsightsDemo, createOperationalReviewDemo, createAuditDemo, createBillingDemo, createBookingDemo, createBottleKeepDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createRotationDemo, createShiftDemo, createVisitAnalyticsDemo } from './phase-two-demo.mjs';
+import { createPayrollCarryDemo,createHelpCompensationDemo, createCustomerInsightsDemo, createOperationalReviewDemo, createAuditDemo, createBillingDemo, createBookingDemo, createBottleKeepDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createRotationDemo, createShiftDemo, createVisitAnalyticsDemo, createVisitWorkflowDemo } from './phase-two-demo.mjs';
 import * as customerUI from './customer-ui.mjs';
 import { buildCustomerCohortCsv, customerRankLabels, getCustomerInsights } from './customer-insights.mjs';
 import { renderCustomerInsights, renderCustomerRankSettings, readCustomerRankSettings } from './customer-insights-ui.mjs';
@@ -233,6 +234,8 @@ let stockHistoryId = '';
 let stockHistoryLimit=50;
 let page = readPage();
 let selected = state.tables.find((table) => getTicketForTable(state, table.id))?.id ?? null;
+let visitAnchor=null;
+let visitFeedback=null;
 let area = null;
 let { view: floorView, area: planArea } = loadFloorView();
 let filter = 'all';
@@ -566,7 +569,109 @@ function setFloorView(view, nextArea = planArea) {
 function revealTable(id) {
   selected = id;
   const table = state.tables.find((entry) => entry.id === id);
-  if (floorView === 'plan' && table) setFloorView('plan', table.area);
+  if (floorView === 'plan' && table && table.area!==planArea) setFloorView('plan', table.area);
+}
+
+function visitWorkspaceKey() {
+  return JSON.stringify([cloudState?.store?.id??null,cloudState?.user?.uid??null,currentRole(),currentProfileId()??null,state.day.date,Boolean(demoPractice)]);
+}
+
+function visitOrigin(ticketId,preferred=selected) {
+  const ticket=state.tickets.find(row=>row.id===ticketId&&['open','paid'].includes(row.status));
+  if(!ticket)return null;
+  const tableId=ticket.tableIds.includes(preferred)?preferred:ticket.tableIds[0];
+  return {ticketId,tableId,scope:visitWorkspaceKey()};
+}
+
+function revealVisitTable(tableId,ticket,{detail=false}={}) {
+  const table=state.tables.find(row=>row.id===tableId);
+  if(!table)return false;
+  revealTable(tableId);
+  if(area!==null&&area!==table.area)area=table.area;
+  if(!tableMatchesFilter(tableStatus(state,tableId),filter))filter='all';
+  mobileDetails=detail;
+  visitAnchor={tableId,ticketId:ticket?.id??null,scope:visitWorkspaceKey()};
+  return true;
+}
+
+function restoreVisit(origin) {
+  if(!origin||page!=='floor'||origin.scope!==visitWorkspaceKey())return false;
+  const current=visitOrigin(origin.ticketId,origin.tableId);
+  if(!current)return false;
+  const ticket=getTicketForTable(state,current.tableId);
+  if(ticket?.id!==current.ticketId)return false;
+  return revealVisitTable(current.tableId,ticket,{detail:true});
+}
+
+function floorTableButton(tableId) {
+  return [...app.querySelectorAll('.floor-content [data-action=table]')].find(button=>button.dataset.id===tableId);
+}
+
+function focusFloorTable(tableId) {
+  const seat=floorTableButton(tableId);
+  if(!seat)return;
+  seat.scrollIntoView({block:'nearest',inline:'nearest'});
+  (seat.disabled?app.querySelector('#floor-title'):seat)?.focus({preventScroll:true});
+}
+
+function visitHeader(origin,ticket) {
+  if(!origin)return '';
+  const table=ticket?.tableIds.includes(origin.tableId)?origin.tableId:ticket?.tableIds[0]??origin.tableId;
+  return `<div class="np-visit-header"><strong>${escape(tableName(table))}</strong>
+    ${ticket?`<span>No. ${escape(ticket.number)} · ${ticket.guests}名${ticket.tableIds.length>1?` · ${ticket.tableIds.length}卓共有`:''}</span>`:''}</div>`;
+}
+
+function visitResultFor(command,next,active,queued) {
+  if(page!=='floor'||!['seat','order','extend','extendOverdue','settle','depart'].includes(command.type))return null;
+  const source=active?.visitReturn;
+  if(command.type!=='seat'&&(!source||source.scope!==visitWorkspaceKey()))return null;
+  const ticket=command.type==='seat'?getTicketForTable(next,command.tableIds[0]):next.tickets.find(row=>row.id===command.ticketId);
+  const departed=command.type==='depart'&&!queued;
+  if(!ticket&&!departed)return null;
+  const tableId=command.type==='seat'?command.tableIds[0]
+    :ticket?.tableIds.includes(source.tableId)?source.tableId:ticket?.tableIds[0]??source.tableId;
+  if(!tableId)return null;
+  const message=queued?'送信待ちです。':{seat:'来店を登録しました。',order:'注文を確定しました。',extend:'延長を確定しました。',
+    extendOverdue:'延長を確定しました。',settle:'会計を確定しました。',depart:'退店を確定しました。'}[command.type];
+  if(departed){
+    if(getTicketForTable(next,tableId))return null;
+    if(!revealVisitTable(tableId,null))return null;
+  }else if(!revealVisitTable(tableId,ticket,{detail:true}))return null;
+  visitFeedback={...visitAnchor,kind:command.type,status:queued?'pending':'saved',message,
+    ...(command.type==='order'&&!queued&&{note:`${command.items.reduce((sum,row)=>sum+row.quantity,0)}点`}),
+    ...(command.type==='settle'&&!queued&&ticket.settlement&&{note:yen(ticket.settlement.total)})};
+  return visitFeedback;
+}
+
+function activeVisitFeedback(ticketId) {
+  const result=visitFeedback;
+  if(!result||result.scope!==visitWorkspaceKey()||result.ticketId!==ticketId)return null;
+  if(result.status==='pending'&&!cloudState.pending&&!cloudState.pendingVolatile)return null;
+  const ticket=ticketId&&state.tickets.find(row=>row.id===ticketId);
+  if(ticketId&&(!ticket||!['open','paid'].includes(ticket.status)||result.kind==='settle'&&result.status==='saved'&&ticket.status!=='paid'))return null;
+  if(ticketId===null&&getTicketForTable(state,result.tableId))return null;
+  return result;
+}
+
+function renderVisitFeedback(result) {
+  return result?`<div class="np-visit-result" data-visit-result="${result.kind}" data-visit-save="${result.status}">
+    ${icon(result.status==='pending'?'clock':'check',16)}<span>${escape(result.message)}</span>${result.note?`<strong>${escape(result.note)}</strong>`:''}</div>`:'';
+}
+
+function renderFloorReturn(lookup) {
+  const anchor=visitAnchor;
+  if(mobileDetails||!anchor||anchor.scope!==visitWorkspaceKey())return '';
+  const ticket=anchor.ticketId?visitOrigin(anchor.ticketId,anchor.tableId):null;
+  const tableId=ticket?.tableId??anchor.tableId;
+  const holder=lookup.ticket(tableId);
+  const free=anchor.ticketId===null&&!holder;
+  if(!state.tables.some(row=>row.id===tableId)||!free&&holder?.id!==anchor.ticketId)return '';
+  const status=lookup.status(tableId);
+  const label=free?'空席':status==='paid'?'退店待ち':statuses[status];
+  const result=activeVisitFeedback(anchor.ticketId);
+  return `<section class="np-floor-return" aria-label="直前に操作した卓">
+    <div><strong>${escape(tableName(tableId))}</strong><span>${label}</span>${renderVisitFeedback(result)}</div>
+    ${button(free?'卓を表示':'伝票を開く','floor-return-visit',{id:tableId,tone:'secondary',glyph:'chevron-right'})}</section>`;
 }
 
 function selectVisibleTicket() {
@@ -601,11 +706,6 @@ function go(key,{settingsQuery}={}) {
   if (window.location.hash !== `#${key}`) history.replaceState(null, '', `#${key}`);
   window.scrollTo(0, 0);
   render();
-}
-
-function timer(endsAt, now = Date.now()) {
-  const seconds = Math.floor(Math.abs(endsAt - now) / 1000);
-  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
 function canOpenPage(key) {
@@ -678,7 +778,7 @@ function demoActor() {
 }
 
 const offlineWorkspaceActions = new Set([
-  'dismiss','navigate','open-workspace-menu','close-workspace-menu','floor-view','layout-view-area','table','filter','hide-detail','open','seat','order',
+  'dismiss','navigate','open-workspace-menu','close-workspace-menu','floor-view','layout-view-area','table','filter','floor-return-visit','hide-detail','open','seat','order',
   'move','extend','settle','depart','serve','receipt','payment-equal-split','individual-custom','individual-clear','checkout-method','checkout-cash-exact','checkout-split-methods','checkout-simple','checkout-return','category','product','order-line-stage','order-line-edit',
   'order-line-remove','order-line-reset','order-draft-confirm','order-draft-discard','add-payment','remove-payment','cloud-sync-review','cloud-sync-retry',
   'cloud-sync-discard','cloud-sync-close','visit-end-focus','close','open-ticket','seat-guest-primary','seat-guest-remove',
@@ -687,7 +787,7 @@ const offlineWorkspaceActions = new Set([
 ]);
 
 const scopedOfflineOrderActions=new Set(['order','category','product','order-line-stage','order-line-edit','order-line-remove','order-line-reset','order-draft-confirm','order-draft-discard',...orderWorkspaceActions]);
-const scopedViewActions=new Set(['dismiss','navigate','open-workspace-menu','close-workspace-menu','floor-view','layout-view-area','table','filter','hide-detail','open-ticket','auto-extension-focus','visit-end-focus','receipt','device-lock-now','receipt-printer-browser']);
+const scopedViewActions=new Set(['dismiss','navigate','open-workspace-menu','close-workspace-menu','floor-view','layout-view-area','table','filter','floor-return-visit','hide-detail','open-ticket','auto-extension-focus','visit-end-focus','receipt','device-lock-now','receipt-printer-browser']);
 const scopedCloudActions=new Set(['cloud-open','cloud-refresh','cloud-select-store','cloud-sign-out','cloud-demo','cloud-sync-review','cloud-sync-retry','cloud-sync-close','cloud-sync-discard']);
 const scopedActionCommand=Object.freeze({
   ...Object.fromEntries(orderWorkspaceActions.map(action=>[action,'order'])),
@@ -1050,33 +1150,57 @@ function announceVisitEndNotices(notices) {
   else if (!notices.length) visitEndLive.textContent = '';
 }
 
-function renderTable(table, warning, lookup, now) {
-  const ticket = lookup.ticket(table.id);
-  const status = lookup.status(table.id);
-  const isSelected = table.id === selected;
-  const name = escape(table.name);
-  const paused = ticket?.status === 'open' && isVisitAutoExtensionPaused(ticket);
-  const autoMode = paused ? 'paused' : !getTableAutoExtensionEnabled(state,table.id) ? 'off' : warning ? 'soon' : null;
-  const autoLabel = { paused:' 今回の自動延長は停止中', off:' 自動延長オフ', soon:' まもなく自動延長' }[autoMode] ?? '';
-  const canSeat = state.day.status === 'open' && permittedAction('seat');
-  const reservation = permittedAction('floor-queue') ? bookingForTable(state,table.id) : null;
-  const due = reservation && reservation.date===state.day.date ? reservation : null;
-  const statusLabel = !ticket && due ? '予約あり' : statuses[status];
-  const emptyAction = !canSeat ? '空席' : due?.startAt <= now ? '予約を確認' : '来店登録';
-  const guestCount=ticket&&permittedAction('guest-orders')?pendingGuestRequests(state,ticket.id).length:0;
-  return `<button type="button" class="seat seat-${status}${isSelected ? ' is-selected' : ''}" data-action="table" data-id="${escape(table.id)}" aria-pressed="${isSelected}" aria-label="${name} ${statusLabel}${ticket?.tableIds.length > 1 ? ' 複数卓' : ''} 定員${table.capacity}名 ${escape(table.area)}${autoLabel}${!ticket && canSeat ? ' '+emptyAction : ''}"${!ticket && !canSeat ? ' disabled' : ''}>
-    <div class="seat-top"><span><span class="seat-name" title="${name}">${name}</span><span class="seat-area" title="${escape(table.area)}">${escape(table.area)}${ticket?.tableIds.length > 1 ? ` <span class="seat-linked">· ${ticket.tableIds.length}卓共有</span>` : ''}</span></span>${pill(status,statusLabel)}</div>
-    <div class="seat-timer">${icon(ticket ? (status === 'paid' ? 'check' : 'clock') : canSeat ? 'plus' : 'table',14)}${ticket ? status === 'paid' ? '退店待ち' : `<time data-ends="${ticket.endsAt}">${timer(ticket.endsAt)}</time>` : emptyAction}${autoMode ? renderAutoExtensionBadge(autoMode,{icon}) : ''}${guestCount?`<span class="guest-pending-badge">QR注文 ${guestCount}件</span>`:''}</div>
-    <div class="seat-bottom"><span class="seat-guests">${icon('users',13)}${ticket ? `${ticket.guests}名` : `定員${table.capacity}名`}</span>
-    ${due ? `<span class="seat-linked" title="次の予約時刻">予約 ${bookingTimeLabel(due.startAt)}</span>` : ''}
-    ${ticket ? `<span class="seat-price money">${yen(lookup.quote(ticket.id).total)}</span>` : `<span class="available-price">${icon('arrow-right',14)}</span>`}</div>
+function visitBalance(ticket,quote,terminal) {
+  if(ticket.status==='paid')return {label:'会計確定額',amount:quote.total};
+  if(terminal)return {label:'決済確認額',amount:terminal.due+terminal.fee};
+  return {label:'お支払い予定額',amount:quote.remaining};
+}
+
+function renderTable(table,warning,lookup,now,controls) {
+  const ticket=lookup.ticket(table.id);
+  const status=lookup.status(table.id);
+  const isSelected=table.id===selected;
+  const name=escape(table.name);
+  const paused=ticket?.status==='open'&&isVisitAutoExtensionPaused(ticket);
+  const autoMode=paused?'paused':!getTableAutoExtensionEnabled(state,table.id)?'off':warning?'soon':null;
+  const autoLabel={paused:'今回の自動延長は停止中',off:'自動延長オフ',soon:'まもなく自動延長'}[autoMode];
+  const reservation=controls.canShowBooking?bookingForTable(state,table.id):null;
+  const due=reservation?.date===state.day.date?reservation:null;
+  const reservationDue=Boolean(due&&due.startAt<=now);
+  const terminal=ticket?.status==='open'?openTerminalPlan(state,ticket.id):null;
+  const next=nextTableAction({...controls,ticket,status,reservationDue,terminalPending:Boolean(terminal)});
+  const statusLabel=!ticket&&due?'予約あり':statuses[status];
+  const canOpen=Boolean(ticket||controls.canSeat||reservationDue&&controls.open);
+  const guestCount=ticket&&controls.canShowGuestOrders?pendingGuestRequests(state,ticket.id).length:0;
+  const balance=ticket?visitBalance(ticket,lookup.quote(ticket.id),terminal):null;
+  const linked=ticket?.tableIds.length>1;
+  const clockId='table-clock-'+encodeURIComponent(table.id);
+  const context=[name,statusLabel,linked?'複数卓':'',`定員${table.capacity}名`,escape(table.area),autoLabel,
+    canOpen?next:'',balance?`${balance.label} ${yen(balance.amount)}`:''].filter(Boolean).join(' ');
+  return `<button type="button" class="seat seat-${status}${isSelected?' is-selected':''}" data-action="table" data-id="${escape(table.id)}"
+    aria-pressed="${isSelected}" aria-label="${context}"${ticket&&status!=='paid'?` aria-describedby="${clockId}"`:''}${canOpen?'':' disabled'}>
+    <div class="seat-top"><span class="seat-name" title="${name}">${name}</span>${pill(status,statusLabel)}</div>
+    <span class="seat-area" title="${escape(table.area)}">${escape(table.area)}${linked?` <span class="seat-linked">· ${ticket.tableIds.length}卓共有</span>`:''}</span>
+    <div class="np-seat-info">${ticket
+      ? status==='paid'?'<span class="np-seat-timing">退店待ち</span>'
+        :`<time id="${clockId}" class="np-seat-timing" data-ends="${ticket.endsAt}">${visitCountdown(ticket.endsAt,now)}</time>`
+      :`<span class="np-seat-timing">${due?`予約 ${bookingTimeLabel(due.startAt)}`:`定員 ${table.capacity}名`}</span>`}
+    ${balance?`<span class="seat-price money" data-seat-balance title="${balance.label}">${yen(balance.amount)}</span>`:''}</div>
+    ${(autoMode&&ticket)||guestCount?`<div class="np-seat-markers">
+      ${autoMode&&ticket?renderAutoExtensionBadge(autoMode,{icon}):''}${guestCount?`<span class="guest-pending-badge">QR注文 ${guestCount}件</span>`:''}</div>`:''}
+    <div class="np-seat-next">${ticket?`<span class="seat-guests">${ticket.guests}名</span>`:''}
+      <span${canOpen?' data-seat-next':''}>${canOpen?next:ticket?'伝票を確認':controls.open?'':'営業時間外'}${canOpen?icon('chevron-right',13):''}</span></div>
   </button>`;
 }
 
 function renderFloor(notices, visitEndNotices, now, lookup, amountBreakdownOpen) {
   const warnedTables = new Set(notices.flatMap(({tableIds}) => tableIds));
-  const renderSeat = (table) => renderTable(table,warnedTables.has(table.id),lookup,now);
   const isOpen = state.day.status === 'open';
+  const controls={open:isOpen,canSeat:isOpen&&permittedAction('seat'),canOrder:permittedAction('order'),
+    canExtend:permittedAction('extend')&&extensionPlans().length>0,
+    canCheckout:permittedAction('settle'),canDepart:permittedAction('depart'),
+    canShowBooking:permittedAction('floor-queue'),canShowGuestOrders:permittedAction('guest-orders')};
+  const renderSeat=table=>renderTable(table,warnedTables.has(table.id),lookup,now,controls);
   const showingPlan = floorView === 'plan';
   const areas = getLayoutAreas(state);
   const activeArea = showingPlan ? planArea : area;
@@ -1088,7 +1212,7 @@ function renderFloor(notices, visitEndNotices, now, lookup, amountBreakdownOpen)
     counts[status === 'available' ? 'available' : 'used']++;
     const needsAttention = ['soon','overtime','paid'].includes(status);
     if (needsAttention) counts.urgent++;
-    return filter === 'all' || (filter === 'used' && status !== 'available') || filter === status || (filter === 'urgent' && needsAttention);
+    return tableMatchesFilter(status,filter);
   });
   const viewSwitch = `<div class="floor-view-switch" role="group" aria-label="ホールの表示形式">
     <button type="button" data-action="floor-view" data-id="list" aria-pressed="${!showingPlan}">一覧</button>
@@ -1111,9 +1235,11 @@ function renderFloor(notices, visitEndNotices, now, lookup, amountBreakdownOpen)
       ? `<div class="notice" data-floor-duty>${renderFloorCastDuty(getAssignableCast(state,now))}</div>` : ''}
     <div class="floor-layout">
       <section class="floor" aria-labelledby="floor-title"><div class="floor-heading">
-      <div class="floor-heading-main"><h2 id="floor-title">${icon('grid',17)}${showingPlan ? '店内レイアウト' : '座席一覧'}</h2>${viewSwitch}</div>
+      <div class="floor-heading-main"><h2 id="floor-title" tabindex="-1">${icon('grid',17)}${showingPlan ? '店内レイアウト' : '座席一覧'}</h2>
+        <div class="np-floor-view-controls">${!showingPlan?areaPicker:''}${viewSwitch}</div></div>
       </div>
-      ${areas.length ? `<div class="seating-toolbar glass${showingPlan ? ' seating-plan-toolbar' : ''}"><div class="seg" role="group" aria-label="卓の状態で絞り込む">${[['all','すべて'],['used','使用中'],['available','空席'],['urgent','要対応']].map(([key,text])=>`<button type="button" data-action="filter" data-id="${key}" aria-pressed="${key===filter}">${text}<small>${counts[key]}</small></button>`).join('')}</div>${areaPicker}</div>` : ''}
+      ${renderFloorReturn(lookup)}
+      ${areas.length ? `<div class="seating-toolbar glass${showingPlan ? ' seating-plan-toolbar' : ''}"><div class="seg" role="group" aria-label="卓の状態で絞り込む">${[['all','すべて'],['used','使用中'],['available','空席'],['urgent','要対応']].map(([key,text])=>`<button type="button" data-action="filter" data-id="${key}" aria-pressed="${key===filter}">${text}<small>${counts[key]}</small></button>`).join('')}</div>${showingPlan?areaPicker:''}</div>` : ''}
       <div class="floor-content">${floorContent}</div>
       </section>
       ${mobileDetails ? `<button type="button" class="detail-shade" data-action="hide-detail" aria-hidden="true" tabindex="-1"></button>` : ''}${renderDetail(notices,now,lookup,amountBreakdownOpen)}
@@ -1363,7 +1489,9 @@ function renderDetail(notices, now, lookup, amountBreakdownOpen) {
   const ticket = selected && lookup.ticket(selected);
   const detailClose = `<button type="button" class="icon-btn detail-mobile-close" data-action="hide-detail" aria-label="伝票詳細を閉じる">${icon('x',18)}</button>`;
   if (!ticket) return `<aside class="detail ${mobileDetails ? 'mobile-visible' : ''}" aria-label="伝票詳細"><div class="detail-head"><h2>${icon('ticket',17)}伝票詳細</h2>${detailClose}</div><div class="detail-empty"><span class="metric-icon">${icon('table',23)}</span><h3>${state.day.status === 'open' ? '卓を選択' : '営業時間外'}</h3><p>${state.day.status === 'open' ? '卓を選ぶと、伝票を表示します。' : '開店後に来店を登録できます。'}</p></div></aside>`;
-  if(ticket.npTargetStub===true)return `<aside class="detail ${mobileDetails?'mobile-visible':''}" aria-label="伝票詳細"><div class="detail-head"><h2>${icon('ticket',17)}伝票詳細</h2>${detailClose}</div><div class="detail-empty"><span class="metric-icon">${icon('table',23)}</span><h3>伝票 No. ${escape(ticket.number)}</h3><p>対象伝票の最新明細を取得します。取得するまで注文・会計はできません。</p>${button('伝票詳細を取得','focus-ticket',{id:ticket.id,tone:'primary'})}${button('明細を分割閲覧','active-record-open',{id:ticket.id,glyph:'ticket'})}</div></aside>`;
+  if(ticket.npTargetStub===true)return `<aside class="detail ${mobileDetails?'mobile-visible':''}" aria-label="伝票詳細"><div class="detail-head"><h2>${icon('ticket',17)}伝票詳細</h2><span class="detail-number">No. ${escape(ticket.number)}</span>${detailClose}</div><div class="detail-empty"><span class="metric-icon">${icon('table',23)}</span><h3>${escape(tableName(selected))}</h3>
+    <p>${ticket.status==='paid'?'退店待ち':`<time data-ends="${ticket.endsAt}">${visitCountdown(ticket.endsAt,now)}</time>`}</p>
+    <p>対象伝票の最新明細を取得します。取得するまで注文・会計はできません。</p>${button('伝票詳細を取得','focus-ticket',{id:ticket.id,tone:'primary'})}${button('明細を分割閲覧','active-record-open',{id:ticket.id,glyph:'ticket'})}</div></aside>`;
   const q = lookup.quote(ticket.id);
   const warning = notices.find(({ticketId}) => ticketId === ticket.id);
   const nextAutoExtension = getTicketAutoExtensionAt(state,ticket);
@@ -1383,12 +1511,16 @@ function renderDetail(notices, now, lookup, amountBreakdownOpen) {
     : button('注文','order',{glyph:'plus',tone:'secondary',id:ticket.id})
       + (extensionPlans().length ? button('延長','extend',{glyph:'clock',id:ticket.id}) : '')
       + button(openTerminalPlan(state,ticket.id)?'端末決済結果を確認':'会計へ進む',checkoutAction,{glyph:'arrow-right',tone:'primary',id:ticket.id,cls:'btn-block',disabled:Boolean(requested)||checkoutAction==='auto-extension-checkout'&&pendingVisitAutoExtensionTicket===ticket.id});
-  const detailDock = primaryActions ? `<div class="detail-dock" role="group" aria-label="主要操作"><div class="detail-dock-total"><span>${settled?'会計確定額':'お支払い予定額'}</span><strong class="money">${yen(settled?q.total:q.remaining)}</strong></div><div class="detail-actions">${primaryActions}</div></div>` : '';
+  const balance=visitBalance(ticket,q,settled?null:openTerminalPlan(state,ticket.id));
+  const detailDock = primaryActions ? `<div class="detail-dock" role="group" aria-label="主要操作">
+    <div class="detail-dock-total">${visitAmount(balance.label,balance.amount,yen,{attr:'data-visit-detail-amount'})}</div>
+    <div class="detail-actions">${primaryActions}</div></div>` : '';
   return `<aside class="detail ${mobileDetails ? 'mobile-visible' : ''}" aria-label="伝票詳細" data-ticket="${escape(ticket.id)}" tabindex="-1">
     <div class="detail-head"><h2>${icon('ticket',17)}伝票詳細</h2><span class="detail-number">No. ${ticket.number}</span>
       ${button('その他','ticket-more',{glyph:'more',tone:'quiet',cls:'ticket-more-trigger',id:ticket.id,data:'aria-label="伝票のその他" aria-haspopup="dialog"'})}${detailClose}</div>
     <div class="detail-inner"><div class="detail-title"><h3>${escape(tableName(selected))}</h3>${pill(status)}</div>
-    <div class="detail-meta"><span>${icon('users',13)}${ticket.guests}名${customerName ? ` · ${escape(customerName)}` : ''}</span><span>${settled ? `${icon('check',13)}退店待ち` : `${icon('clock',13)}<time data-ends="${ticket.endsAt}">${timer(ticket.endsAt)}</time>`}</span></div>
+    <div class="detail-meta"><span>${icon('users',13)}${ticket.guests}名${customerName ? ` · ${escape(customerName)}` : ''}</span><span>${settled ? `${icon('check',13)}退店待ち` : `${icon('clock',13)}<time data-ends="${ticket.endsAt}">${visitCountdown(ticket.endsAt,now)}</time>`}</span></div>
+    ${renderVisitFeedback(activeVisitFeedback(ticket.id))}
     ${ticket.note ? `<p class="ticket-operation-note">${escape(ticket.note)}</p>` : ''}
     ${ticket.tableIds.length > 1 ? `<div class="detail-links" aria-label="同じ伝票の卓">${ticket.tableIds.map(id=>`<span class="detail-link">${escape(tableName(id))}</span>`).join('')}</div>` : ''}
     ${warning ? `<div class="auto-extension-detail-warning" role="group" aria-label="自動延長まで1分以内">${renderAutoExtensionBadge('soon',{icon})}
@@ -1655,9 +1787,9 @@ function render({ preserveFocus = false } = {}) {
   const previousTicket=previousWorkspace?.querySelector('.detail[data-ticket]')?.dataset.ticket;
   const openWorkOptions=new Set([...previousWorkspace?.querySelectorAll('[data-work-options][open]') ?? []].map((el)=>el.dataset.workOptions));
   const scrollState=previousWorkspace?.dataset.page===page
-    ? ['.page-head .actions','.operation-strip','.visit-end-notices ul','.detail-inner','.ticket-lines'].map(selector=>{
+    ? ['.page-head .actions','.operation-strip','.visit-end-notices ul','.detail-inner','.ticket-lines','.layout-stage-scroll'].map(selector=>{
       const el=previousWorkspace.querySelector(selector);
-      return {selector,top:el?.scrollTop??0,left:el?.scrollLeft??0};
+      return {selector,top:el?.scrollTop??0,left:el?.scrollLeft??0,area:selector==='.layout-stage-scroll'?el?.getAttribute('aria-label'):null};
     }):[];
   const focused = preserveFocus ? document.activeElement : null;
   const focusAction = focused?.dataset.action;
@@ -1806,9 +1938,10 @@ function render({ preserveFocus = false } = {}) {
   fitDetailViewport();
   if (page === 'payroll' || page === 'staff-payroll') filterPayrollNames(app.querySelector('[data-pay-selection]'),payrollNameQueries[page] ?? '');
   const newTicket=app.querySelector('.detail[data-ticket]')?.dataset.ticket;
-  for(const {selector,top,left} of scrollState){
+  for(const {selector,top,left,area:scrollArea} of scrollState){
     if((selector==='.detail-inner'||selector==='.ticket-lines')&&previousTicket!==newTicket)continue;
-    const el=app.querySelector(selector);if(el){el.scrollTop=top;el.scrollLeft=left;}
+    const el=app.querySelector(selector);
+    if(el&&(selector!=='.layout-stage-scroll'||scrollArea===el.getAttribute('aria-label'))){el.scrollTop=top;el.scrollLeft=left;}
   }
   if (historyUI) bindTicketHistory(app,state,historyUI);
   if (workspaceMenu.open) refreshWorkspaceMenu();
@@ -1962,6 +2095,7 @@ function cloudUpdated(next) {
     stockSearch = ''; stockCategory = ''; stockBarcodeExact = false;stockLowOnly=false;stockHistoryId='';stockHistoryLimit=50;
     announcedAutoExtensions.clear();
     announcedVisitEnds.clear();
+    visitAnchor=null;visitFeedback=null;
     customersQuery = '';
     bottleSearch=''; bottleLimits={};
     customerFilters = {};
@@ -2372,14 +2506,14 @@ async function cloudAction(action, target) {
   }
 }
 
-function toast(message, {error = false} = {}) {
+function toast(message, {error = false,pending = false} = {}) {
   if (isDeviceLocked()) return;
   const item = document.createElement('div');
-  item.className = error ? 'toast toast-error' : 'toast';
+  item.className = error ? 'toast toast-error' : pending?'toast toast-pending':'toast';
   // Repeated identical successful actions refresh one notification instead of
   // stacking duplicate screen-reader announcements and obstructing the UI.
   for(const previous of notifications.querySelectorAll('.toast'))if(previous.className===item.className&&previous.querySelector('span')?.textContent===String(message))previous.remove();
-  item.innerHTML = `${icon(error ? 'alert' : 'check',17)}<span>${escape(message)}</span>`;
+  item.innerHTML = `${icon(error?'alert':pending?'clock':'check',17)}<span>${escape(message)}</span>`;
   notifications.append(item);
   setTimeout(()=>item.remove(), 4300);
 }
@@ -2504,16 +2638,22 @@ async function commit(command, message, after, {fromWorkspace = null} = {}) {
   const finish = (next, queued = false) => {
     if(command.type==='order'&&activeModal?.type==='order'&&!(queued&&activeModal.orderDraftProtected))finishOrderDraft(activeModal);
     if (!staysActive()) return;
+    let result;
     if (!fromWorkspace) {
       if (!queued) after?.(next);
+      if(command.type==='open'||command.type==='close'){visitAnchor=null;visitFeedback=null;}
+      result=visitResultFor(command,next,activeModal,queued);
+      if(activeModal)activeModal.visitResult=result;
       dialog.close();
     }
     if (!queued && demoPractice) mobileDetails = false;
     render();
     if (fromWorkspace && !queued) after?.(next);
-    if (queued) toast(cloudState.pendingVolatile ? '送信待ちです。同期待ちの間はこの画面を開いてください。'
-      : '送信待ちを端末に保存しました。接続が回復すると同期します。');
-    else if (message) toast(message);
+    const tablePrefix=result?`${tableName(result.tableId)} · `:'';
+    if (queued) toast(tablePrefix+(cloudState.pendingVolatile?'送信待ちです。同期待ちの間はこの画面を開いてください。'
+      :'送信待ちを端末に保存しました。接続が回復すると同期します。'),{pending:true});
+    else if(result)toast(tablePrefix+result.message);
+    else if(message)toast(message);
     return queued ? null : next;
   };
   try {
@@ -2809,7 +2949,9 @@ function openDialog(type, data = {}) {
   if (isDeviceLocked()) return;
   if(dialog.open&&modal?.type==='order'&&!confirmOrderDeparture())return;
   if (!dialog.open) priorFocus = document.activeElement;
-  modal = { type, storeId: cloudState.store?.id, revision: cloudState.revision, ...data };
+  const visitReturn=page==='floor'&&['order','settle','depart','extend','extend-overdue'].includes(type)?visitOrigin(data.ticketId)
+    : type==='seat'&&page==='floor'&&data.tableId?{tableId:data.tableId,scope:visitWorkspaceKey()}:null;
+  modal = {type,storeId:cloudState.store?.id,revision:cloudState.revision,...data,visitReturn};
   paintDialog();
   if (!dialog.open) dialog.showModal();
 }
@@ -2852,9 +2994,9 @@ async function openScopedCustomerDialog(type,customerId,data={}){
   finally{active.customerLoading=false;if(modal===active&&dialog.open)paintDialog();}
 }
 
-function present(title, body, primary, { submit = true, style = '', footerLeading } = {}) {
+function present(title, body, primary, { submit = true, style = '', footerLeading,headingContext } = {}) {
   dialog.className = `modal ${style}`;
-  dialog.innerHTML = `<form id="dialog-form"><header class="modal-head"><h2 id="dialog-title">${title}</h2><button type="button" class="icon-btn" data-action="dismiss" aria-label="閉じる">${icon('x',19)}</button></header><div class="modal-body">${body}<p class="form-error" role="alert" hidden></p></div>${primary ? `<footer class="modal-foot">${footerLeading??button('キャンセル','dismiss',{tone:'quiet'})}${submit ? `<button type="submit" class="btn btn-primary" id="submit-dialog">${primary}</button>` : ''}</footer>` : ''}</form>`;
+  dialog.innerHTML = `<form id="dialog-form"><header class="modal-head">${headingContext?`<div class="np-visit-modal-title"><h2 id="dialog-title">${title}</h2>${headingContext}</div>`:`<h2 id="dialog-title">${title}</h2>`}<button type="button" class="icon-btn" data-action="dismiss" aria-label="閉じる">${icon('x',19)}</button></header><div class="modal-body">${body}<p class="form-error" role="alert" hidden></p></div>${primary ? `<footer class="modal-foot">${footerLeading??button('キャンセル','dismiss',{tone:'quiet'})}${submit ? `<button type="submit" class="btn btn-primary" id="submit-dialog">${primary}</button>` : ''}</footer>` : ''}</form>`;
 }
 
 async function loadArchiveHistory(query={}, {trail=[]}={}){
@@ -4222,7 +4364,7 @@ function paintDialog(layoutFileInput) {
         present('体験クエスト','<p class="form-copy">体験クエストの練習中です。</p>' + button('練習を終了','practice-stop'),null,{style:'ops-modal'});
         return;
       }
-      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('レジ締めを試す','demo-register',{glyph:'wallet'})}${button('監査ログを試す','demo-audit',{glyph:'history'})}${button('役職・権限を試す','demo-roles',{glyph:'users'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('歩合・成績を試す','demo-commission',{glyph:'users'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('付け回しを試す','demo-rotation',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('ボトルキープを試す','demo-bottles',{glyph:'box'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
+      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('来店から退店まで試す','demo-visit',{glyph:'table',tone:'primary'})}${button('開店から試す','demo-start',{glyph:'power'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('レジ締めを試す','demo-register',{glyph:'wallet'})}${button('監査ログを試す','demo-audit',{glyph:'history'})}${button('役職・権限を試す','demo-roles',{glyph:'users'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('歩合・成績を試す','demo-commission',{glyph:'users'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('付け回しを試す','demo-rotation',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('ボトルキープを試す','demo-bottles',{glyph:'box'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
         <section aria-labelledby="demo-role-label"><h3 id="demo-role-label">デモの権限</h3><p class="form-copy">現在の権限は${escape(currentRoleLabel())}です。同じデモデータで役割を切り替えて確認できます。</p><div class="ops-actions">${['admin','manager','staff','cast'].map((role) =>
           button(`${cloudLabels[role]}で試す`,'demo-role',{id:role,tone:!currentProfileId()&&role===demoRole?'primary':'secondary'})).join('')}
           ${Object.entries(state.rolePolicy?.custom ?? {}).map(([id,{label}]) => button(`${escape(label)}で試す`,'demo-role',
@@ -4253,11 +4395,12 @@ function paintDialog(layoutFileInput) {
         customerWorkspaceState(),customerUIApi(),{query:modal.seatCustomerQuery ?? '',selected:modal.seatGuestIds ?? []})
         + (cloudState.coldOffline ? '<p class="field-help">端末に保存した顧客を表示します。表示名・ふりがなで検索できます。</p>' : '') : '';
       const tablePicker=seatPicker(first,{primary:modal.tableId});
+      const visitContext=visitHeader(modal.visitReturn);
       present('来店登録',`${booking?`<p class="form-copy">${escape(booking.alias)} ・ ${booking.guests}名${booking.visitType==='vip'?' · VIP希望（初回セットで料金を確認）':''}</p>`:''}<div class="form-grid">${label('来店人数',`<input name="guests" type="number" min="1" max="100" step="1" value="${booking?.guests??2}" required inputmode="numeric"${booking?' readonly':''}>`)}${label('初回セット',`<select name="setId" aria-describedby="seat-set-hint" required>${options}</select>`,'<span id="seat-set-hint" role="status"></span>')}</div>${booking?tablePicker:''}${customerChoice}
         <details class="arrival-time-detail"><summary>来店時刻を指定</summary>${label('実際の来店日時（日本時間）',
           '<input type="datetime-local" name="arrivedAt">','未入力の場合は、登録した時刻を使います。')}</details>
         ${booking?button('予約・待機一覧へ戻る','floor-queue',{tone:'quiet'}):tablePicker}
-        <p class="field-help">同じグループで複数卓を使う場合は、追加の卓も選択します。伝票・残り時間・会計は全卓で共有します。</p>`,'来店を確定',{style:'modal-wide'});
+        <p class="field-help">同じグループで複数卓を使う場合は、追加の卓も選択します。伝票・残り時間・会計は全卓で共有します。</p>`,'来店を確定',{style:'modal-wide',headingContext:visitContext});
       refreshSeatSet();
       return;
     }
@@ -4274,8 +4417,9 @@ function paintDialog(layoutFileInput) {
     case 'move':
       present('卓移動・連結',`${headline}<p class="form-copy">移動先または追加する卓を選択してください。チェックを外した卓は、確定時に空席になります。</p>${seatPicker(ticket.tableIds,{ticketId:id})}`,'卓の変更を確定',{style:'modal-wide'});
       return;
-    case 'order':
-      present('注文を追加',`<div class="np-order-context">${headline}${renderOrderOther(ticket)}</div>
+    case 'order': {
+      const context=visitHeader(modal.visitReturn,ticket);
+      present('注文を追加',`<div class="np-order-context">${context?button('伝票に戻る','dismiss',{glyph:'arrow-left',tone:'quiet'}):headline}${renderOrderOther(ticket)}</div>
         <div class="np-order-main" data-order-view="${modal.orderView}">
           <div class="np-order-catalog">${renderOrderFilters(getOrderCategories(state),modal.category,modal.search,{escape,button,icon})}
             <div id="order-products">${renderProducts()}</div>
@@ -4288,7 +4432,7 @@ function paintDialog(layoutFileInput) {
             <p class="field-help" data-order-empty>商品を選ぶと、ここで注文内容を確認できます。</p></section>
         </div>
         <div id="order-draft-status" aria-live="polite"></div><div id="order-service-preview" role="status"></div>`,'注文を確定',
-      {style:'modal-wide np-order-dialog',footerLeading:renderOrderReviewButton({button})});
+      {style:'modal-wide np-order-dialog',headingContext:context,footerLeading:renderOrderReviewButton({button})});
       dialog.querySelector('#submit-dialog').formNoValidate=true;
       if(modal.orderDraftRaw){modal.orderDraftAdjusted=restoreOrderForm(dialog.querySelector('form'),modal.orderDraftRaw)||(!dialog.querySelector('[name=quantity]')&&Boolean(modal.product));}
       modal.orderInitialRaw=captureOrderForm(dialog.querySelector('form'));
@@ -4296,6 +4440,7 @@ function paintDialog(layoutFileInput) {
       updateOrderServicePreview();
       updateOrderDraftBanner();
       return;
+    }
     case 'extend': {
       const activePlanId = modal.extensionId ?? extensionPlans()[0]?.id;
       const options = extensionPlans().map((plan, index)=> {
@@ -4406,14 +4551,16 @@ function paintDialog(layoutFileInput) {
       if(ticket?.status!=='open'||ticket.discountRequest){
         present('お会計','<p class="form-copy">伝票が更新されました。会計を開き直してください。</p>',null,{style:'np-checkout-dialog'});return;
       }
-      const context=`<span class="np-checkout-context">${escape(titles(ticket))} · ${ticket.guests}名${customerName?` · ${escape(customerName)}`:''}</span>`;
+      const headingContext=visitHeader(modal.visitReturn,ticket);
+      const context=headingContext?'':`<span class="np-checkout-context">${escape(titles(ticket))} · ${ticket.guests}名${customerName?` · ${escape(customerName)}`:''}</span>`;
+      const back=headingContext?button('伝票に戻る','dismiss',{glyph:'arrow-left',tone:'quiet'}):undefined;
       const plan=openTerminalPlan(state,id);
       if(plan){
         const ready=terminalPlanReady(plan);
         present('お会計・端末決済確認',renderCheckoutTotal({due:plan.due,fee:plan.fee,deposit:q.deposit,context},yen)
           +(ready&&getCashPaymentAmount(planPayments(plan))>0?renderCheckoutCash(modal.cashReceived,{escape,button}):'')
           +renderTerminalPlan(plan,{escape,yen,button,isAdmin:currentRole()==='admin'}),
-        ready?'会計を確定':null,{style:'individual-checkout-dialog np-checkout-dialog'});
+        ready?'会計を確定':null,{style:'individual-checkout-dialog np-checkout-dialog',headingContext,footerLeading:back});
         updatePaymentNote();
         return;
       }
@@ -4433,13 +4580,16 @@ function paintDialog(layoutFileInput) {
       present('お会計',renderCheckoutTotal({due:q.remaining,deposit:q.deposit,context},yen)+paymentRows
         +`<details class="np-checkout-details"><summary>金額の内訳${icon('chevron-down',16)}</summary>${totalRows(q,{large:true,balanceLabel:'今回のお支払い額（加算前）'})}</details>`
         +(isVisitAutoExtensionPaused(ticket)?renderVisitAutoExtensionPaused({icon}):'')+renderCheckoutOther(ticket,q),
-      '会計を確定',{style:'individual-checkout-dialog np-checkout-dialog'});
+      '会計を確定',{style:'individual-checkout-dialog np-checkout-dialog',headingContext,footerLeading:back});
       updatePaymentNote();
       return;
     }
-    case 'depart':
-      present('退店を確定',`${headline}<p class="form-copy">${escape(titles(ticket))}を空席に戻します。確定済みの伝票は営業レポートから確認できます。</p>`,'退店・卓を解放');
+    case 'depart': {
+      const context=visitHeader(modal.visitReturn,ticket);
+      present('退店を確定',`${context?'':headline}<p class="form-copy">${escape(titles(ticket))}を空席に戻します。会計済みの伝票は伝票履歴から確認できます。</p>`,'退店・卓を解放',
+        {style:'np-visit-confirm',headingContext:context,footerLeading:context?button('伝票に戻る','dismiss',{glyph:'arrow-left',tone:'quiet'}):undefined});
       return;
+    }
     case 'receipt':
       present(`会計内訳 No. ${ticket.number}`, headline + receiptBody(ticket, q) + receiptActions(ticket,state.day.date), null,{style:'individual-checkout-dialog'});
       return;
@@ -5496,8 +5646,10 @@ function updateOrderReview(form) {
     const total=(line.expectedUnitPrice??prices.get(line.menuId))*line.quantity;
     return sum+total-getOrderLineDiscountAmount({...line,total});
   },0);
-  const subtotalLabel=`${quantity}点 · 小計 ${yen(subtotal)}${message?' · 入力未完了':''}`;
-  if(summary.textContent!==subtotalLabel)summary.textContent=subtotalLabel;
+  const count=summary.querySelector('[data-order-count]'),value=summary.querySelector('[data-order-value]');
+  const subtotalLabel=`${quantity}点 · 小計${message?' · 入力未完了':''}`;
+  if(count.textContent!==subtotalLabel)count.textContent=subtotalLabel;
+  if(value.textContent!==yen(subtotal))value.textContent=yen(subtotal);
   if(modal.product){
     const name=selected?cartOptionName(openProduct,selected,state):openProduct?.name??'選択中の商品';
     const total=selected?(selected.expectedUnitPrice??openProduct.price)*selected.quantity:0;
@@ -5954,8 +6106,8 @@ function openTicket(id) {
   if (!ticket) return;
   if (['departed','void'].includes(ticket.status)) { openDialog('receipt',{ticketId:id}); return; }
   if (dialog.open) dialog.close();
-  revealTable(ticket.tableIds[0]);
-  mobileDetails = true;
+  const preferred=ticket.tableIds.includes(selected)?selected:ticket.tableIds[0];
+  revealVisitTable(preferred,ticket,{detail:true});
   go('floor');
   if(ticket.npTargetStub)void focusActiveTicket(id);
 }
@@ -6051,8 +6203,8 @@ async function changeVisitAutoExtension(ticketId, source) {
             : `自動延長を再開しました。次の自動延長は${dateTime.format(deadline)}です。`);
           app.querySelector('.detail-dock button:not(:disabled)')?.focus({preventScroll:true});
         } else if (checkout && !current.discountRequest) {
-          revealTable(current.tableIds[0]);
-          mobileDetails = true;
+          const preferred=current.tableIds.includes(selected)?selected:current.tableIds[0];
+          revealVisitTable(preferred,current,{detail:true});
           openSettlement(ticketId);
         } else {
           const table = [...app.querySelectorAll('[data-action=table]')]
@@ -6110,6 +6262,7 @@ function renderPracticeEntry() {
 }
 
 function resetPracticeView() {
+  visitAnchor=null;visitFeedback=null;
   announcedAutoExtensions.clear();
   announcedVisitEnds.clear();
   selected = null;
@@ -7362,7 +7515,21 @@ function clickAction(target) {
     handleLayoutEditorAction(dialog, modal.layout, target, escape);
     return;
   }
-  if (action === 'hide-detail') { mobileDetails=false; render(); if(matchMedia('(max-width: 1050px)').matches)app.querySelector('.is-selected')?.focus({preventScroll:true}); return; }
+  if(action==='floor-return-visit'){
+    const anchor=visitAnchor;
+    if(page!=='floor'||!anchor||anchor.scope!==visitWorkspaceKey())return;
+    if(anchor.ticketId){
+      if(!restoreVisit(anchor))return;
+      render();
+      app.querySelector('.detail-mobile-close')?.focus({preventScroll:true});
+      const ticket=getTicketForTable(state,selected);
+      if(ticket?.npTargetStub)void focusActiveTicket(ticket.id);
+    }else if(anchor.tableId===id&&!getTicketForTable(state,id)&&revealVisitTable(id,null)){
+      render();focusFloorTable(id);
+    }
+    return;
+  }
+  if (action === 'hide-detail') { mobileDetails=false; render(); if(matchMedia('(max-width: 1050px)').matches)focusFloorTable(selected); return; }
   if (action === 'dismiss') { if(modal?.type==='cloud'&&cloudBusy&&cloudState.mfaEnrollment)return; if(confirmOrderDeparture())dialog.close(); return; }
   if (action === 'open-ticket') { openTicket(id); return; }
   if(action==='focus-ticket'){void focusActiveTicket(id);return;}
@@ -7387,8 +7554,7 @@ function clickAction(target) {
       else if (permittedAction('seat')) openDialog('seat',{tableId:id});
       return;
     }
-    selected = id;
-    mobileDetails = true;
+    revealVisitTable(id,ticket,{detail:true});
     render({preserveFocus:true});
     if (matchMedia('(max-width: 1050px)').matches) app.querySelector('.detail-mobile-close')?.focus();
     if(ticket.npTargetStub)void focusActiveTicket(ticket.id);
@@ -7400,8 +7566,9 @@ function clickAction(target) {
     return;
   }
   if (['demo','open','seat','close'].includes(action)) {openDialog(action); return;}
-  if (['demo-start','demo-live','demo-cash','demo-register','demo-audit','demo-roles','demo-reports','demo-commission','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-bottles','demo-customer-insights'].includes(action)) {
+  if (['demo-start','demo-live','demo-visit','demo-cash','demo-register','demo-audit','demo-roles','demo-reports','demo-commission','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-bottles','demo-customer-insights'].includes(action)) {
     const fromOpening = action === 'demo-start';
+    const visitSample=action==='demo-visit';
     const roleSample = action === 'demo-roles';
     const auditSample = action === 'demo-audit';
     const registerSample = action === 'demo-register';
@@ -7423,9 +7590,9 @@ function clickAction(target) {
     const customerNoticeSample = action === 'demo-customer-notices';
     const bottleSample = action === 'demo-bottles';
     const customerInsightsSample = action === 'demo-customer-insights';
-    let sample = auditSample?createAuditDemo():carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : bottleSample ? createBottleKeepDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : shiftSample ? createShiftDemo() : bookingSample ? createBookingDemo() : rotationSample ? createRotationDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample || commissionSample ? createPeriodReportDemo(Date.now(),{commission:commissionSample})
+    let sample = visitSample?createVisitWorkflowDemo():auditSample?createAuditDemo():carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : bottleSample ? createBottleKeepDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : shiftSample ? createShiftDemo() : bookingSample ? createBookingDemo() : rotationSample ? createRotationDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample || commissionSample ? createPeriodReportDemo(Date.now(),{commission:commissionSample})
       : cashSample ? createCashDemo() : createPhaseTwoDemo(fromOpening ? 'closed' : 'live');
-    if (roleSample || auditSample || carrySample || helpSample || alertSample || cashSample || reportSample || commissionSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || bookingSample || rotationSample || dutySample || customerNoticeSample || bottleSample || customerInsightsSample) demoRole = 'admin';
+    if (visitSample || roleSample || auditSample || carrySample || helpSample || alertSample || cashSample || reportSample || commissionSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || bookingSample || rotationSample || dutySample || customerNoticeSample || bottleSample || customerInsightsSample) demoRole = 'admin';
     if (fromOpening) {
       sample.tables = structuredClone(state.tables);
       sample.layoutAreas = getLayoutAreas(state);
@@ -7454,7 +7621,8 @@ function clickAction(target) {
     saveState(sample);
     announcedAutoExtensions.clear();
     announcedVisitEnds.clear();
-    selected = fromOpening || cashSample || reportSample || analyticsSample || customerInsightsSample ? null : 'a1';
+    visitAnchor=null;visitFeedback=null;
+    selected = fromOpening || visitSample || cashSample || reportSample || analyticsSample || customerInsightsSample ? null : 'a1';
     area=null; filter='all'; showHiddenStock=false; mobileDetails=false; rotationSearch=''; rotationLimit=rotationPageSize;
     reportDate = ''; resetCashView(); resetCommissionView(); registerHistoryDate=''; registerHistoryCount=registerHistoryLimit; customersQuery = ''; bottleSearch=''; bottleLimits={}; customerFilters = {}; customerListPage = 0; customerInsightView = {rank:'',page:0};
     analyticsRange = analyticsSample ? {start:getReportDates(sample)[0],end:sample.day.date} : {};
@@ -7478,7 +7646,7 @@ function clickAction(target) {
       toast(bottleSample?'ボトルキープのサンプルを読み込みました。':rotationSample?'付け回しのサンプルを読み込みました。':carrySample?'前月の返金と給与繰越調整のサンプルを読み込みました。':customerInsightsSample?'顧客分析・ランクのサンプルを読み込みました。':helpSample?'ヘルプ接客30分の承認待ちサンプルを読み込みました。':alertSample?'営業確認のサンプルを読み込みました。':analyticsSample ? '滞在・指名分析のサンプルを読み込みました。' : customerNoticeSample ? '顧客のお知らせのサンプルを読み込みました。' : laborSample ? '役職別の勤怠と人件費のサンプルを読み込みました。' : shiftSample ? '確定シフトと勤務希望のサンプルを読み込みました。' : dutySample ? 'A-01の注文では、勤務中の美月を担当に選べます。' : payrollSample ? '給与と日払いのサンプルを読み込みました。' : billingSample ? 'A-01は約30秒後に自動延長。A-02の自動延長はオフです。'
         : commissionSample ? '歩合のサンプルを読み込みました。'
         : reportSample ? '期間集計のサンプルを読み込みました。'
-        : registerSample ? 'レジ締めのサンプルを読み込みました。' : cashSample ? '入出金と日報のサンプルを読み込みました。' : '営業中のサンプルを読み込みました。');
+        : visitSample ? '来店・注文・会計・退店のサンプルを読み込みました。' : registerSample ? 'レジ締めのサンプルを読み込みました。' : cashSample ? '入出金と日報のサンプルを読み込みました。' : '営業中のサンプルを読み込みました。');
     }
     return;
   }
@@ -9190,15 +9358,21 @@ dialog.addEventListener('close',()=> {
     activeBarcodeScan?.close();
     const wasOrder=modal?.type==='order';
     const wasCheckout=modal?.type==='settle';
+    const visitReturn=modal?.visitReturn,result=modal?.visitResult;
     modal=null;
-    if(wasOrder&&!isDeviceLocked())render({preserveFocus:true});
+    const restored=!result&&!demoPractice&&visitReturn?.ticketId&&restoreVisit(visitReturn);
+    if((wasOrder||restored)&&!isDeviceLocked())render({preserveFocus:true});
     if (pendingStorage) {
       pendingStorage = false;
       if (!cloudState.store) { state = loadState(); syncFloorSelection(); render(); }
     }
     // Native dialog closure is asynchronous. If the operator has already
     // moved within the receipt panel, don't steal focus back to the opener.
-    if(mobileDetails&&matchMedia('(max-width: 1050px)').matches&&app.querySelector('.detail.mobile-visible')?.contains(document.activeElement)){/* keep the operator's current control */}
+    if(result?.kind==='depart'&&result.status==='saved'&&page==='floor'&&result.scope===visitWorkspaceKey()){
+      focusFloorTable(result.tableId);
+    }else if(wasCheckout&&result?.status==='saved'&&mobileDetails){
+      app.querySelector('.detail-dock [data-action="depart"]')?.focus({preventScroll:true});
+    }else if(mobileDetails&&matchMedia('(max-width: 1050px)').matches&&app.querySelector('.detail.mobile-visible')?.contains(document.activeElement)){/* keep the operator's current control */}
     else if (priorFocus?.isConnected) priorFocus.focus({preventScroll:true});
     else if(mobileDetails&&matchMedia('(max-width: 1050px)').matches){
       const panel=app.querySelector('.detail.mobile-visible'),action=priorFocus?.dataset?.action,id=priorFocus?.dataset?.id;
@@ -9222,7 +9396,7 @@ document.addEventListener('keydown', (event) => {
     }
   }
   if (event.key === 'Escape' && !workspaceMenu.open && !dialog.open && mobileDetails && matchMedia('(max-width: 1050px)').matches) {
-    mobileDetails = false; render(); app.querySelector('.is-selected')?.focus();
+    mobileDetails=false;render();focusFloorTable(selected);
   }
 });
 window.addEventListener('resize',fitDetailViewport,{passive:true});
@@ -9292,7 +9466,7 @@ setInterval(()=> {
       render({preserveFocus:true});
       return;
     }
-    for (const time of app.querySelectorAll('[data-ends]')) time.textContent=timer(Number(time.dataset.ends),now);
+    for (const time of app.querySelectorAll('[data-ends]')) time.textContent=visitCountdown(Number(time.dataset.ends),now);
     for (const countdown of app.querySelectorAll('[data-auto-extension-deadline]')) {
       countdown.textContent = formatAutoExtensionCountdown(Number(countdown.dataset.autoExtensionDeadline),now);
     }
