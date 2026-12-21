@@ -430,6 +430,16 @@
   :where(html[data-theme="dark"]) .layout-msg.is-error, :where(html[data-theme="dark"]) .layout-msg.error, :where(html[data-theme="dark"]) .layout-msg[role="alert"] { color: #ffc1d3; border-color: #86506a; background: #402738; }
   :where(html[data-theme="dark"]) .layout-empty { color: var(--muted); }
   :where(html[data-theme="dark"]) .seating-plan-toolbar .layout-areas { border-color: transparent; background: transparent; }
+  /* floor-queue.css */
+  :where(html[data-theme="dark"]) .np-booking-section, :where(html[data-theme="dark"]) .np-booking-older, :where(html[data-theme="dark"]) .np-booking-form-options { background: var(--np-surface,var(--panel)); }
+  :where(html[data-theme="dark"]) .np-booking-section > header { color: var(--np-ink,var(--text)); }
+  :where(html[data-theme="dark"]) .np-booking-section > header span, :where(html[data-theme="dark"]) .np-booking-pagination span, :where(html[data-theme="dark"]) .np-booking-meta, :where(html[data-theme="dark"]) .np-booking-empty, :where(html[data-theme="dark"]) .np-booking-identity small { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-booking-identity strong { color: var(--np-ink,var(--text)); }
+  :where(html[data-theme="dark"]) .np-booking-status { background: var(--panel-2,var(--panel)); color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-booking-status[data-status="waiting"], :where(html[data-theme="dark"]) .np-booking-alert { background: #3a2e20; color: #ffd69d; }
+  :where(html[data-theme="dark"]) .np-booking-status[data-status="reserved"] { background: #1e304a; color: #b5d4ff; }
+  :where(html[data-theme="dark"]) .np-booking-more summary, :where(html[data-theme="dark"]) .np-booking-older > summary, :where(html[data-theme="dark"]) .np-booking-form-options > summary { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-booking-more[open] summary { color: var(--np-ink,var(--text)); }
   /* layout-transfer.css */
   :where(html[data-theme="dark"]) .layout-transfer-export, :where(html[data-theme="dark"]) .layout-transfer-import { border-color: #405e87; background: #202b40; }
   :where(html[data-theme="dark"]) .layout-transfer-export { background: linear-gradient(115deg, #29243d, #1e304a 76%); }

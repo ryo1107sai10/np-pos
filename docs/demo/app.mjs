@@ -49,7 +49,7 @@ import {renderKitchenBoard} from './kitchen-ui.mjs';
 import {kitchenStages,stockReusable} from './kitchen.mjs';
 import { renderSecurityAudit } from './security-audit-ui.mjs';
 import { bookingForTable, getFloorBooking, isActiveBooking } from './floor-queue.mjs';
-import { bookingTimeLabel,renderFloorBookingClose,renderFloorBookingEditor,renderFloorQueue } from './floor-queue-ui.mjs';
+import { bookingTimeLabel,renderFloorBookingClose,renderFloorBookingEditor,renderFloorQueue,renderFloorQueueResults } from './floor-queue-ui.mjs';
 import { renderCommissionCampaigns,renderCommissionCampaignEditor,renderCommissionCampaignCancel } from './commission-campaign-ui.mjs';
 import { apply, businessDate, createDemo, createFloorLookup, discountReasonCodes, exportStoreConfiguration, getItemCommission, getLayoutAreas, getLayoutTables, getManagerDiscountLimit, getOverdueExtensionCount, getTableLabel, getTicketForTable, getTicketTableLabels, maxOverdueExtensionCount, parseStoreConfiguration, quote, summary, tableStatus, yen } from './engine.mjs';
 import { icon } from './icons.mjs';
@@ -96,7 +96,7 @@ import { findPrintableTicket, getPrintAutoKind, getPrintDocuments, printVersion,
 import { printDocumentTitles, printSettingsDocumentKinds, renderDailyPayReceipt, renderExtensionQuote, renderPrintOptions, renderPrintPreview, renderPrintSettings, renderPrintTest } from './print-ui.mjs';
 import { eposReceiptDocuments, epsonAssistantLink, makeEposReceipt, readReceiptPrinter, receiptPrinterFromForm,
   renderReceiptPrinterFields, saveReceiptPrinter, sendEposLan } from './receipt-printer.mjs';
-import { createPayrollCarryDemo,createHelpCompensationDemo, createCustomerInsightsDemo, createOperationalReviewDemo, createBillingDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createShiftDemo, createVisitAnalyticsDemo } from './phase-two-demo.mjs';
+import { createPayrollCarryDemo,createHelpCompensationDemo, createCustomerInsightsDemo, createOperationalReviewDemo, createBillingDemo, createBookingDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createShiftDemo, createVisitAnalyticsDemo } from './phase-two-demo.mjs';
 import * as customerUI from './customer-ui.mjs';
 import { buildCustomerCohortCsv, customerRankLabels, getCustomerInsights } from './customer-insights.mjs';
 import { renderCustomerInsights, renderCustomerRankSettings, readCustomerRankSettings } from './customer-insights-ui.mjs';
@@ -701,6 +701,7 @@ async function openRefundApproval(action,approvalId,decision){
 function approvalPage(){page='refund-approvals';history.replaceState(null,'','#refund-approvals');window.scrollTo(0,0);}
 function permittedAction(action) {
   if (isDeviceLocked()) return false;
+  if (['floor-queue-today','floor-queue-retry'].includes(action)) return modal?.type==='floor-queue'&&permittedAction('floor-queue');
   if (['shift-today','shift-period','shift-navigate','shift-requests','shift-page'].includes(action)) return page==='shifts'&&canOpenPage(page);
   if (['floor-more','ticket-more','line-more'].includes(action)) return page === 'floor' && hasWorkspace() && !cloudState.historyReadOnly;
   if(action.startsWith('active-record-'))return currentRole()==='admin'&&!currentProfileId()&&!cloudState.coldOffline&&(!cloudState.store||cloudState.liveScope?.streamedArchiveMode===true&&cloudState.status==='synced'&&!cloudState.pending&&!cloudState.restricted);
@@ -3293,15 +3294,16 @@ function paintDialog(layoutFileInput) {
       present('期間別歩合の取消',renderCommissionCampaignCancel(row,{escape}),'取消を確定',{style:'ops-modal'});return;
     }
     case 'floor-queue':
-      present('予約・待機一覧',renderFloorQueue(state,modal.queueDate??state.day.date,{escape,button,tableName,history:modal.queueHistory}),null,{style:'ops-modal'});
+      present('予約・待機一覧',renderFloorQueue(state,modal.queueDate,floorQueueApi(modal)),null,{style:'ops-modal np-booking-dialog'});
       return;
     case 'floor-booking-editor': {
       const booking=modal.bookingId?getFloorBooking(state,modal.bookingId):null;
       if (modal.bookingId && !isActiveBooking(booking)) {
         present('予約・待機の編集','<p class="form-copy">すでに処理済みです。一覧を開き直してください。</p>',null); return;
       }
-      present(modal.kind==='reservation'?'予約の登録・編集':'待機客の受付・編集',
-        renderFloorBookingEditor(state,{booking,kind:modal.kind,selectedDate:modal.queueDate??state.day.date},{escape,button,tableName}),
+      const title=booking?(modal.kind==='reservation'?'予約の変更':'待機受付の変更')
+        :(modal.kind==='reservation'?'予約を登録':'待機客を受付');
+      present(title,renderFloorBookingEditor(state,{booking,kind:modal.kind,selectedDate:modal.queueDate},{escape,button,tableName}),
         '保存する',{style:'ops-modal'});
       return;
     }
@@ -3310,8 +3312,10 @@ function paintDialog(layoutFileInput) {
       const booking=getFloorBooking(state,modal.bookingId);
       if (!isActiveBooking(booking)) { present('予約・待機','<p class="form-copy">すでに処理済みです。一覧を開き直してください。</p>',null);return; }
       if (modal.type==='floor-booking-arrive') {
-        present('予約来店の受付',`<p class="form-copy">${escape(booking.alias)} ・ ${booking.guests}名を待機中に変更します。案内時に伝票へ登録できます。</p>`,'来店を受付');
-      } else present('予約・待機の終了',renderFloorBookingClose(booking,{escape,button,tableName}),'終了を確定',{style:'ops-modal'});
+        present('予約来店の受付',`<p class="form-copy">${escape(booking.alias)} ・ ${booking.guests}名を来店待ちに追加します。</p>`
+          +button('予約・待機一覧へ戻る','floor-queue',{tone:'quiet'}),'来店を受付',{style:'ops-modal'});
+      } else present(booking.status==='reserved'?'予約のキャンセル':'待機の終了',
+        renderFloorBookingClose(booking,{escape,button,tableName}),'終了を確定',{style:'ops-modal'});
       return;
     }
     case 'rotation-board':
@@ -3880,7 +3884,7 @@ function paintDialog(layoutFileInput) {
         present('体験クエスト','<p class="form-copy">体験クエストの練習中です。</p>' + button('練習を終了','practice-stop'),null,{style:'ops-modal'});
         return;
       }
-      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
+      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
         <section aria-labelledby="demo-role-label"><h3 id="demo-role-label">デモの権限</h3><p class="form-copy">現在の権限は${escape(currentRoleLabel())}です。同じデモデータで役割を切り替えて確認できます。</p><div class="ops-actions">${['admin','manager','staff','cast'].map((role) =>
           button(`${cloudLabels[role]}で試す`,'demo-role',{id:role,tone:!currentProfileId()&&role===demoRole?'primary':'secondary'})).join('')}
           ${Object.entries(state.rolePolicy?.custom ?? {}).map(([id,{label}]) => button(`${escape(label)}で試す`,'demo-role',
@@ -3910,10 +3914,12 @@ function paintDialog(layoutFileInput) {
       const customerChoice = currentRoleAllows('customers') ? customerUI.renderSeatCustomer(
         customerWorkspaceState(),customerUIApi(),{query:modal.seatCustomerQuery ?? '',selected:modal.seatGuestIds ?? []})
         + (cloudState.coldOffline ? '<p class="field-help">端末に保存した顧客を表示します。表示名・ふりがなで検索できます。</p>' : '') : '';
-      present('来店登録',`${booking?`<p class="form-copy">予約・待機からご案内：${escape(booking.alias)} ・ ${booking.guests}名${booking.visitType==='vip'?' · VIP希望（初回セットで料金を確認）':''}。来店人数を変更する場合は予約・待機の編集に戻ってください。</p>`:''}<div class="form-grid">${label('来店人数',`<input name="guests" type="number" min="1" max="100" step="1" value="${booking?.guests??2}" required inputmode="numeric"${booking?' readonly':''}>`)}${label('初回セット',`<select name="setId" aria-describedby="seat-set-hint" required>${options}</select>`,'<span id="seat-set-hint" role="status"></span>')}</div>${customerChoice}
+      const tablePicker=seatPicker(first,{primary:modal.tableId});
+      present('来店登録',`${booking?`<p class="form-copy">${escape(booking.alias)} ・ ${booking.guests}名${booking.visitType==='vip'?' · VIP希望（初回セットで料金を確認）':''}</p>`:''}<div class="form-grid">${label('来店人数',`<input name="guests" type="number" min="1" max="100" step="1" value="${booking?.guests??2}" required inputmode="numeric"${booking?' readonly':''}>`)}${label('初回セット',`<select name="setId" aria-describedby="seat-set-hint" required>${options}</select>`,'<span id="seat-set-hint" role="status"></span>')}</div>${booking?tablePicker:''}${customerChoice}
         <details class="arrival-time-detail"><summary>来店時刻を指定</summary>${label('実際の来店日時（日本時間）',
           '<input type="datetime-local" name="arrivedAt">','未入力の場合は、登録した時刻を使います。')}</details>
-        ${seatPicker(first,{primary:modal.tableId})}<p class="field-help">同じグループで複数卓を使う場合は、追加の卓も選択します。伝票・残り時間・会計は全卓で共有します。</p>`,'来店を確定',{style:'modal-wide'});
+        ${booking?button('予約・待機一覧へ戻る','floor-queue',{tone:'quiet'}):tablePicker}
+        <p class="field-help">同じグループで複数卓を使う場合は、追加の卓も選択します。伝票・残り時間・会計は全卓で共有します。</p>`,'来店を確定',{style:'modal-wide'});
       refreshSeatSet();
       return;
     }
@@ -5810,22 +5816,25 @@ function clickAction(target) {
     openDialog(action,{ruleId:id});return;
   }
   if(action==='settlement-facts-export'){openDialog(action);return;}
-  if (action==='floor-queue') { openFloorQueue(target.dataset.queueDate??state.day.date); return; }
+  if (action==='floor-queue') { openFloorQueue(target.dataset.queueDate??modal?.queueDate,modal?.queueSearch); return; }
+  if (action==='floor-queue-today') { selectFloorQueueDate(operationBusinessDate(state)); return; }
+  if (action==='floor-queue-retry') { void loadFloorBookingHistory(modal); return; }
   if(action==='floor-booking-more'){void loadFloorBookingHistory(modal,true);return;}
   if (['floor-booking-new','floor-wait-new'].includes(action)) {
-    const queueDate=modal?.queueDate??state.day.date;
-    if (action==='floor-wait-new' && (state.day.status!=='open'||queueDate!==state.day.date)) return;
-    openDialog('floor-booking-editor',{queueDate,kind:action==='floor-booking-new'?'reservation':'walkIn'}); return;
+    const {queueDate=operationBusinessDate(state),queueSearch}=modal??{};
+    const wait=action==='floor-wait-new';
+    if (wait&&state.day.status!=='open') return;
+    openDialog('floor-booking-editor',{queueDate:wait?state.day.date:queueDate,queueSearch,kind:wait?'walkIn':'reservation'}); return;
   }
   if (['floor-booking-edit','floor-booking-arrive','floor-booking-close','floor-booking-seat'].includes(action)) {
     const booking=getFloorBooking(state,id);
     if (!isActiveBooking(booking)) return;
-    const queueDate=modal?.queueDate??booking.date;
-    if (action==='floor-booking-edit') openDialog('floor-booking-editor',{queueDate,bookingId:id,kind:booking.kind});
-    else if (action==='floor-booking-close') openDialog(action,{queueDate,bookingId:id});
+    const {queueDate=booking.date,queueSearch}=modal??{};
+    if (action==='floor-booking-edit') openDialog('floor-booking-editor',{queueDate,queueSearch,bookingId:id,kind:booking.kind});
+    else if (action==='floor-booking-close') openDialog(action,{queueDate,queueSearch,bookingId:id});
     else if (state.day.status==='open' && booking.date===state.day.date) {
-      if (action==='floor-booking-arrive' && booking.status==='reserved') openDialog(action,{queueDate,bookingId:id});
-      if (action==='floor-booking-seat') openDialog('seat',{floorBookingId:id});
+      if (action==='floor-booking-arrive' && booking.status==='reserved') openDialog(action,{queueDate,queueSearch,bookingId:id});
+      if (action==='floor-booking-seat') openDialog('seat',{floorBookingId:id,queueDate,queueSearch});
     }
     return;
   }
@@ -6675,7 +6684,7 @@ function clickAction(target) {
     return;
   }
   if (['demo','open','seat','close','record-cash'].includes(action)) {openDialog(action); return;}
-  if (['demo-start','demo-live','demo-cash','demo-reports','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-cast-duty','demo-customer-notices','demo-customer-insights'].includes(action)) {
+  if (['demo-start','demo-live','demo-cash','demo-reports','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-cast-duty','demo-customer-notices','demo-customer-insights'].includes(action)) {
     const fromOpening = action === 'demo-start';
     const cashSample = action === 'demo-cash';
     const reportSample = action === 'demo-reports';
@@ -6688,12 +6697,13 @@ function clickAction(target) {
     const payrollSample = action === 'demo-payroll';
     const laborSample = action === 'demo-labor';
     const shiftSample = action === 'demo-shifts';
+    const bookingSample = action === 'demo-bookings';
     const dutySample = action === 'demo-cast-duty';
     const customerNoticeSample = action === 'demo-customer-notices';
     const customerInsightsSample = action === 'demo-customer-insights';
-    let sample = carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : shiftSample ? createShiftDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample ? createPeriodReportDemo()
+    let sample = carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : shiftSample ? createShiftDemo() : bookingSample ? createBookingDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample ? createPeriodReportDemo()
       : cashSample ? createCashDemo() : createPhaseTwoDemo(fromOpening ? 'closed' : 'live');
-    if (carrySample || helpSample || alertSample || cashSample || reportSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || dutySample || customerNoticeSample || customerInsightsSample) demoRole = 'admin';
+    if (carrySample || helpSample || alertSample || cashSample || reportSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || bookingSample || dutySample || customerNoticeSample || customerInsightsSample) demoRole = 'admin';
     if (fromOpening) {
       sample.tables = structuredClone(state.tables);
       sample.layoutAreas = getLayoutAreas(state);
@@ -6730,7 +6740,10 @@ function clickAction(target) {
     const laborPage=page==='attendance' ? 'attendance' : 'labor';
     go(carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : shiftSample ? 'shifts' : helpSample || payrollSample ? 'payroll' : reportSample ? 'reports' : cashSample ? 'cash' : 'floor');
     if (fromOpening) openDialog('open');
-    else {
+    else if (bookingSample) {
+      openFloorQueue();
+      toast('予約と来店待ちのサンプルを読み込みました。');
+    } else {
       dialog.close();
       toast(carrySample?'前月の返金と給与繰越調整のサンプルを読み込みました。':customerInsightsSample?'顧客分析・ランクのサンプルを読み込みました。':helpSample?'ヘルプ接客30分の承認待ちサンプルを読み込みました。':alertSample?'営業確認のサンプルを読み込みました。':analyticsSample ? '滞在・指名分析のサンプルを読み込みました。' : customerNoticeSample ? '顧客のお知らせのサンプルを読み込みました。' : laborSample ? '役職別の勤怠と人件費のサンプルを読み込みました。' : shiftSample ? '確定シフトと勤務希望のサンプルを読み込みました。' : dutySample ? 'A-01の注文では、勤務中の美月を担当に選べます。' : payrollSample ? '給与と日払いのサンプルを読み込みました。' : billingSample ? 'A-01は約30秒後に自動延長。A-02の自動延長はオフです。'
         : reportSample ? '期間集計のサンプルを読み込みました。'
@@ -6875,29 +6888,61 @@ async function downloadPayrollZip({records,storeName,start,end,control,periodRef
   }
 }
 
-function openFloorQueue(date){
- openDialog('floor-queue',{queueDate:date});
+function floorQueueApi(active){
+ return {escape,button,tableName,query:active.queueSearch,history:active.queueHistory,demo:!cloudState.store&&!demoPractice};
+}
+function refreshFloorQueueResults(active){
+ const results=dialog.querySelector('[data-booking-results]');
+ if (modal===active&&results) results.innerHTML=renderFloorQueueResults(state,active.queueDate,floorQueueApi(active));
+}
+function selectFloorQueueDate(date){
+ if(modal?.type!=='floor-queue'||!isReportDate(date)||date===modal.queueDate)return;
+ const focus=document.activeElement;
+ modal.queueDate=date;
+ modal.queueHistory=null;
+ paintDialog();
+ if(focus?.name==='floorQueueDate')dialog.querySelector('[name=floorQueueDate]')?.focus({preventScroll:true});
+ else dialog.querySelector('[data-action="floor-queue-today"]')?.focus({preventScroll:true});
+ void loadFloorBookingHistory(modal);
+}
+function updateFloorQueueSearch(event){
+ if(modal?.type!=='floor-queue'||event.target.name!=='floorQueueSearch'||event.isComposing)return;
+ const query=event.target.value;
+ if(query===modal.queueSearch)return;
+ modal.queueSearch=query;
+ refreshFloorQueueResults(modal);
+}
+function openFloorQueue(date=operationBusinessDate(state),query=''){
+ if(!permittedAction('floor-queue'))return;
+ openDialog('floor-queue',{queueDate:date,queueSearch:query});
  void loadFloorBookingHistory(modal);
 }
 async function loadFloorBookingHistory(active,more=false){
- if(active?.type!=='floor-queue'||modal!==active||!cloudState.liveScope?.omittedFields?.includes('floorBookings.history')||!permittedAction('floor-queue')||active.queueHistory?.loading)return;
+ if(active?.type!=='floor-queue'||modal!==active||!cloudState.liveScope?.omittedFields?.includes('floorBookings.history')
+   ||currentProfileId()||!permittedAction('floor-queue')||active.queueHistory?.loading)return;
  const date=active.queueDate,revision=cloudState.revision,previous=more?active.queueHistory:null;
  if(more&&previous?.nextAfter==null)return;
- const history={records:previous?.records??[],nextAfter:previous?.nextAfter??null,loading:true};active.queueHistory=history;paintDialog();
+ const history={records:previous?.records??[],nextAfter:previous?.nextAfter??null,loading:true};
+ active.queueHistory=history;
+ refreshFloorQueueResults(active);
  try{const result=await cloud.readBookingHistory({revision,date,after:history.nextAfter});
   if(modal!==active||active.queueHistory!==history||!dialog.open||active.queueDate!==date||cloudState.revision!==revision)return;
   history.records=[...history.records,...result.records];history.nextAfter=result.nextAfter;
  }catch(error){history.error=error.message;}
- finally{history.loading=false;if(modal===active&&active.queueHistory===history&&dialog.open)paintDialog();}
+ finally{
+  history.loading=false;
+  if(modal===active&&active.queueHistory===history&&dialog.open)refreshFloorQueueResults(active);
+ }
 }
 async function commitFloorBooking(command,message) {
-  let date=modal?.queueDate??state.day.date;
+  let date=modal?.queueDate??operationBusinessDate(state);
+  const query=command.type==='saveFloorBooking'&&!command.bookingId?'':modal?.queueSearch;
   const next=await commit(command,message);
   if (next && command.type==='saveFloorBooking') {
     const saved=command.bookingId?getFloorBooking(next,command.bookingId):next.floorBookings?.at(-1);
     date=saved?.date??date;
   }
-  if (next && !dialog.open && permittedAction('floor-queue')) openFloorQueue(date);
+  if (next && !dialog.open) openFloorQueue(date,query);
 }
 
 async function exportSettlementFacts(range) {
@@ -7881,8 +7926,8 @@ dialog.addEventListener('change', (event) => {
   if(['ticket-split','ticket-merge','ticket-partial-settle'].includes(modal?.type))refreshTicketTransfer(event);
   const {name,value,checked} = event.target;
   if(modal?.type==='business-data-view'&&name==='businessDataTable'){const spec=modal.manifest?.tables.find(t=>t.table===value);if(spec&&!modal.loading)void loadBusinessDataPage(modal,spec);return;}
-  if (modal?.type==='floor-queue'&&name==='floorQueueDate'&&/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    modal.queueDate=value;modal.queueHistory=null;paintDialog();void loadFloorBookingHistory(modal);return;
+  if (modal?.type==='floor-queue'&&name==='floorQueueDate') {
+    selectFloorQueueDate(value);return;
   }
   if (modal?.type === 'attendance-batch' && name === 'attendanceRow') {
     const fields = event.target.closest('[data-attendance-batch-row]')?.querySelector('[data-attendance-batch-fields]');
@@ -8141,6 +8186,7 @@ dialog.addEventListener('compositionend',(event)=> {
   updateSeatCustomerSearch(event);
   updateGuideSearch(event);
   updateCompanionSearch(event);
+  updateFloorQueueSearch(event);
 });
 dialog.addEventListener('click',(event)=>{
   const view=event.target.closest('[data-customer-view]');
@@ -8150,6 +8196,7 @@ dialog.addEventListener('click',(event)=>{
   for (const panel of dialog.querySelectorAll('[data-customer-panel]')) panel.hidden=panel.dataset.customerPanel!==modal.customerView;
 });
 dialog.addEventListener('input',(event)=> {
+  if(event.target.name==='floorQueueSearch'){updateFloorQueueSearch(event);return;}
   if(modal?.type==='order'&&!event.isComposing)queueMicrotask(()=>{if(modal?.type==='order'&&dialog.open)persistOrderDraft();});
   if(modal?.type==='partial-refund-line'&&event.target.name?.startsWith('partialRefund_'))syncPartialRefundMix(modal.partialRefundChoices?.find(row=>row.quantity===modal.partialRefundExpected?.refundQuantity));
   if(modal?.type==='partial-refund-line'&&event.target.name==='partialRefundRow')syncPartialRefundRows(modal.partialRefundChoices?.find(row=>row.quantity===modal.partialRefundExpected?.refundQuantity));

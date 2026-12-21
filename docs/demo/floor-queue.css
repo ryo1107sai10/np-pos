@@ -1,0 +1,69 @@
+.np-booking-board, .np-booking-results, .np-booking-editor, .np-booking-current {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.np-booking-dialog .modal-body { align-content: start; scrollbar-gutter: stable; }
+.np-booking-primary, .np-booking-actions, .np-booking-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.np-booking-primary > .btn { flex: 1; }
+.np-booking-dialog :is(.btn, input, select), .np-booking-editor :is(input, select) { min-height: 44px; }
+.np-booking-filters { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 8px; }
+.np-booking-filters .field, .np-booking-editor .field { min-width: 0; margin: 0; }
+.np-booking-filters input, .np-booking-editor :is(input,select):not([type=checkbox]) { width: 100%; min-width: 0; }
+.np-booking-date { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 6px; align-items: end; }
+.np-booking-date input { font-variant-numeric: tabular-nums; }
+.np-booking-section, .np-booking-older, .np-booking-form-options {
+  border: 1px solid var(--np-stroke,var(--line));
+  background: var(--np-surface,var(--panel));
+  border-radius: 12px;
+  padding: 0 10px;
+  min-width: 0;
+}
+.np-booking-section > header {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  padding: 10px 0; color: var(--np-ink,var(--text));
+}
+.np-booking-section h3 { margin: 0; font-size: 15px; }
+.np-booking-section > header span, .np-booking-pagination span, .np-booking-meta, .np-booking-empty, .np-booking-identity small {
+  color: var(--np-subtle,var(--muted)); font-size: 12px;
+}
+.np-booking-section > header span { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.np-booking-list { list-style: none; margin: 0; padding: 0; }
+.np-booking-row {
+  display: grid; min-width: 0; gap: 5px; padding: 9px 0;
+  border-top: 1px solid var(--np-divider,var(--line));
+}
+.np-booking-main { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 6px; }
+.np-booking-identity { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.np-booking-identity strong { color: var(--np-ink,var(--text)); font-size: 14px; }
+.np-booking-status {
+  font-size: 11px; white-space: nowrap; padding: 3px 7px; border-radius: 999px;
+  background: var(--panel-2,var(--panel)); color: var(--np-subtle,var(--muted));
+}
+.np-booking-status[data-status="waiting"], .np-booking-alert { background: #fcf2da; color: #795219; }
+.np-booking-status[data-status="reserved"] { background: #eaf1fb; color: #2b4d78; }
+.np-booking-alert { font-size: 12px; width: fit-content; margin: 0; padding: 3px 6px; border-radius: 5px; }
+.np-booking-empty { margin: 0; overflow-wrap: anywhere; }
+.np-booking-section .np-booking-empty, .np-booking-pagination { padding: 0 0 10px; }
+.np-booking-row > .np-booking-actions .btn { padding-inline: 10px; font-size: 13px; }
+.np-booking-more summary, .np-booking-older > summary, .np-booking-form-options > summary {
+  display: list-item; cursor: pointer; width: fit-content; padding: 11px 2px; min-height: 44px;
+  color: var(--np-subtle,var(--muted)); font-size: 12px;
+}
+.np-booking-more > .np-booking-actions { padding-bottom: 3px; }
+.np-booking-more[open] summary { color: var(--np-ink,var(--text)); }
+.np-booking-older[open], .np-booking-form-options[open] { padding-bottom: 10px; }
+.np-booking-form-options > :is(.field,.choices) { margin-top: 8px; }
+.np-booking-editor > .btn, .np-booking-board > [data-action="demo-bookings"] { justify-self: start; }
+.np-booking-editor .form-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+@media (min-width: 580px) {
+  .np-booking-current { grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; }
+}
+@media (max-width: 479px) {
+  .np-booking-dialog .modal-body { padding: 10px; }
+  .np-booking-filters { grid-template-columns: minmax(0,1fr); }
+  .np-booking-date .field { grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 6px; }
+  .np-booking-dialog :is(input,select), .np-booking-editor :is(input,select) { font-size: 16px; }
+  .np-booking-primary > .btn { white-space: nowrap; padding-inline: 7px; }
+  .np-booking-editor .form-grid:has([type="datetime-local"]) { grid-template-columns: minmax(0,1fr); }
+}
