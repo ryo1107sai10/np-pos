@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getCashMovements, getDailyRecoveryRows, isValidCashMovement } from '../docs/cash-ledger.mjs';
-import { buildCashMovementCsv, getCashReport } from '../docs/cash-report.mjs';
+import { buildCashMovementCsv, filterCashLedger, getCashReport } from '../docs/cash-report.mjs';
 import { apply, createDemo, quote, summary, yen } from '../docs/engine.mjs';
 import { renderCashReportPrint, renderReport } from '../docs/reports.mjs';
 
@@ -155,6 +155,9 @@ test('cash period detail uses business days, keeps voided rows out of totals, an
   assert.equal(ledger[1].timestamp,'2026-11-17 00:09:00');
   const csv = buildCashMovementCsv(report,'テスト店');
   assert.match(csv,/2026-11-16,テスト店,2026-11-17 00:09:00,経費,仕入れ,-800,0,取消済み,備品を現金で購入,仕入店,マネージャー,,2026-11-17 00:10:00,誤入力/);
+  const filtered=filterCashLedger(ledger,{kind:'expense',query:' 仕入れ 誤入力 '});
+  assert.deepEqual(filtered.map(({date,postedAmount})=>[date,postedAmount]),[[today,0]]);
+  assert.doesNotMatch(buildCashMovementCsv({ledger:filtered},'テスト店'),/銀行へ移動/);
   const api = {escape:String,icon:() => '',yen,storeName:'テスト店',cashReportInterval:filters};
   const view = renderReport('cash',state,api);
   assert.match(view,/任意期間|営業日別の入出金・レジ照合/);
@@ -169,6 +172,6 @@ test('cash period detail uses business days, keeps voided rows out of totals, an
   assert.doesNotMatch(print,/data-action|<button/);
   const invalid = renderReport('cash',state,{...api,cashReportInterval:{...filters,start:tomorrow,end:today}});
   assert.match(invalid,/開始日と終了日/);
-  assert.match(invalid,/data-id="csv" disabled/);
+  assert.match(invalid,/data-id="csv"\s+disabled/);
   assert.equal(getCashReport(state,{mode:'month',month:'2026-11'}).ledger.length,3);
 });

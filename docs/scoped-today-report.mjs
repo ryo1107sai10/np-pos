@@ -1,4 +1,6 @@
 import {encodeCsv} from './csv-file.mjs';
+import {cashLedgerRows,filterCashLedger} from './cash-report.mjs';
+import {renderCashWorkspace} from './cash-workspace.mjs';
 import {renderReportOptions,renderReportOverview} from './reports.mjs';
 import {renderInventory} from './inventory-view.mjs';
 import {cashMovementCategoryLabel,cashMovementKinds,getCashMovements,totalCashMovements} from './cash-ledger.mjs';
@@ -55,10 +57,10 @@ export function scopedTodayReportCsv(report,storeName,revision,role='admin'){
     [report.date,storeName,report.status==='open'?'営業中（取得時点）':'締め済み',revision,...columns.map(([key])=>report[key])]]);
 }
 
-export function scopedTodayCashCsv(rows,report,storeName,revision){
+export function scopedTodayCashCsv(rows,report,storeName,revision,filters){
   if(!Array.isArray(rows)||!report||!natural(revision)||rows.some(row=>row.date!==report.date)||!scopedTodayCashRows({cashMovements:rows},report))throw new Error('入出金明細を確認してください。');
   return encodeCsv([['営業日','店舗名','保存版（取得時点）','区分','理由区分','金額','状態','理由','相手先','担当','取消理由'],
-    ...rows.map(row=>[row.date,storeName,revision,cashMovementKinds[row.kind],cashMovementCategoryLabel(row),row.amount,row.voidedAt==null?'計上済み':'取消済み',row.reason??'',row.destination??'',row.actor?.label??'',row.voidReason??''])]);
+    ...filterCashLedger(cashLedgerRows(rows,report.date),filters).map(({item:row})=>[row.date,storeName,revision,cashMovementKinds[row.kind],cashMovementCategoryLabel(row),row.amount,row.voidedAt==null?'計上済み':'取消済み',row.reason??'',row.destination??'',row.actor?.label??'',row.voidReason??''])]);
 }
 
 function values(columns,report,{escape,yen}){
@@ -70,18 +72,24 @@ const clock=new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit
 const time=value=>natural(value)&&Number.isFinite(new Date(value).getTime())?clock.format(value):'—';
 
 export function renderScopedTodayReport(page,state,scope,revision,api){
-  const {escape,yen,button,canEditCash=()=>false}=api,report=scope.todayReport;
+  const {escape,yen,button}=api,report=scope.todayReport;
   if(!report)return '<p class="notice">この営業日の集計を確認できません。</p>';
-  const staff=scope.role==='staff',cashRows=page==='cash'&&!staff?scopedTodayCashRows(state,report):null,receipts=page==='reports'?scopedTodayReceipts(state,report):null;
-  const paging=rows=>{const size=30,count=rows?.length??0,max=Math.max(0,Math.ceil(count/size)-1),index=Math.max(0,Math.min(max,api.listPage??0));return {rows:rows?.slice(index*size,(index+1)*size)??[],control:max?`<div class="actions"><span>${index+1} / ${max+1}ページ・${count}件</span>${index?button('前の30件','scope-report-prev',{tone:'quiet',id:index-1}):''}${index<max?button('次の30件','scope-report-next',{tone:'quiet',id:index+1}):''}</div>`:''};};
-  const cashPage=paging(cashRows),receiptPage=paging(receipts);
-  const today=`<section class="lr-panel"><div class="lr-panel-head"><h2>最新営業日のみ</h2><strong>${escape(report.date)}</strong></div><p class="form-copy">${report.status==='open'?'営業中・取得時点の確定額':'締め済み・保存された集計額'} ／ 保存版 ${escape(revision)}。他の営業日との合算は行いません。「—」は未記録・取得不可のため、0円とはみなしません。</p><div class="actions">${page==='reports'?button('本営業日サマリーCSV','scope-today-csv',{glyph:'download',tone:'primary'}):button('本営業日入出金CSV','scope-cash-csv',{glyph:'download',disabled:!cashRows?.length})}${button('締め済み期間集計','archive-open-period',{glyph:'calendar'})}${page==='cash'&&report.status==='open'?button('入出金を記録','record-cash',{glyph:'plus',tone:'primary'}):''}</div></section>`;
-  const register=panel('本営業日のレジ残高',values(registerFields,report,api)+'<p class="form-hint">理論残高は保存時の全現金増減を含む値です。現金受取・入出金の内訳だけから再計算しません。</p>');
+  const register=panel('本営業日のレジ残高',values(registerFields,report,api));
   const cash=panel('本営業日の入出金',values(movementFields,report,api));
   if(page==='cash'){
-    const history=cashRows===null?'<p class="notice">保存済み金額・件数と照合できる明細が不足しているため、明細は表示・出力しません。</p>':cashRows.length?table(['時刻','区分','金額','記録','理由','操作'],cashPage.rows.map(row=>[escape(time(row.at)),`${escape(cashMovementKinds[row.kind])} ／ ${escape(cashMovementCategoryLabel(row))}`,yen(row.amount),row.voidedAt==null?'計上済み':`取消済み ${escape(time(row.voidedAt))}`,`${escape(row.reason??'')}${row.destination?`<br>${escape(row.destination)}`:''}${row.actor?.label?`<br>担当 ${escape(row.actor.label)}`:''}${row.voidReason?`<br>取消理由 ${escape(row.voidReason)}`:''}`,canEditCash(row)?button('訂正','edit-cash-movement',{id:row.id,tone:'quiet'})+button('取消','void-cash-movement',{id:row.id,tone:'quiet'}):'—']),api)+cashPage.control:'<p class="notice">この営業日の入出金記録はありません。</p>';
-    return `<div class="lr-view">${today}<div class="lr-split">${register}${cash}</div>${panel('本営業日の入出金明細',history)}</div>`;
+    const rows=scope.role==='staff'?null:scopedTodayCashRows(state,report);
+    const ledger=rows===null?null:cashLedgerRows(rows,report.date);
+    const matching=ledger&&filterCashLedger(ledger,api.cashFilters);
+    const extras=`<div class="np-cash-actions">${button('本営業日入出金CSV','scope-cash-csv',{glyph:'download',disabled:!matching?.length})}
+      ${button('締め済み期間集計','archive-open-period',{glyph:'calendar'})}${api.cashTools??''}</div>`;
+    return renderCashWorkspace({today:report,ledger,periodLabel:escape(report.date),periodControls:api.cashDateTools,extras,scoped:true,
+      selectedDetails:register+cash},api);
   }
+  const staff=scope.role==='staff',receipts=scopedTodayReceipts(state,report);
+  const count=receipts?.length??0,max=Math.max(0,Math.ceil(count/30)-1),index=Math.max(0,Math.min(max,api.listPage??0));
+  const receiptPage={rows:receipts?.slice(index*30,(index+1)*30)??[],control:max?`<div class="actions"><span>${index+1} / ${max+1}ページ・${count}件</span>
+    ${index?button('前の30件','scope-report-prev',{tone:'quiet',id:index-1}):''}${index<max?button('次の30件','scope-report-next',{tone:'quiet',id:index+1}):''}</div>`:''};
+  const today=`<section class="lr-panel"><div class="lr-panel-head"><h2>最新営業日のみ</h2><strong>${escape(report.date)}</strong></div><p class="form-copy">${report.status==='open'?'営業中・取得時点の確定額':'締め済み・保存された集計額'} ／ 保存版 ${escape(revision)}。他の営業日との合算は行いません。「—」は未記録・取得不可のため、0円とはみなしません。</p><div class="actions">${button('本営業日サマリーCSV','scope-today-csv',{glyph:'download',tone:'primary'})}${button('締め済み期間集計','archive-open-period',{glyph:'calendar'})}</div></section>`;
   const history=receipts===null?(scope.omittedFields?.includes('tickets.completed-history')?'<p class="form-hint">退店済み伝票は独立台帳に保存されています。売上と決済別の集計はすべて反映されています。</p>'+(scope.role==='admin'?button('本日完了伝票の明細','archive-open-completed',{tone:'primary'}):''):'<p class="notice">保存済み件数・確定額と照合できる伝票が不足しているため、明細は表示しません。</p>'):receipts.length?table(['伝票番号','会計時刻','税込金額'],receiptPage.rows.map(row=>[api.button(`No. ${escape(row.number)}`,'scope-today-receipt',{id:row.id,tone:'quiet'})||`No. ${escape(row.number)}`,escape(time(row.settledAt)),yen(row.settlement.total)]),api)+receiptPage.control:'<p class="notice">会計済みの伝票はありません。</p>';
   const cancelled=scope.role==='admin'?(state.cancelledSettlements??[]).filter(row=>row.date===report.date):[];
   const voided=scope.role==='admin'?state.tickets.filter(row=>row.status==='void'):[];

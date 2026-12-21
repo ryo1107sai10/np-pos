@@ -1,7 +1,8 @@
 import {renderCloseEvidence} from './close-evidence-ui.mjs';
 import { getCashMovement } from './cash-ledger.mjs';
 import { cashAccounts, vaultBalance } from './cash-accounts.mjs';
-import { getCashReport } from './cash-report.mjs';
+import { filterCashLedger, getCashReport } from './cash-report.mjs';
+import { renderCashWorkspace } from './cash-workspace.mjs';
 import { cashDenominations } from './register-cash.mjs';
 import { businessDate, getTicketTableLabels } from './engine.mjs';
 import { getCommissionReport } from './commission-report.mjs';
@@ -343,30 +344,6 @@ function tenderBreakdown(current, api, multiple = false) {
     <p class="lr-report-note">${combinedOnly ? note : '前受金は、決済加算がある場合は加算を含む受取額で集計します。'}</p>`);
 }
 
-function cashLedgerHistory(ledger, api, showBusinessDate) {
-  const {escape, icon, yen} = api;
-  const rows = ledger.map(({date,item,categoryLabel,typeLabel,timestamp,signedAmount,voided}) => {
-    const {kind, actor} = item;
-    const inflow = kind === 'deposit';
-    const when = timestamp
-      ? `<time datetime="${new Date(item.at).toISOString()}">${movementTime.format(item.at)}</time>` : '<span>当日合計</span>';
-    return `<li class="lr-cash-entry">
-      <div class="lr-cash-entry-label"><span class="lr-day-icon ${inflow ? 'lr-cash-in' : 'lr-cash-out'}" aria-hidden="true">${icon(inflow ? 'plus' : 'minus', 16)}</span>
-        <div><strong>${escape(categoryLabel)}</strong><small>${escape(typeLabel)} · ${when}${showBusinessDate ? ` · 営業日 ${escape(date)}` : ''}</small></div></div>
-      <strong class="lr-cash-entry-amount ${inflow && !voided ? 'lr-positive' : ''}">${signedYen(signedAmount,yen,true)}</strong>
-      <div class="lr-cash-entry-extra">${item.reason ? `<p>${escape(item.reason)}</p>` : ''}
-        <small>${[item.destination ? `相手先 ${item.destination}` : '', actor?.label ? `担当 ${actor.label}` : ''].filter(Boolean).map(escape).join(' · ')}</small>
-        ${item.stockPurchaseId ? '<p>在庫の入庫と同時に記録</p>' : ''}
-        ${item.settlementRefundId ? '<p>会計の実返金と連動（個別訂正不可）</p>' : ''}
-        ${voided ? `<p>取消済み ／ ${escape(item.voidReason)}</p>` : ''}
-        ${api.canEditCash?.(item) ? `<div class="ops-actions"><button type="button" class="btn" data-action="edit-cash-movement" data-id="${escape(item.id)}">訂正</button>
-          <button type="button" class="btn" data-action="void-cash-movement" data-id="${escape(item.id)}">入出金を取消</button></div>` : ''}</div>
-    </li>`;
-  });
-  return panel('入出金履歴', rows.length ? `<ul class="lr-cash-entries">${rows.join('')}</ul>`
-    : empty(api, 'wallet', '入出金の記録はありません', '入出金を記録すると、ここに履歴が表示されます。'), panelCount(rows.length, '件'));
-}
-
 function cashTotals(current, api) {
   const dailyCash = asNumber(current.dailyPayTotals?.cash);
   return panel('入出金と日払い', moneyRows([
@@ -395,44 +372,37 @@ function cashReportDays(period, api, print = false) {
   return panel('営業日別の入出金・レジ照合',table(api,headings,rows,print ? 'lr-cash-period-print-table' : 'lr-period-table'),panelCount(rows.length,'営業日'));
 }
 
-function renderCashControls(state, report, api, canRecord) {
-  const {icon,escape} = api;
-  const {period,interval,ledger} = report;
-  return `<section class="lr-period-tools" aria-label="入出金の期間と出力">
-    <div class="lr-period-controls"><div class="lr-period-modes" role="group" aria-label="集計単位">
-      ${reportModes.map(([id,label]) => `<button type="button" data-action="report-mode" data-id="${id}"
-        aria-pressed="${period.mode === id}">${label}</button>`).join('')}
-    </div>${reportDateFields(state,interval,period,api)}</div>
-    <div class="lr-period-exports"><div class="lr-period-freee" role="group" aria-label="入出金の出力">
-      <button type="button" class="btn btn-secondary" data-action="cash-export" data-id="csv"${ledger.length ? '' : ' disabled'}>${icon('download',16)}入出金明細CSV</button>
-      <button type="button" class="btn btn-secondary" data-action="cash-export" data-id="print"${period.days.length ? '' : ' disabled'}>${icon('printer',16)}A4で印刷</button>
-    </div>${canRecord ? `<button type="button" class="btn btn-primary" data-action="record-cash">${icon('plus',16)}入出金を記録</button>` : ''}</div>
-    ${period.valid ? '' : `<p class="lr-period-note lr-period-error" role="status">${escape(period.error)}</p>`}
-  </section>`;
-}
-
 function renderCash(state, api) {
-  const {escape,yen} = api;
-  const report = getCashReport(state,api.cashReportInterval ?? {date:api.reportDate});
-  const {period,ledger} = report;
-  const day = period.mode === 'day' ? period.days[0] : null;
-  const canRecord = api.canRecordCash !== false && day?.date === state.day.date && state.day.status === 'open' && !day.closed;
-  const controls = renderCashControls(state,report,api,canRecord);
-  if (!period.days.length) return `<div class="lr-view">${controls}${period.valid ? panel('入出金の集計',
-    empty(api,'wallet','この期間の営業データはありません','別の月または期間を選択してください。')) : ''}</div>`;
-
-  if (!day) return `<div class="lr-view">${controls}
-    <p class="lr-period-caption"><time datetime="${escape(period.start)}">${escape(period.start)}</time> 〜
-      <time datetime="${escape(period.end)}">${escape(period.end)}</time></p>
-    ${cashTotals(period.totals,api)}${cashReportDays(period,api)}${cashLedgerHistory(ledger,api,true)}</div>`;
-
-  const vaults = cashAccounts(state,'vault');
-  const vaultPanel = vaults.length ? panel('金庫の現在残高',
-    `<dl class="lr-money-list">${vaults.map((vault)=>`<div><dt>${escape(vault.name)}${vault.enabled ? '' : '（停止中）'}</dt>
-      <dd>${yen(vaultBalance(state,vault))}</dd></div>`).join('')}</dl>`) : '';
-  return `<div class="lr-view">${controls}${describeClosing(day,day.current,api)}
-    <div class="lr-split">${registerBreakdown(state,day,day.current,api)}${cashTotals(day.current,api)}</div>
-    ${vaultPanel}${cashLedgerHistory(ledger,api,false)}</div>`;
+  const {escape,icon,yen,cashFilters={},cashTools=''} = api;
+  const button=api.button??((label,action,{id,data='',tone='',glyph,disabled}={})=>
+    `<button type="button" class="btn btn-${tone||'secondary'}" data-action="${action}"${id===undefined?'':` data-id="${escape(id)}"`}
+      ${data}${disabled?' disabled':''}>${glyph?icon(glyph,16):''}${label}</button>`);
+  const report=getCashReport(state,api.cashReportInterval??{date:api.reportDate});
+  const {period,interval,ledger}=report;
+  const day=period.mode==='day'?period.days[0]:null;
+  const current=period.days.find(({date})=>date===state.day.date)??getReportDay(state);
+  const today={...current?.current,date:state.day.date,status:state.day.status,
+    actualCash:current?.closed?.actualCash,discrepancy:current?.closed?.discrepancy};
+  const periodLabel=period.valid?(period.start===period.end?escape(period.start):`${escape(period.start)} 〜 ${escape(period.end)}`):'日付を確認';
+  const periodControls=`<div class="lr-period-modes" role="group" aria-label="集計単位">
+    ${reportModes.map(([id,label])=>`<button type="button" data-action="report-mode" data-id="${id}"
+      aria-pressed="${period.mode===id}">${label}</button>`).join('')}</div>
+    ${reportDateFields(state,interval,period,api)}
+    ${period.mode!=='day'||period.start!==state.day.date?button('本営業日へ戻る','report-day',{id:state.day.date,tone:'secondary'}):''}
+    ${period.valid?'':`<p class="notice" role="status">${escape(period.error)}</p>`}`;
+  const matching=filterCashLedger(ledger,cashFilters);
+  const extras=`<div class="np-cash-actions">
+    ${button('入出金明細CSV','cash-export',{id:'csv',glyph:'download',disabled:!matching.length})}
+    ${button('A4で印刷','cash-export',{id:'print',glyph:'printer',disabled:!period.days.length})}${cashTools}</div>`;
+  const vaults=cashAccounts(state,'vault');
+  const balances=vaults.length?panel('金庫の現在残高',
+    `<dl class="lr-money-list">${vaults.map(vault=>`<div><dt>${escape(vault.name)}${vault.enabled?'':'（停止中）'}</dt>
+      <dd>${yen(vaultBalance(state,vault))}</dd></div>`).join('')}</dl>`):'';
+  const selectedDetails=!period.days.length?'':day?
+    `${describeClosing(day,day.current,api)}<div class="lr-split">${registerBreakdown(state,day,day.current,api)}${cashTotals(day.current,api)}</div>${balances}`
+    :cashTotals(period.totals,api)+cashReportDays(period,api);
+  return renderCashWorkspace({today,ledger,periodLabel,periodControls,extras,selectedDetails},
+    {...api,button,canRecordCash:api.canRecordCash!==false&&period.mode==='day'&&day?.date===state.day.date});
 }
 
 export function renderCashReportPrint(report, api) {
@@ -444,7 +414,7 @@ export function renderCashReportPrint(report, api) {
       <td>${[item.reason,item.destination && `相手先 ${item.destination}`,item.actor?.label && `担当 ${item.actor.label}`,
         item.stockPurchaseId && '仕入れ入庫',voided && [voidedTime,item.voidReason].filter(Boolean).join(' · ')].filter(Boolean).map(escape).join('<br>')}</td></tr>`);
   return `<div class="lr-view lr-cash-print"><header><h1>入出金明細</h1><p>${escape(storeName)} · ${escape(period.start)}${period.start === period.end ? ''
-    : ` 〜 ${escape(period.end)}`} · 日本時間</p></header>${cashTotals(period.totals,api)}${cashReportDays(period,api,true)}
+    : ` 〜 ${escape(period.end)}`} · 日本時間</p>${api.filtered?'<p>入出金明細は検索条件に一致する記録を掲載しています。</p>':''}</header>${cashTotals(period.totals,api)}${cashReportDays(period,api,true)}
     ${panel('入出金履歴',rows.length ? table(api,['営業日・時刻','区分','記録額','状態','詳細'],rows,'lr-cash-print-table')
       : '<p class="lr-report-note">入出金の記録はありません。</p>',panelCount(rows.length,'件'))}</div>`;
 }

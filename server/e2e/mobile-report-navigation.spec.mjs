@@ -72,8 +72,8 @@ test('daily report shows sales, cash movement and both register balances before 
   await expect(options).toHaveJSProperty('open',false);
   await overview.getByRole('button',{name:'入出金管理',exact:true}).click();
   const movement=async(kind,amount)=>{
-    await page.getByRole('button',{name:'入出金を記録',exact:true}).click();
-    await modal.locator('[name=cashKind]').selectOption(kind);
+    await page.getByRole('button',{name:kind==='deposit'?'入金を記録':'経費を記録',exact:true}).click();
+    await expect(modal.locator('[name=cashKind]')).toHaveValue(kind);
     await modal.locator('[name=cashAmount]').fill(String(amount));
     await modal.locator('[name=reason]').fill('日報の操作確認');
     await modal.getByRole('button',{name:'入出金を保存',exact:true}).click();

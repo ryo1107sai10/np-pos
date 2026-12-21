@@ -327,12 +327,6 @@
   :where(html[data-theme="dark"]) .lr-report-note { color: var(--lr-muted); }
   :where(html[data-theme="dark"]) .lr-register .lr-report-note strong { color: #ffd69d; }
   :where(html[data-theme="dark"]) .lr-tender-table tbody th { background: none; }
-  :where(html[data-theme="dark"]) .lr-cash-entry small { color: var(--lr-muted); }
-  :where(html[data-theme="dark"]) .lr-cash-entry-amount { color: #b5d4ff; }
-  :where(html[data-theme="dark"]) .lr-cash-entry-amount.lr-positive { color: var(--lr-teal); }
-  :where(html[data-theme="dark"]) .lr-cash-entry-extra { color: #b5d4ff; }
-  :where(html[data-theme="dark"]) .lr-cash-in { color: var(--lr-teal); border-color: #3a6e60; background: #18372f; }
-  :where(html[data-theme="dark"]) .lr-cash-out { color: #ffd69d; border-color: #795d3d; background: #3a2e20; }
   :where(html[data-theme="dark"]) .lr-period-tools { background: linear-gradient(127deg, #29243d, var(--lr-surface) 64%); box-shadow: 0 5px 17px #060c1808; }
   :where(html[data-theme="dark"]) .lr-period-controls .lr-day-picker { background: transparent; }
   :where(html[data-theme="dark"]) .lr-period-modes { border-color: #5f5189; background: #29243d; }
@@ -351,6 +345,15 @@
   :where(html[data-theme="dark"]) .np-commission-card dl > div { background: var(--np-raised,var(--lr-surface)); }
   :where(html[data-theme="dark"]) .np-commission-card dl > div:nth-child(2) { background: var(--np-brand-soft,var(--lr-surface)); color: var(--np-brand,var(--lr-iris)); }
   :where(html[data-theme="dark"]) .np-commission-options > summary > span { color: var(--np-subtle,var(--lr-muted)); }
+  :where(html[data-theme="dark"]) .np-cash-overview > header > span, :where(html[data-theme="dark"]) .np-cash-history > header > span, :where(html[data-theme="dark"]) .np-cash-totals dt, :where(html[data-theme="dark"]) .np-cash-secondary, :where(html[data-theme="dark"]) .np-cash-row-meta, :where(html[data-theme="dark"]) .np-cash-empty { color: var(--np-subtle,var(--lr-muted)); }
+  :where(html[data-theme="dark"]) .np-cash-totals > div, :where(html[data-theme="dark"]) .np-cash-row, :where(html[data-theme="dark"]) .np-cash-options { background: var(--np-surface,var(--lr-surface)); color: var(--np-ink,var(--text)); }
+  :where(html[data-theme="dark"]) .np-cash-totals > .np-cash-balance { border-color: var(--np-brand-line,var(--lr-border)); background: var(--np-brand-soft,var(--lr-surface)); }
+  :where(html[data-theme="dark"]) .np-cash-balance dd { color: var(--np-brand,var(--lr-iris)); }
+  :where(html[data-theme="dark"]) .np-cash-options summary > span { color: var(--np-subtle,var(--lr-muted)); }
+  :where(html[data-theme="dark"]) .np-cash-positive { color: var(--np-positive,var(--lr-teal)); }
+  :where(html[data-theme="dark"]) .np-cash-cancelled { color: var(--np-warning,var(--text)); }
+  :where(html[data-theme="dark"]) .np-cash-row .np-cash-options { background: transparent; }
+  :where(html[data-theme="dark"]) .np-cash-row .np-cash-options summary { color: var(--np-subtle,var(--lr-muted)); }
   /* workspace-extra.css */
   :where(html[data-theme="dark"]) .analytics-metrics span, :where(html[data-theme="dark"]) .analytics-metrics small { color: var(--muted); }
   :where(html[data-theme="dark"]) .analytics-metrics strong { color: var(--text); }
