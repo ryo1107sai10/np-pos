@@ -1,10 +1,13 @@
 import {archivedCashCommands} from './archived-cash.mjs';
 import { openTerminalPlan, terminalCheckoutCommands } from './terminal-payments.mjs';
+import { isCastRotationAdjustment } from './cast-rotation.mjs';
 export const roleLabels = Object.freeze({
   admin:'店舗管理者', manager:'マネージャー', staff:'スタッフ', cast:'キャスト', trainee:'体入',
 });
 
 const common = ['floor','orders','checkout','printing','customers'];
+const castRotationActions = ['rotation-board','rotation-ticket','rotation-change','rotation-transfer','rotation-more'];
+const castRotationAdjustmentActions = ['rotation-edit','rotation-remove','rotation-next'];
 export const orderWorkspaceActions = ['order-review','order-catalog','order-editor','order-quantity','order-more-products'];
 const individualPaymentActions = ['payment-equal-split','individual-custom','individual-clear'];
 const paymentActions = ['checkout-method','checkout-cash-exact','checkout-split-methods','checkout-simple','checkout-return',
@@ -22,8 +25,9 @@ const groups = {
       'saveFloorBooking','markFloorBookingArrival','closeFloorBooking'],
     actions:['open','close','seat','move','extend','extend-overdue','depart','ticket-note','table-auto-extension',
       'auto-extension-pause','auto-extension-resume','auto-extension-checkout','ticket-end','ticket-set-time','ticket-guests','cancel-ticket-extension',
-      'rotation-board','rotation-ticket','rotation-change','rotation-transfer',
+      ...castRotationActions,...castRotationAdjustmentActions,
       'floor-queue','floor-booking-new','floor-wait-new','floor-booking-edit','floor-booking-arrive','floor-booking-close','floor-booking-seat'],
+    pages:['rotation'],
   },
   orders:{
     title:'注文の操作', detail:'注文の追加・訂正・取消、提供済みの記録',
@@ -77,7 +81,8 @@ const permissions = {
     actions:['seat','ticket-guests','floor-queue','floor-booking-new','floor-wait-new','floor-booking-edit',
       'floor-booking-arrive','floor-booking-close','floor-booking-seat']},
   moveGuests:{title:'卓移動・退店',commands:['move','depart'],actions:['move','depart']},
-  castRotation:{title:'付け回し',commands:['changeCastRotation'],actions:['rotation-board','rotation-ticket','rotation-change','rotation-transfer']},
+  castRotation:{title:'付け回し',commands:['changeCastRotation'],actions:castRotationActions,pages:['rotation']},
+  editCastRotation:{title:'付け回しの割当訂正・取消・順番変更',actions:castRotationAdjustmentActions},
   extendVisits:{title:'延長・終了時刻の変更',commands:['extend','extendOverdue','adjustTicketEnd','cancelTicketExtension',
     'setTableAutoExtension','pauseVisitAutoExtension','resumeVisitAutoExtension'],
     actions:['extend','extend-overdue','ticket-end','ticket-set-time','cancel-ticket-extension','table-auto-extension',
@@ -109,7 +114,7 @@ const permissions = {
     actions:['shift-new','shift-edit','shift-remove','shift-approve','shift-batch','attendance-editor','attendance-review','attendance-break-add','attendance-break-remove',
       'attendance-staff-editor','attendance-staff-void','attendance-batch','attendance-batch-back']},
 };
-const managerOnly = new Set(['transferTickets','serviceHours','editOrders','discounts','voidTickets','editCustomers','editInventory',
+const managerOnly = new Set(['transferTickets','serviceHours','editOrders','editCastRotation','discounts','voidTickets','editCustomers','editInventory',
   'registerCash','personalSales','staffing','editStaffing','viewPayslips','viewHourlyRates','editHourlyRates']);
 export const isCustomRoleId = (value) => typeof value === 'string' && profileKey.test(value);
 export const getCustomRole = (state,id) => isCustomRoleId(id) ? state?.rolePolicy?.custom?.[id] : undefined;
@@ -182,6 +187,8 @@ function roleAllows(state, role, kind, value, profileId) {
 }
 
 export function roleAllowsCommand(state, role, command, profileId) {
+  if (command.type === 'changeCastRotation' && isCastRotationAdjustment(command.mode)
+    && !roleAllowsAction(state,role,'rotation-edit',profileId)) return false;
   if (['settle','beginTerminalPlan'].includes(command.type)&&command.individualCheckout
     && !(['admin','manager'].includes(role)&&roleGroupAllowed(state,role,'transferTickets',profileId))) {
     const plan=command.type==='settle'&&command.terminalPlanId&&state&&openTerminalPlan(state,command.ticketId);
@@ -220,6 +227,8 @@ export function roleAllowsCommand(state, role, command, profileId) {
 }
 
 export function roleAllowsAction(state, role, action, profileId) {
+  if (castRotationAdjustmentActions.includes(action) && (!['admin','manager'].includes(role)
+    || !roleAllows(state,role,'actions','rotation-change',profileId))) return false;
   if (individualPaymentActions.includes(action)&&!['admin','manager'].includes(role)) return false;
   if (['floor-booking-edit','floor-booking-close'].includes(action)&&!['admin','manager'].includes(role)) return false;
   if(['terminal-settings','terminal-reverse','menu-price-settings','menu-price-cancel','cast-rate-settings','cast-rate-cancel','cast-rate-history-more'].includes(action))return role==='admin';

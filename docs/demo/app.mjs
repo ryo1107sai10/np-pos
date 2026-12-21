@@ -98,7 +98,7 @@ import { findPrintableTicket, getPrintAutoKind, getPrintDocuments, printVersion,
 import { printDocumentTitles, printSettingsDocumentKinds, renderDailyPayReceipt, renderExtensionQuote, renderPrintOptions, renderPrintPreview, renderPrintSettings, renderPrintTest } from './print-ui.mjs';
 import { eposReceiptDocuments, epsonAssistantLink, makeEposReceipt, readReceiptPrinter, receiptPrinterFromForm,
   renderReceiptPrinterFields, saveReceiptPrinter, sendEposLan } from './receipt-printer.mjs';
-import { createPayrollCarryDemo,createHelpCompensationDemo, createCustomerInsightsDemo, createOperationalReviewDemo, createBillingDemo, createBookingDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createShiftDemo, createVisitAnalyticsDemo } from './phase-two-demo.mjs';
+import { createPayrollCarryDemo,createHelpCompensationDemo, createCustomerInsightsDemo, createOperationalReviewDemo, createBillingDemo, createBookingDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createRotationDemo, createShiftDemo, createVisitAnalyticsDemo } from './phase-two-demo.mjs';
 import * as customerUI from './customer-ui.mjs';
 import { buildCustomerCohortCsv, customerRankLabels, getCustomerInsights } from './customer-insights.mjs';
 import { renderCustomerInsights, renderCustomerRankSettings, readCustomerRankSettings } from './customer-insights-ui.mjs';
@@ -130,7 +130,7 @@ import {renderScopedTodayReport,renderScopedInventory,scopedTodayReportCsv,scope
 import { readShiftBatch, readShiftForm, renderShiftBatch, renderShiftEditor, renderShiftReview, renderShifts } from './shifts-ui.mjs';
 import { castDutyModes, getAssignableCast, getCastDutyMode } from './cast-duty.mjs';
 import { activeCastAssignments, splitCastRotation } from './cast-rotation.mjs';
-import { renderCastRotationBoard, renderCastRotationHistory, renderCastRotationTicket } from './cast-rotation-ui.mjs';
+import { renderCastRotationBoard, renderCastRotationHistory, renderCastRotationTicket, renderRotationAssignmentFields, rotationPageSize } from './cast-rotation-ui.mjs';
 import { buildTeamPerformanceCsv, renderTeamPerformance } from './team-performance.mjs';
 import { getStaffLabor, isLaborDate } from './labor-workspace.mjs';
 import { getStaffOwnPayroll, getStaffPayrollDelegation, getStaffPayrollDraft, previewStaffPayroll, previewStaffPayrollRange, staffPayrollMemberRoles } from './staff-payroll.mjs';
@@ -174,6 +174,7 @@ const pages = {
   profit:{title:'月次損益',icon:'trend',group:'分析・レポート',roles:['admin'],help:'経費・人件費・原価を含む月次損益と損益分岐点を確認できます。'},
   'operational-alerts':{title:'営業確認・異常候補',icon:'alert',group:'分析・レポート',roles:['admin'],help:'会計・値引き・現金差額の確認候補と対応履歴を確認できます。'},
   kitchen:{title:'厨房・提供管理',icon:'box',group:'営業',roles:['admin','manager','staff']},
+  rotation:{title:'付け回し',icon:'users',group:'営業',roles:['admin','manager','staff']},
   'product-sales': { title: '商品別売上', icon: 'box', group:'分析・レポート', help: '商品ごとの販売数量と売上を確認できます。' },
   payroll: { title: '給与・支給明細', icon: 'wallet', group:'スタッフ管理', roles:['admin'], help: '出勤、手当・控除、支給明細を管理できます。' },
   'staff-payroll': {title:'従業員の給与・時給',icon:'wallet',group:'スタッフ管理',roles:['admin','manager'],help:'勤務者の給与、確定明細、時給履歴'},
@@ -251,6 +252,9 @@ let kitchenSearch = '';
 let kitchenFilter = 'all';
 let kitchenLimits = {};
 let kitchenPendingLine = null;
+let rotationSearch = '';
+let rotationLimit = rotationPageSize;
+let rotationPending = false;
 let shiftRequestsOnly = false;
 let shiftListPage = 0;
 let reportExportError = '';
@@ -590,7 +594,7 @@ function timer(endsAt, now = Date.now()) {
 function canOpenPage(key) {
   const role = currentRole();
   if(cloudState?.historyReadOnly)return false;
-  if(cloudState?.coldOffline && key !== 'floor') return false;
+  if(cloudState?.coldOffline && key !== 'floor' && !(key==='rotation'&&state.offlineRotation)) return false;
   if(key==='settings')return ['admin','manager','staff'].includes(role);
   if(cloudState?.liveScope){
     if(!['admin','manager','staff'].includes(role))return false;
@@ -607,7 +611,6 @@ function canOpenPage(key) {
     if(key==='customers')return cloudState.liveScope.commands.includes('saveCustomer')&&['admin','manager'].includes(role)&&roleGroupAllowed(state,role,'customers')&&roleAllowsPage(state,role,key);
     return (key==='reports'||key==='cash'&&role!=='staff')&&Boolean(cloudState.liveScope.todayReport)&&roleGroupAllowed(state,role,'reports');
   }
-  if (cloudState?.coldOffline && key !== 'floor') return false;
   if (key === 'staff-payroll' && !Object.values(staffPayrollGrants()).some(Boolean)) return false;
   return Object.hasOwn(pages,key) && roleAllowsPage(state,role,key,currentProfileId())
     && (key === 'floor' ? role !== 'cast' : (pages[key].roles ?? ['admin','manager']).includes(role));
@@ -661,7 +664,7 @@ const offlineWorkspaceActions = new Set([
   'move','extend','settle','depart','serve','receipt','payment-equal-split','individual-custom','individual-clear','checkout-method','checkout-cash-exact','checkout-split-methods','checkout-simple','checkout-return','category','product','order-line-stage','order-line-edit',
   'order-line-remove','order-line-reset','order-draft-confirm','order-draft-discard','add-payment','remove-payment','cloud-sync-review','cloud-sync-retry',
   'cloud-sync-discard','cloud-sync-close','visit-end-focus','close','open-ticket','seat-guest-primary','seat-guest-remove',
-  'rotation-board','rotation-ticket','rotation-change','rotation-transfer',
+  'rotation-board','rotation-ticket','rotation-change','rotation-transfer','rotation-edit','rotation-remove','rotation-next','rotation-more',
   ...orderWorkspaceActions,
 ]);
 
@@ -715,6 +718,7 @@ async function openRefundApproval(action,approvalId,decision){
 function approvalPage(){page='refund-approvals';history.replaceState(null,'','#refund-approvals');window.scrollTo(0,0);}
 function permittedAction(action) {
   if (isDeviceLocked()) return false;
+  if (action.startsWith('rotation-') && !canOpenPage('rotation')) return false;
   if (['kitchen-filter','kitchen-more'].includes(action)) return page==='kitchen'&&canOpenPage(page);
   if (['floor-queue-today','floor-queue-retry'].includes(action)) return modal?.type==='floor-queue'&&permittedAction('floor-queue');
   if (['shift-today','shift-period','shift-navigate','shift-requests','shift-page'].includes(action)) return page==='shifts'&&canOpenPage(page);
@@ -954,7 +958,7 @@ function renderTop() {
     cashReportInterval.mode === 'day' && (!cashReportInterval.date || cashReportInterval.date === state.day.date));
   const date = prettyDate.format(new Date(`${state.day.date}T12:00:00+09:00`));
   return `<div class="workspace-top"><div class="workspace-top-leading">${renderWorkspaceMenuTrigger()}<div class="open-meta"><span class="workspace-store">${icon('store',15)}<span class="store-label">${escape(cloudState.store?.name ?? '銀座店')}</span><span class="mobile-wordmark"><img src="np-pos.svg" width="20" height="20" alt="">NP POS</span></span><span class="meta-sep"></span><span class="business-date">${icon('calendar',15)}<span>${date} 営業日</span></span></div></div><div class="workspace-time"><span class="live ${isOpen ? '' : 'closed'}"><span class="dot"></span>${isOpen ? '営業中' : '営業時間外'}</span><span class="meta-sep"></span><time id="workspace-time">${dateTime.format(Date.now())}</time><span>JST</span></div></div>
-    <header class="page-head"><div><h1>${pages[page].title}</h1>${pages[page].help?`<p>${pages[page].help}</p>`:''}</div>${['reports','tickets','stock','customers','attendance','payroll','staff-payroll','staff-payroll-own','shifts','settings','kitchen'].includes(page) ? '' : `<div class="actions">
+    <header class="page-head"><div><h1>${pages[page].title}</h1>${pages[page].help?`<p>${pages[page].help}</p>`:''}</div>${['reports','tickets','stock','customers','attendance','payroll','staff-payroll','staff-payroll-own','shifts','settings','kitchen','rotation'].includes(page) ? '' : `<div class="actions">
     ${page === 'floor' ? renderFloorActions(isOpen) : ''}
     ${isOpen && activeCashReport ? button('閉店処理','close',{glyph:'checkout'}) : ''}
     ${page==='commission'?button('期間別歩合','commission-campaigns',{glyph:'settings'}):''}
@@ -1581,7 +1585,7 @@ function render({ preserveFocus = false } = {}) {
   const focusId = focused?.dataset.id;
   const focusProduct=focused?.dataset.product;
   const focusDock=Boolean(focused?.closest('.detail-dock'));
-  const searchFocus = ['customerSearch','stockSearch','shiftSearch','storeSettingSearch','kitchenSearch'].includes(focused?.name)
+  const searchFocus = ['customerSearch','stockSearch','shiftSearch','storeSettingSearch','kitchenSearch','rotationSearch'].includes(focused?.name)
     ? { name:focused.name, start:focused.selectionStart, end:focused.selectionEnd } : null;
   const now=Date.now();
   const floorLookup=page==='floor'?createFloorLookup(state,now):null;
@@ -1659,6 +1663,8 @@ function render({ preserveFocus = false } = {}) {
           return line?ticketLineActions(ticket,line):'';
         }});
     }
+    else if (page === 'rotation') view=renderCastRotationBoard(state,{escape,button,icon,ticketLabel:titles,now,
+      query:rotationSearch,limit:rotationLimit,openOptions:openWorkOptions,busy:rotationPending,sample:!cloudState.store});
     else if (page === 'tickets') view = renderTicketHistory(state,historyUI);
     else if (page === 'settings') {
       const entries=storeSettingEntries({hasTables:state.tables.length>0,cloud:Boolean(cloudState.store)},permittedAction);
@@ -2435,8 +2441,13 @@ async function commitReceiptCorrection(command, message) {
 }
 
 async function commitCastRotation(command) {
-  const next = await commit({type:'changeCastRotation',...command},'付け回しを記録しました。');
-  if (next && !dialog.open && page === 'floor' && permittedAction('rotation-ticket')
+  const workspace=page;
+  const direct=!dialog.open;
+  const returnToTicket=modal?.type==='rotation-ticket'||modal?.rotationReturnToTicket;
+  const messages={enqueue:'待機に追加しました。',start:'接客開始を記録しました。',swap:'交代を記録しました。',
+    finish:'接客終了を記録しました。',correct:'割当を訂正しました。',remove:'待機を取り消しました。',next:'待機の順番を変更しました。'};
+  const next = await commit({type:'changeCastRotation',...command},messages[command.mode],undefined,direct?{fromWorkspace:'rotation'}:undefined);
+  if (next && returnToTicket && !dialog.open && page === workspace && permittedAction('rotation-ticket')
     && next.tickets.some(({id,status}) => id === command.ticketId && status === 'open')) {
     openDialog('rotation-ticket',{ticketId:command.ticketId});
   }
@@ -3350,15 +3361,12 @@ function paintDialog(layoutFileInput) {
         renderFloorBookingClose(booking,{escape,button,tableName}),'終了を確定',{style:'ops-modal'});
       return;
     }
-    case 'rotation-board':
-      present('付け回し',renderCastRotationBoard(state,{escape,button,ticketLabel:titles}),null,{style:'ops-modal'});
-      return;
     case 'rotation-ticket': {
       if (ticket?.status !== 'open') {
         present('付け回し','<p class="form-copy">会計前の伝票を開き直してください。</p>',null);
         return;
       }
-      const rotation = renderCastRotationTicket(state,ticket,{escape,button,ticketLabel:titles});
+      const rotation = renderCastRotationTicket(state,ticket,{escape,button,icon,ticketLabel:titles,canAdd:permittedAction('rotation-change')});
       const board = button('付け回し一覧','rotation-board',{glyph:'arrow-left',tone:'quiet'});
       present('付け回し',`${headline}<div class="ops-actions">${board}</div>${rotation.body}`,rotation.canAdd ? '待機に追加' : null,{style:'ops-modal'});
       return;
@@ -3366,13 +3374,27 @@ function paintDialog(layoutFileInput) {
     case 'rotation-transfer': {
       const waiting = ticket && splitCastRotation(ticket).waiting.find(({id:rowId})=>rowId === modal.rotationAssignmentId);
       const source = waiting && activeCastAssignments(state).get(waiting.castId);
-      const back = button('付け回しに戻る','rotation-ticket',{id,glyph:'arrow-left',tone:'quiet'});
+      const back = modal.rotationReturnToTicket?button('卓の割当に戻る','rotation-ticket',{id,glyph:'arrow-left',tone:'quiet'}):'';
       if (!source || source.entry.id !== modal.rotationSourceId) {
         present('接客先を移動',`<p class="form-copy">移動元の接客が変更されました。最新の付け回しを確認してください。</p>${back}`,null);
         return;
       }
       present('接客先を移動',`${headline}<p class="form-copy">${escape(waiting.castName)}の${escape(titles(source.ticket))}での接客を終了し、この伝票で接客を開始します。</p>${back}`,
         '移動して接客を開始',{style:'ops-modal'});
+      return;
+    }
+    case 'rotation-edit':
+    case 'rotation-remove': {
+      const waiting=ticket?.status==='open'&&splitCastRotation(ticket).waiting.find(row=>row.id===modal.rotationAssignmentId);
+      const edit=modal.type==='rotation-edit';
+      const title=edit?'割当を訂正':'待機を取り消す';
+      if (!waiting || !permittedAction(modal.type)) {
+        present(title,'<p class="form-copy">最新の待機状況を確認してください。</p>',null);
+        return;
+      }
+      present(title,headline+(edit?renderRotationAssignmentFields(state,ticket,{escape},waiting)
+        :`<p class="form-copy">${escape(waiting.castName)}の待機を終了し、取消の記録を残します。</p>`),
+        edit?'訂正を保存':'待機取消を確定',{style:'ops-modal'});
       return;
     }
     case 'device-lock-settings': {
@@ -3912,7 +3934,7 @@ function paintDialog(layoutFileInput) {
         present('体験クエスト','<p class="form-copy">体験クエストの練習中です。</p>' + button('練習を終了','practice-stop'),null,{style:'ops-modal'});
         return;
       }
-      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
+      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('付け回しを試す','demo-rotation',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
         <section aria-labelledby="demo-role-label"><h3 id="demo-role-label">デモの権限</h3><p class="form-copy">現在の権限は${escape(currentRoleLabel())}です。同じデモデータで役割を切り替えて確認できます。</p><div class="ops-actions">${['admin','manager','staff','cast'].map((role) =>
           button(`${cloudLabels[role]}で試す`,'demo-role',{id:role,tone:!currentProfileId()&&role===demoRole?'primary':'secondary'})).join('')}
           ${Object.entries(state.rolePolicy?.custom ?? {}).map(([id,{label}]) => button(`${escape(label)}で試す`,'demo-role',
@@ -5888,6 +5910,26 @@ async function recordKitchenStage(target){
     }
   }
 }
+
+async function recordRotationChange(target,command){
+  if(committing||rotationPending)return;
+  if(dialog.open){await commitCastRotation(command);return;}
+  rotationPending=true;
+  const restoreFocus=document.activeElement===target;
+  target.disabled=true;
+  try{await commitCastRotation(command);}
+  finally{
+    rotationPending=false;
+    if(page==='rotation'&&!isDeviceLocked()){
+      render({preserveFocus:true});
+      if(restoreFocus&&document.activeElement===document.body){
+        const row=[...app.querySelectorAll('[data-rotation-row]')].find(node=>node.dataset.rotationRow===(command.nextId??command.assignmentId));
+        (row?.querySelector('.rotation-actions > button:not(:disabled)')??app.querySelector('[name=rotationSearch]'))?.focus({preventScroll:true});
+      }
+    }
+  }
+}
+
 function clickAction(target) {
   const {action,id} = target.dataset;
   if (!permittedAction(action)) return;
@@ -6101,24 +6143,33 @@ function clickAction(target) {
 
   if(action==='review-operational-alert'&&page==='operational-alerts'){if(getOperationalAlerts(state).alerts.some(row=>row.id===id&&!row.review))openDialog('review-operational-alert',{alertId:id});return;}
   if(action==='kitchen-stage'&&page==='kitchen'){void recordKitchenStage(target);return;}
-  if (action === 'rotation-board' && page === 'floor' && state.day.status === 'open') {
-    openDialog(action);
+  if (action === 'rotation-board') {
+    if(dialog.open)dialog.close();
+    go('rotation');
     return;
   }
-  if (action === 'rotation-ticket' && page === 'floor' && state.tickets.some((ticket) => ticket.id === id && ticket.status === 'open')) {
+  if (action === 'rotation-more' && page === 'rotation') {
+    rotationLimit+=rotationPageSize;
+    render({preserveFocus:true});
+    return;
+  }
+  if (action === 'rotation-ticket' && ['floor','rotation'].includes(page) && state.tickets.some((ticket) => ticket.id === id && ticket.status === 'open')) {
     openDialog(action,{ticketId:id});
     return;
   }
-  if (modal?.type === 'rotation-ticket' && page === 'floor') {
-    const {rotationMode:mode,rotationNext:nextId,rotationSource:sourceId} = target.dataset;
-    if (action === 'rotation-transfer') {
-      openDialog(action,{ticketId:modal.ticketId,rotationAssignmentId:id,rotationSourceId:sourceId});
-      return;
+  if (['rotation-change','rotation-transfer','rotation-edit','rotation-remove','rotation-next'].includes(action)) {
+    const fromTicket=dialog.open&&modal?.type==='rotation-ticket';
+    if (state.day.status!=='open'||(!fromTicket&&(dialog.open||page!=='rotation'))) return;
+    const {rotationMode:mode,rotationNext:nextId,rotationSource:sourceId,rotationTicket:ticketId} = target.dataset;
+    const ticket=state.tickets.find(row=>row.id===ticketId&&row.status==='open');
+    if (!ticket||fromTicket&&modal.ticketId!==ticket.id) return;
+    if (action==='rotation-change'&&['start','swap','finish'].includes(mode)) {
+      void recordRotationChange(target,{ticketId,mode,assignmentId:id,...(nextId&&{nextId})});
+    } else if (splitCastRotation(ticket).waiting.some(row=>row.id===id)) {
+      if(action==='rotation-next')void recordRotationChange(target,{ticketId,mode:'next',assignmentId:id});
+      else if(action!=='rotation-change')openDialog(action,{ticketId,rotationAssignmentId:id,rotationSourceId:sourceId,rotationReturnToTicket:fromTicket});
     }
-    if (action === 'rotation-change' && ['start','swap','next','finish','remove'].includes(mode)) {
-      void commitCastRotation({ticketId:modal.ticketId,mode,assignmentId:id,...(nextId && {nextId})});
-      return;
-    }
+    return;
   }
   if (action === 'floor-ticket-history') {
     const activeArea = floorView === 'plan' ? planArea : area;
@@ -6932,7 +6983,7 @@ function clickAction(target) {
     return;
   }
   if (['demo','open','seat','close','record-cash'].includes(action)) {openDialog(action); return;}
-  if (['demo-start','demo-live','demo-cash','demo-reports','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-cast-duty','demo-customer-notices','demo-customer-insights'].includes(action)) {
+  if (['demo-start','demo-live','demo-cash','demo-reports','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-customer-insights'].includes(action)) {
     const fromOpening = action === 'demo-start';
     const cashSample = action === 'demo-cash';
     const reportSample = action === 'demo-reports';
@@ -6946,12 +6997,13 @@ function clickAction(target) {
     const laborSample = action === 'demo-labor';
     const shiftSample = action === 'demo-shifts';
     const bookingSample = action === 'demo-bookings';
+    const rotationSample = action === 'demo-rotation';
     const dutySample = action === 'demo-cast-duty';
     const customerNoticeSample = action === 'demo-customer-notices';
     const customerInsightsSample = action === 'demo-customer-insights';
-    let sample = carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : shiftSample ? createShiftDemo() : bookingSample ? createBookingDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample ? createPeriodReportDemo()
+    let sample = carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : shiftSample ? createShiftDemo() : bookingSample ? createBookingDemo() : rotationSample ? createRotationDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample ? createPeriodReportDemo()
       : cashSample ? createCashDemo() : createPhaseTwoDemo(fromOpening ? 'closed' : 'live');
-    if (carrySample || helpSample || alertSample || cashSample || reportSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || bookingSample || dutySample || customerNoticeSample || customerInsightsSample) demoRole = 'admin';
+    if (carrySample || helpSample || alertSample || cashSample || reportSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || bookingSample || rotationSample || dutySample || customerNoticeSample || customerInsightsSample) demoRole = 'admin';
     if (fromOpening) {
       sample.tables = structuredClone(state.tables);
       sample.layoutAreas = getLayoutAreas(state);
@@ -6975,7 +7027,7 @@ function clickAction(target) {
     announcedAutoExtensions.clear();
     announcedVisitEnds.clear();
     selected = fromOpening || cashSample || reportSample || analyticsSample || customerInsightsSample ? null : 'a1';
-    area=null; filter='all'; showHiddenStock=false; mobileDetails=false;
+    area=null; filter='all'; showHiddenStock=false; mobileDetails=false; rotationSearch=''; rotationLimit=rotationPageSize;
     reportDate = ''; cashReportInterval = {mode:'day'}; commissionCast = ''; commissionPeriod = {mode:'day'}; customersQuery = ''; customerFilters = {}; customerListPage = 0; customerInsightView = {rank:'',page:0};
     analyticsRange = analyticsSample ? {start:getReportDates(sample)[0],end:sample.day.date} : {};
     payrollMonth = ''; payrollCastId = ''; payrollNameQueries = {}; staffPayrollMonth = ''; staffPayrollPersonKey = ''; scopedStaffPages={roster:0,attendance:0};
@@ -6986,14 +7038,14 @@ function clickAction(target) {
     if (!fromOpening) setFloorView('list',getLayoutAreas(state)[0]);
     if(carrySample){payrollMonth=sample.day.date.slice(0,7);payrollCastId='cast2';}
     const laborPage=page==='attendance' ? 'attendance' : 'labor';
-    go(carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : shiftSample ? 'shifts' : helpSample || payrollSample ? 'payroll' : reportSample ? 'reports' : cashSample ? 'cash' : 'floor');
+    go(rotationSample?'rotation':carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : shiftSample ? 'shifts' : helpSample || payrollSample ? 'payroll' : reportSample ? 'reports' : cashSample ? 'cash' : 'floor');
     if (fromOpening) openDialog('open');
     else if (bookingSample) {
       openFloorQueue();
       toast('予約と来店待ちのサンプルを読み込みました。');
     } else {
       dialog.close();
-      toast(carrySample?'前月の返金と給与繰越調整のサンプルを読み込みました。':customerInsightsSample?'顧客分析・ランクのサンプルを読み込みました。':helpSample?'ヘルプ接客30分の承認待ちサンプルを読み込みました。':alertSample?'営業確認のサンプルを読み込みました。':analyticsSample ? '滞在・指名分析のサンプルを読み込みました。' : customerNoticeSample ? '顧客のお知らせのサンプルを読み込みました。' : laborSample ? '役職別の勤怠と人件費のサンプルを読み込みました。' : shiftSample ? '確定シフトと勤務希望のサンプルを読み込みました。' : dutySample ? 'A-01の注文では、勤務中の美月を担当に選べます。' : payrollSample ? '給与と日払いのサンプルを読み込みました。' : billingSample ? 'A-01は約30秒後に自動延長。A-02の自動延長はオフです。'
+      toast(rotationSample?'付け回しのサンプルを読み込みました。':carrySample?'前月の返金と給与繰越調整のサンプルを読み込みました。':customerInsightsSample?'顧客分析・ランクのサンプルを読み込みました。':helpSample?'ヘルプ接客30分の承認待ちサンプルを読み込みました。':alertSample?'営業確認のサンプルを読み込みました。':analyticsSample ? '滞在・指名分析のサンプルを読み込みました。' : customerNoticeSample ? '顧客のお知らせのサンプルを読み込みました。' : laborSample ? '役職別の勤怠と人件費のサンプルを読み込みました。' : shiftSample ? '確定シフトと勤務希望のサンプルを読み込みました。' : dutySample ? 'A-01の注文では、勤務中の美月を担当に選べます。' : payrollSample ? '給与と日払いのサンプルを読み込みました。' : billingSample ? 'A-01は約30秒後に自動延長。A-02の自動延長はオフです。'
         : reportSample ? '期間集計のサンプルを読み込みました。'
         : cashSample ? '入出金と日報のサンプルを読み込みました。' : '営業中のサンプルを読み込みました。');
     }
@@ -7354,6 +7406,13 @@ function submitDialog(form) {
       break;
     case 'rotation-transfer':
       if (permittedAction('rotation-transfer')) void commitCastRotation({ticketId:id,mode:'start',assignmentId:modal.rotationAssignmentId,sourceId:modal.rotationSourceId});
+      break;
+    case 'rotation-edit':
+      if (permittedAction('rotation-edit')) void commitCastRotation({ticketId:id,mode:'correct',assignmentId:modal.rotationAssignmentId,
+        castId:value('rotationCastId'),assignmentKind:value('rotationAssignmentKind')});
+      break;
+    case 'rotation-remove':
+      if (permittedAction('rotation-remove')) void commitCastRotation({ticketId:id,mode:'remove',assignmentId:modal.rotationAssignmentId});
       break;
     case 'device-lock-settings':
       if (permittedAction('device-lock-settings')) void saveDeviceLockSettings(form);
@@ -8112,6 +8171,7 @@ function updateWorkspaceSearch(event) {
   if (name === 'customerSearch' && customersQuery !== value) {customersQuery = value;customerListPage=0;}
   else if (page==='settings' && name==='storeSettingSearch' && storeSettingSearch!==value) storeSettingSearch=value;
   else if (page==='kitchen' && name==='kitchenSearch' && kitchenSearch!==value) {kitchenSearch=value;kitchenLimits={};}
+  else if (page==='rotation' && name==='rotationSearch' && rotationSearch!==value) {rotationSearch=value;rotationLimit=rotationPageSize;}
   else if (page === 'shifts' && name === 'shiftSearch' && shiftSearch !== value) {shiftSearch=value;shiftListPage=0;}
   else if (page === 'stock' && name === 'stockSearch' && (stockSearch !== value || stockBarcodeExact)) {
     stockSearch = value;stockBarcodeExact=false;scopedReportPages.stock=0;
@@ -8671,7 +8731,7 @@ setInterval(()=> {
     const clock=document.querySelector('#workspace-time');
     if (clock) clock.textContent=minute;
     lastMinute=minute;
-    if(page==='kitchen'&&hasWorkspace()&&!dialog.open&&!kitchenPendingLine)render({preserveFocus:true});
+    if((page==='kitchen'&&!kitchenPendingLine||page==='rotation'&&!rotationPending)&&hasWorkspace()&&!dialog.open)render({preserveFocus:true});
   }
   if (page==='floor' && hasWorkspace()) {
     const autoNotices = cloudState.coldOffline ? [] : getAutoExtensionNotices(state,now);
