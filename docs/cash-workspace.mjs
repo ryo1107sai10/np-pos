@@ -5,7 +5,7 @@ export const cashListLimit=12;
 
 export function cashDisclosure(key,label,body,{icon,openOptions},note=''){
   return body?`<details class="np-cash-options" data-work-options="${key}"${openOptions?.has(key)?' open':''}>
-    <summary>${label}${note?`<span>${note}</span>`:''}${icon('chevron-down',15)}</summary>
+    <summary>${label}${note?`<span>${note}</span>`:''}${icon?.('chevron-down',15)??''}</summary>
     <div class="np-cash-options-body">${body}</div></details>`:'';
 }
 
@@ -36,7 +36,7 @@ export function renderCashLedger(entries,{escape,icon,yen,button,openOptions,arc
 export function renderCashFilters(filters,{escape,icon},prefix='cash'){
   const {query='',kind=''}=filters??{};
   return `<div class="np-cash-filters">
-    <label class="field np-cash-search"><span class="sr-only">理由や区分で検索</span>${icon('search',16)}
+    <label class="field np-cash-search"><span class="sr-only">理由や区分で検索</span>${icon?.('search',16)??''}
       <input type="search" name="${prefix}Search" maxlength="100" autocomplete="off" value="${escape(query)}" placeholder="理由・区分"></label>
     <label class="field np-cash-kind"><span class="sr-only">入出金の区分</span><select name="${prefix}FilterKind">
       <option value="">すべての区分</option>${Object.entries(cashMovementKinds).map(([id,label])=>`<option value="${id}"${id===kind?' selected':''}>${label}</option>`).join('')}</select></label>
@@ -53,8 +53,8 @@ export function renderCashWorkspace({today,ledger,periodLabel,periodControls,ext
     button(label+'を記録','record-cash',{glyph:id==='deposit'?'plus':id==='withdrawal'?'minus':'cash',tone:id==='expense'?'primary':'secondary',data:`data-cash-kind="${id}"`})).join(''):'';
   const matches=ledger===null?null:filterCashLedger(ledger,cashFilters);
   const list=matches?.length?renderCashLedger(matches,{...api,limit:cashLimit}):`<p class="np-cash-empty" role="status">${matches===null
-    ?'保存済みの金額・件数と照合できる明細を取得できません。'
-    :cashFilters.query?.trim()||cashFilters.kind?'条件に一致する記録はありません。':'この期間の入出金記録はありません。'}</p>`;
+    ?'保存済みの金額・件数と照合できる明細が不足しています。'
+    :cashFilters.query?.trim()||cashFilters.kind?'条件に一致する記録はありません。':'この期間の入出金の記録はありません。'}</p>`;
   return `<div class="lr-view np-cash-workspace">
     <section class="np-cash-overview" aria-label="今日の入出金"><header><h2>今日の入出金</h2>
       <span>${escape(date)} · ${status==='open'?'営業中':actualCash!=null?'締め済み':'営業時間外'}</span></header>
