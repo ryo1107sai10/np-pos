@@ -379,13 +379,13 @@
     :where(html[data-theme="dark"]) .payroll-range-caption, :where(html[data-theme="dark"]) .labor-cell-label { color: var(--muted); }
   }
   /* shifts.css */
-  :where(html[data-theme="dark"]) .np-shift-toolbar, :where(html[data-theme="dark"]) .np-shift-day { background: var(--panel); }
-  :where(html[data-theme="dark"]) .np-shift-summary span { color: var(--muted); }
-  :where(html[data-theme="dark"]) .np-shift-row { color: var(--text); background: var(--panel-high); }
-  :where(html[data-theme="dark"]) .np-shift-row:hover { border-color: #5f5189; }
-  :where(html[data-theme="dark"]) .np-shift-row small { color: var(--muted); }
+  :where(html[data-theme="dark"]) .np-shift-toolbar, :where(html[data-theme="dark"]) .np-shift-day { background: var(--np-surface, var(--panel)); }
+  :where(html[data-theme="dark"]) .np-shift-summary p, :where(html[data-theme="dark"]) .np-shift-today time { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-shift-row { color: var(--np-ink,var(--text)); }
+  :where(html[data-theme="dark"]) .np-shift-person small, :where(html[data-theme="dark"]) .np-shift-time { color: var(--np-subtle,var(--muted)); }
   :where(html[data-theme="dark"]) .np-shift-status { color: #ffd69d; background: #3a2e20; }
   :where(html[data-theme="dark"]) .np-shift-confirmed { color: #a0e5cb; background: #18372f; }
+  :where(html[data-theme="dark"]) .np-shift-empty { color: var(--np-subtle,var(--muted)); }
   /* floor-layout.css */
   :where(html[data-theme="dark"]) .floor-view-switch { border-color: #405e87; background: #1e304a; box-shadow: inset 0 1px 2px #060c1810; }
   :where(html[data-theme="dark"]) .floor-view-switch button, :where(html[data-theme="dark"]) .layout-areas button { border-color: transparent; color: #b5d4ff; background: transparent; }

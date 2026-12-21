@@ -135,6 +135,15 @@ export function createBillingDemo(now = Date.now()) {
   }},now);
 }
 
+export function createShiftDemo(now = Date.now()) {
+  let state=createPhaseTwoDemo('live',now);
+  const {date}=state.day;
+  const nextDay=new Date(Date.parse(date)+86_400_000).toISOString().slice(0,10);
+  state=apply(state,{type:'saveShift',castId:'cast2',date,startMinute:1200,endMinute:1500,status:'confirmed'},now,demoAdmin);
+  state=apply(state,{type:'saveShift',castId:'cast3',date,startMinute:1260,endMinute:1500,status:'requested',note:'シフトのサンプル'},now,demoAdmin);
+  return apply(state,{type:'saveShift',castId:'cast4',date:nextDay,startMinute:1140,endMinute:1440,status:'confirmed'},now,demoAdmin);
+}
+
 export function createCastDutyDemo(now = Date.now()) {
   let state = createPhaseTwoDemo('live',now);
   const {date} = state.day;

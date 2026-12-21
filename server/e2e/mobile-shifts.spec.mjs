@@ -1,0 +1,74 @@
+import {test,expect} from '@playwright/test';
+import {apply,createDemo} from '../../docs/engine.mjs';
+import {shiftPeriod} from '../../docs/shifts.mjs';
+
+test('mobile shifts prioritize today and this week, let cast submit a request, and let managers review and batch shifts',async({page,baseURL})=>{
+  await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());
+  const now=Date.now();
+  let state=apply(createDemo('closed',now),{type:'open',openingCash:20000},now);
+  const today=state.day.date;
+  const week=shiftPeriod(today);
+  const other=today===week.end ? week.start : new Date(Date.parse(today)+86400000).toISOString().slice(0,10);
+  state=apply(state,{type:'saveShift',castId:'cast2',date:today,startMinute:1200,endMinute:1500,status:'confirmed'},now);
+  state=apply(state,{type:'saveShift',castId:'cast3',date:other,startMinute:1200,endMinute:1500,status:'confirmed'},now);
+  await page.addInitScript(state=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',JSON.stringify(state));},state);
+  await page.setViewportSize({width:320,height:800});
+  await page.goto('/#shifts');
+
+  const list=page.getByRole('region',{name:'シフト管理',exact:true});
+  const modal=page.locator('#dialog');
+  const press=(root,name)=>root.getByRole('button',{name,exact:true}).click();
+  const role=async(name)=>{
+    await press(page,'メニューを開く');
+    await press(page.locator('#workspace-menu'),'サンプル操作');
+    await press(modal,name+'で試す');
+    await expect(modal).not.toBeVisible();
+  };
+  const shiftDate=list.getByLabel('表示の基準日',{exact:true});
+  await expect(list.getByRole('heading',{name:'今日のシフト',exact:true})).toBeVisible();
+  await expect(list.getByRole('region',{name:'今週のシフト',exact:true})).toContainText('結衣');
+  const search=list.getByRole('searchbox',{name:'スタッフ名で検索'});
+  await search.fill(' 凛 ');
+  await expect(list.locator('.np-shift-row')).toHaveCount(1);
+  await search.clear();
+  await shiftDate.fill(other);
+  await expect(list.getByRole('region',{name:'指定日のシフト',exact:true})).toContainText('結衣');
+  await expect(list.locator('.np-shift-row')).toHaveCount(1);
+  await press(list,'今日・今週');
+  await expect(list.locator('.np-shift-row')).toHaveCount(2);
+  await expect(list.getByRole('button',{name:'シフトを一括登録',exact:true})).toHaveCount(0);
+
+  await role('キャスト');
+  await press(page,'勤務希望を送る');
+  await modal.locator('[name=shiftNote]').fill('スマホからの勤務希望');
+  await press(modal,'勤務希望を送信');
+  await expect(modal).not.toBeVisible();
+  await expect(page.getByRole('heading',{name:'今日のシフト',exact:true})).toBeVisible();
+  await expect(page.getByText('スマホからの勤務希望',{exact:true})).toBeVisible();
+  await role('マネージャー');
+  await page.goto('/#shifts');
+  await press(list,'勤務希望 1件');
+  const approval=list.getByRole('region',{name:'勤務希望の確認',exact:true});
+  await approval.getByRole('button',{name:/勤務希望を確認・承認$/}).click();
+  await expect(modal).toContainText('スマホからの勤務希望');
+  await press(modal,'勤務希望を承認');
+  await expect(modal).not.toBeVisible();
+  await expect(list.getByRole('button',{name:'勤務希望 0件',exact:true})).toBeVisible();
+
+  await press(list,'今日・今週');
+  await list.locator('[data-work-options=shift-board] > summary').click();
+  await press(list,'シフトを一括登録');
+  const later=new Date(Date.parse(today)+7*86400000).toISOString().slice(0,10);
+  await modal.locator('[name=shiftDate]').fill(later);
+  await modal.getByRole('checkbox',{name:'葵',exact:true}).check();
+  await modal.getByRole('checkbox',{name:'沙羅',exact:true}).check();
+  await press(modal,'まとめて登録');
+  await expect(modal).not.toBeVisible();
+  const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')));
+  expect(saved.shifts.find(row=>row.note==='スマホからの勤務希望').status).toBe('confirmed');
+  expect(saved.shifts.filter(row=>row.date===later).map(row=>row.castId)).toEqual(['cast4','cast5']);
+  await expect(list.getByRole('button',{name:'シフトを編集',exact:true})).toHaveCount(0);
+  await list.locator('[data-work-options^=shift-]:not([data-work-options=shift-board]) > summary').first().click();
+  await expect(list.getByRole('button',{name:'シフトを編集',exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+});

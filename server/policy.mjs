@@ -35,7 +35,7 @@ import { normalizeAccountingCsv } from '../docs/accounting-csv.mjs';
 import { validPartialRefundLedger, validRefundTenderSelection } from '../docs/partial-refund.mjs';
 import { recalculatedPartialReceipt } from '../docs/engine.mjs';
 import { normalizeRegisterSettings } from '../docs/register-config.mjs';
-import { validateShiftsSnapshot } from '../docs/shifts.mjs';
+import { isValidShiftBatch, validateShiftsSnapshot } from '../docs/shifts.mjs';
 import { getCastDutyProjection, normalizeCastDutyMode } from '../docs/cast-duty.mjs';
 import { isValidInitialSetSchedule } from '../docs/set-schedule.mjs';
 import { isValidSeatPricing, validSeatPricingLine, validSeatQuote } from '../docs/seat-pricing.mjs';
@@ -60,7 +60,7 @@ const staffCommands = [...terminalCheckoutCommands,'issueGuestOrderSession','rev
   'syncAutoExtensions', 'setTableAutoExtension', 'pauseVisitAutoExtension', 'resumeVisitAutoExtension', 'setTicketCustomer','setTicketCompanion','changeCastRotation',
   'saveFloorBooking','markFloorBookingArrival','closeFloorBooking'];
 const managerCommands = [...staffCommands, 'setMenuSoldOut', 'splitTicket', 'mergeTicket','partialSettleTicket', ...procurementManagerCommands, 'open', 'close', 'discount', 'stockAdjust', 'recordStockOperation','requestStocktake','reviewStocktake', 'cancelDeposit', 'cancelLine', 'void', 'adjustTicketEnd',
-  'saveCustomer', 'recoverReceivable', 'recordCashMovement', 'saveShift', 'removeShift', 'reviewCastAttendance', 'saveManagedAttendance', 'adjustTicketGuests',
+  'saveCustomer', 'recoverReceivable', 'recordCashMovement', 'saveShift', 'removeShift', 'saveShiftBatch', 'reviewCastAttendance', 'saveManagedAttendance', 'adjustTicketGuests',
   'editTicketLine', 'cancelTicketExtension', 'editCashMovement','voidCashMovement','editDeposit','adjustPersonalSales',
   'saveStaffAttendance','voidStaffAttendance','saveAttendanceBatch','saveStaffRate','savePayrollRate'];
 const roleCommands = {
@@ -178,6 +178,7 @@ export function verifyCommand(role, command, state, profileId) {
     requireCondition(typeof command.attendanceId === 'string' && command.attendanceId.length > 0 && command.attendanceId.length <= 128
       && ['approve','reject'].includes(command.decision),400,'invalid-command','勤怠と確認結果を選択してください。');
   }
+  if (command.type === 'saveShiftBatch') requireCondition(isValidShiftBatch(command),400,'invalid-command','一括登録するシフトの日時とキャストを確認してください。');
   if (command.type === 'saveAttendanceBatch') requireCondition(isValidAttendanceBatch(command),
     400,'invalid-command','対象者を50名まで選択し、勤務者ごとに1件の入力と理由を指定してください。');
   if (command.type === 'saveManagedAttendance') {

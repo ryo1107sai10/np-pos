@@ -18,7 +18,7 @@ const routineCommands=new Set([
   'issuePrintDocument','recordPrintResult','recordPrintDocumentResult','syncAutoExtensions','setTableAutoExtension',
   'pauseVisitAutoExtension','resumeVisitAutoExtension','setTicketCustomer','setTicketCompanion','changeCastRotation',
   'issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','markFloorBookingArrival','saveFloorBooking','closeFloorBooking',
-  'setMenuSoldOut','saveCustomer','saveShift','requestDailyPay',
+  'setMenuSoldOut','saveCustomer','saveShift','saveShiftBatch','requestDailyPay',
 ]);
 
 export function mfaPolicy(env={}){

@@ -1,6 +1,7 @@
 const dayMs = 86_400_000;
 const minutesInDay = 1_440;
 const allowedStatuses = new Set(['requested','confirmed']);
+export const shiftBatchLimit = 50;
 
 function validate(condition, message) {
   if (!condition) throw new Error(message);
@@ -79,8 +80,29 @@ export function validateShiftsSnapshot(state) {
   }
 }
 
+export function isValidShiftBatch({castIds,date,startMinute,endMinute,note=''}) {
+  return Array.isArray(castIds) && castIds.length > 0 && castIds.length <= shiftBatchLimit
+    && new Set(castIds).size === castIds.length
+    && castIds.every(id=>typeof id==='string' && id.length > 0 && id.length <= 128)
+    && validShift({date,startMinute,endMinute,status:'confirmed',note});
+}
+
+function saveShiftBatch(state,action,allocateId) {
+  validate(isValidShiftBatch(action),`営業日と時刻を入力し、キャストを1〜${shiftBatchLimit}人選択してください。`);
+  const {castIds,date,startMinute,endMinute,note=''}=action;
+  const active=new Set(state.cast.filter(person=>person.enabled!==false).map(person=>person.id));
+  validate(castIds.every(id=>active.has(id)),'有効なキャストを選択してください。');
+  const selected=new Set(castIds);
+  const slot={date,startMinute,endMinute,status:'confirmed',note:note.trim()};
+  const shifts=state.shifts ?? [];
+  validate(!shifts.some(row=>selected.has(row.castId) && row.status==='confirmed' && overlaps(row,slot)),
+    '選択したキャストに重複する確定シフトがあります。日時を確認してください。');
+  state.shifts=[...shifts,...castIds.map(castId=>({id:allocateId(),castId,...slot}))];
+}
+
 export function applyShiftCommand(state, action, actor, _now, allocateId) {
   validate(['admin','manager'].includes(actor?.role), 'シフトを変更する権限がありません。');
+  if (action.type === 'saveShiftBatch') return saveShiftBatch(state,action,allocateId);
   const shifts = state.shifts ?? [];
   const index = shifts.findIndex(({id}) => id === action.shiftId);
   if (action.shiftId !== undefined || action.type === 'removeShift') {

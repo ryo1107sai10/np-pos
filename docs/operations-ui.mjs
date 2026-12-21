@@ -54,7 +54,7 @@ const auditLabels = {
   bindCastAccount:'キャストアカウントの設定', castClockIn:'出勤打刻', castClockOut:'退勤打刻', reviewCastAttendance:'勤怠の確認',
   castRequestShift:'勤務希望の申請', castRequestDailyPay:'本人の日払い申請',
   saveCalculationSettings:'税とサービス料の計算設定',saveMenuPrice:'料金の適用版・予約',cancelMenuPrice:'料金予約の取消',saveCastRateSchedule:'個人歩合の適用版・予約',cancelCastRateSchedule:'個人歩合予約の取消',open:'開店・会計計算設定・料金の適用',
-  saveShift: 'シフトの登録・更新', removeShift: 'シフトの削除',
+  saveShift: 'シフトの登録・更新', removeShift: 'シフトの削除', saveShiftBatch: 'シフトの一括登録',
   saveInitialSetSchedule: 'セット料金・フリータイムの変更',
 };
 

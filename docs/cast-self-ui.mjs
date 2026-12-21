@@ -1,3 +1,4 @@
+import { shiftPeriod } from './shifts.mjs';
 import { renderPunchCard, workOptions } from './work-pay-ui.mjs';
 
 const timestamp = new Intl.DateTimeFormat('ja-JP',{
@@ -136,10 +137,15 @@ export function renderCastWorkspace(model,api,{seenPayrollMonths = new Set()} = 
   if (!model) return '<p class="notice">店舗管理者に、キャスト登録とアカウントのひもづけを確認してください。</p>';
   const {escape,yen,icon} = api;
   const {cast,date,shifts,attendances,openClock,dailyPays,payroll,dailyPayLimit,performance} = model;
-  const nextShifts = shifts.filter((row)=>row.date >= date).slice().sort((a,b)=>a.date.localeCompare(b.date) || a.startMinute-b.startMinute);
-  const schedule = nextShifts.length ? `<ul class="cast-self-list">${nextShifts.map((row)=>`<li><div><strong>${escape(row.date)}</strong>
+  const week=shiftPeriod(date,'week');
+  const ordered=shifts.slice().sort((a,b)=>a.date.localeCompare(b.date) || a.startMinute-b.startMinute);
+  const schedule=(rows,empty)=>rows.length ? `<ul class="cast-self-list">${rows.map((row)=>`<li><div><strong>${escape(row.date)}</strong>
     <small>${shiftTime(row.startMinute)} 〜 ${shiftTime(row.endMinute)}</small>${row.note ? `<small>${escape(row.note)}</small>` : ''}</div>
-    <span class="lr-badge">${row.status === 'confirmed' ? '確定' : '勤務希望'}</span></li>`).join('')}</ul>` : '<p class="field-help">今後のシフトはありません。</p>';
+    <span class="lr-badge">${row.status === 'confirmed' ? '確定' : '勤務希望'}</span></li>`).join('')}</ul>` : `<p class="field-help">${empty}</p>`;
+  const submit=api.button ? api.button('勤務希望を送る','cast-request-shift',{glyph:'calendar',tone:'primary'})
+    : button('勤務希望を送る','cast-request-shift',api,'calendar',{tone:'btn-primary'});
+  const future=ordered.filter(row=>row.date>week.end);
+  const weekBody=schedule(ordered.filter(row=>row.date>=week.start&&row.date<=week.end&&row.date!==date),'今週のほかのシフトはありません。');
   const recentPay = dailyPays.length ? `<ul class="cast-self-list">${dailyPays.map(({month,amount,status,reviewReason})=>
     `<li><div><strong>${yen(amount)}</strong><small>${escape(month)}</small>${reviewReason ? `<small>${escape(reviewReason)}</small>` : ''}</div>
     <span class="lr-badge">${dailyPayNames[status]}</span></li>`).join('')}</ul>` : '<p class="field-help">日払いの申請はありません。</p>';
@@ -153,11 +159,15 @@ export function renderCastWorkspace(model,api,{seenPayrollMonths = new Set()} = 
       status:openClock ? '勤務中' : attendanceNames[current?.status] ?? '未打刻',
       control:api.button ? api.button(openClock ? '退勤を打刻' : '出勤を打刻',openClock ? 'cast-clock-out' : 'cast-clock-in',{glyph:'clock',tone:'primary'})
         : button(openClock ? '退勤を打刻' : '出勤を打刻',openClock ? 'cast-clock-out' : 'cast-clock-in',{icon},'clock',{tone:'btn-primary'})},api)}
+    <div class="lr-split cast-shift-overview">
+      <section class="lr-panel"><div class="lr-panel-head"><h2>今日のシフト</h2>${submit}</div>
+        ${schedule(ordered.filter(row=>row.date===date),'今日のシフトはありません。')}</section>
+      ${panel('今週のシフト',weekBody+(future.length ? `<details class="report-options"><summary>来週以降${icon('chevron-down',16)}</summary>${schedule(future,'')}</details>` : ''))}
+    </div>
     ${payrollNotices(payroll,seenPayrollMonths,api)}
     ${castPerformance(performance,api)}
-    <div class="lr-split">${panel('シフト',`<div class="ops-actions">${button('勤務希望を送る','cast-request-shift',api,'calendar')}</div>${schedule}`)}
     ${panel('日払い',`${locked ? '' : `<div class="ops-actions">${button('日払いを申請','cast-request-pay',api,'wallet')}</div>`}
-      ${dailyPayLimit ? `<p class="field-help">申請目安 ${yen(dailyPayLimit.limit)} ／ 申請・支給済み ${yen(dailyPayLimit.committed)}</p>` : ''}${recentPay}`)}</div>
+      ${dailyPayLimit ? `<p class="field-help">申請目安 ${yen(dailyPayLimit.limit)} ／ 申請・支給済み ${yen(dailyPayLimit.committed)}</p>` : ''}${recentPay}`)}
     ${panel('自分の給与・支給明細',draft + statements || '<p class="field-help">表示できる明細はありません。</p>')}
     ${panel('勤怠履歴',attendanceList(attendances,api))}</div>`;
 }
