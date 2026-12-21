@@ -125,7 +125,8 @@ function auditPage(search) {
   requireCondition(ticketId === null || /^[a-zA-Z0-9_.:-]{1,128}$/.test(ticketId),
     400,'invalid-audit-target','伝票の操作履歴を確認してください。');
   return { before: before === null ? undefined : Number(before), limit: limit === null ? undefined : Number(limit),
-    ticketId, registerDate:search.get('registerDate') };
+    ticketId, registerDate:search.get('registerDate'), date:search.get('date'),
+    actorQuery:search.get('actorQuery'),actionQuery:search.get('actionQuery') };
 }
 
 function securityPage(search) {

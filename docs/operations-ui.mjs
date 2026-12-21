@@ -1,3 +1,5 @@
+import {auditActionLabel,auditQueryLimit} from './audit-filters.mjs';
+import {cashDisclosure} from './cash-workspace.mjs';
 import { getPersonalSalesDiscountMode, maxPersonalSalesAdjustment, personalSalesDiscountModes } from './personal-sales.mjs';
 import { castDutyModes } from './cast-duty.mjs';
 
@@ -8,55 +10,9 @@ const timestamp = new Intl.DateTimeFormat('ja-JP', {
 const japaneseNumber = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 6 });
 const moneyFields = new Set(['amount', 'total', 'subtotal', 'discount', 'price', 'value', 'cost', 'unitCost', 'expectedCash', 'actualCash', 'discrepancy',
   'received', 'change', 'cardFee', 'grossAmount', 'net', 'manualAdvance', 'hourlyRate', 'pointRate', 'personalSales', 'adjustmentAmount']);
-const omittedAuditFields = new Set(['receivable', 'receivableSales', 'recoveries', 'recoveryRows', 'creditLimit', 'creditEnabled', 'creditOverride']);
+const omittedAuditFields = new Set(['receivable','receivables','receivableSales','recoveries','recoveryRows','creditLimit','creditEnabled','creditOverride']);
+const hiddenAuditText = /売掛|与信|receivable|credit(?:Limit|Enabled|Override)/i;
 const roles = { admin: '店舗管理者', manager: 'マネージャー', staff: 'スタッフ', cast:'キャスト' };
-
-const auditLabels = {
-  saveStocktakeApprovalSetting:'棚卸二者承認の設定',requestStocktake:'棚卸の申請',reviewStocktake:'棚卸の審査・反映',
-  setMenuSoldOut:'本日の売切設定',
-  saveSupplier:'仕入先の登録・訂正', requestPurchaseOrder:'発注申請', approvePurchaseOrder:'発注承認',
-  cancelPurchaseOrder:'発注取消', receivePurchaseOrder:'発注の入庫',cancelPurchaseReceipt:'発注入庫取消',
-  discount: '値引き', discountRequest: '値引き申請', approveDiscount: '値引き承認', rejectDiscount: '値引き却下',
-  adjustPersonalSales: '個人売上の調整',
-  splitTicket:'伝票分割',mergeTicket:'伝票統合',partialSettleTicket:'同卓先行会計',cancelLine: '注文取消', void: '伝票取消', settle: '会計確定', cancelSettlement: '会計取消', reopenTicket: '伝票の再オープン',
-  correctSettledTicketPayments: '会計済み伝票の支払方法訂正',
-  refundSettledLine:'会計の部分返金',enableRefundApproval:'返金二者承認の有効化',requestRefundApproval:'返金・会計取消の承認依頼',reviewRefundApproval:'返金・会計取消の審査',executeRefundApproval:'返金承認の実行',
-  correctSettledContents:'会計済み伝票の注文・値引き訂正',
-  deposit: '前受金の登録', editDeposit: '前受金の訂正', cancelDeposit: '前受金の取消', stockAdjust: '在庫調整', recordStockOperation: '在庫の入出庫・棚卸',
-  saveStoreSettings: '店舗設定の変更', saveLayout: '卓レイアウトの変更', importStoreConfiguration: '店舗設定の読み込み',
-  saveRolePolicy:'役職・権限の設定変更',
-  saveCashAccounts:'金庫・出金先の設定変更',
-  saveCustomer: '顧客情報の登録・変更', setTicketCustomer: '伝票の顧客設定', correctSettledTicketCustomer: '会計済み伝票の顧客訂正',
-  setTicketCompanion: '伝票の同席者を変更', correctSettledTicketCompanion: '会計済み伝票の同席者訂正',
-  mergeCustomers: '顧客の統合', linkCustomer: '来店と顧客の関連づけ',
-  importCustomers: '顧客の一括登録',
-  recordCashMovement: '入出金の記録', editCashMovement:'入出金の訂正', voidCashMovement:'入出金の取消',
-  correctRegisterCount:'閉店時の実残高の訂正', saveAccountingCsv:'会計CSV設定の変更', close: '閉店・レジ締め',
-  savePrintSettings: '印刷設定の変更', issuePrintDocument: '伝票・領収書の発行', recordPrintResult:'印刷結果の記録',
-  saveAutoExtensionSettings: '自動延長設定の変更', setTableAutoExtension: '卓別の自動延長設定', syncAutoExtensions: '自動延長',
-  pauseVisitAutoExtension: '来店単位の自動延長停止', resumeVisitAutoExtension: '来店単位の自動延長再開', saveCardFeeSettings: 'カード会計加算設定の変更',
-  importLayout: '卓レイアウトの読み込み', saveControls: '運用設定の変更', migrate: '営業データの移行', compactClosedHistory: '締め済み履歴の保存方式切替', compactWorkSchedule: '日別勤務・シフト台帳の保存方式切替', compactNativeTickets:'営業伝票専用台帳の保存方式切替', compactActiveTicketScope:'営業中の対象別台帳への切替', compactStreamedArchive:'伝票追加明細・予約履歴台帳への切替', compactPrintLedger:'印刷履歴・対象別営業台帳への切替', compactDeepRelations:'入出庫・複合設定台帳への切替', compactMasterIntegrity:'有効マスター・在庫・店舗設定台帳への切替', compactConfigRuleScope:'料金・歩合の適用日別台帳への切替', compactProfileRules:'顧客詳細・料金・歩合の独立保存への切替', compactTargetedTicketScope:'利用中伝票の個別取得への切替',
-  savePayrollDraft: '給与の下書き保存', finalizePayroll: '給与の確定', savePayrollRate: '時給の変更', saveHelpRate:'ヘルプ手当の時給版の追加', reviewHelpInterval:'ヘルプ手当の承認・訂正', savePayrollSettings: '給与設定の変更',
-  savePayrollTemplate: '給与テンプレートの保存', assignPayrollTemplate: '給与テンプレートの割り当て', removePayrollTemplate: '給与テンプレートの削除',
-  savePayrollVariables:'給与の個人別変数の更新',
-  saveEmployeeProfile:'従業員台帳の変更', saveAttendanceItems:'勤怠項目の変更', saveManagedAttendance:'勤怠の代理登録・訂正',
-  saveAttendanceBatch:'勤怠の一括登録・訂正',
-  saveStaffPerson:'勤務者台帳の変更',saveStaffRate:'勤務者の時給変更',saveStaffAttendance:'役職別勤怠の記録・訂正',voidStaffAttendance:'役職別勤怠の取消',
-  saveStaffPayrollDraft:'従業員給与の下書き保存',finalizeStaffPayroll:'従業員給与の確定',bindStaffPayrollAccount:'従業員支給明細のアカウント連携',
-  requestDailyPay: '日払いの申請', reviewDailyPay: '日払いの審査', payDailyPay: '日払いの支給',
-  saveTicketNote: '伝票メモの変更', adjustTicketEnd: '終了時刻の調整', adjustTicketGuests: '利用人数の変更',
-  extendOverdue:'一括延長', seat:'来店登録', order:'注文登録', move:'卓移動・連結', extend:'延長登録',
-  depart:'退店', serve:'提供済み', kitchenStage:'厨房の提供状況',reviewOperationalAlert:'営業確認候補の確認記録',saveProfitInputs:'月次費用の変更',savePayrollCarrySetting:'確定給与の繰越設定',saveAlertThresholds:'営業確認基準の変更',saveCustomerRankSettings:'顧客ランク基準の変更',saveTerminalPaymentControl:'端末決済確認設定の変更',beginTerminalPlan:'端末決済確認開始',beginTerminalAttempt:'端末処理開始記録',resolveTerminalAttempt:'端末結果照合',reverseTerminalAttempt:'端末取消照合',abandonTerminalPlan:'端末決済確認解除',issueCoupon:'クーポン発行',revokeCoupon:'クーポン無効化',applyCoupon:'クーポン適用',removeCoupon:'クーポン解除', editTicketLine:'注文訂正', cancelTicketExtension:'延長の取消',
-  issueGuestOrderSession:'QR注文リンク発行',revokeGuestOrderSession:'QR注文リンク無効化',reviewGuestOrderRequest:'QR注文依頼の確認',submitGuestOrder:'ゲスト注文依頼',
-  changeCastRotation:'付け回しの変更',
-  saveFloorBooking:'予約・待機の保存',markFloorBookingArrival:'予約来店の受付',closeFloorBooking:'予約・待機の終了',
-  addCommissionCampaign:'歩合キャンペーンの登録',cancelCommissionCampaign:'歩合キャンペーンの取消',
-  bindCastAccount:'キャストアカウントの設定', castClockIn:'出勤打刻', castClockOut:'退勤打刻', reviewCastAttendance:'勤怠の確認',
-  castRequestShift:'勤務希望の申請', castRequestDailyPay:'本人の日払い申請',
-  saveCalculationSettings:'税とサービス料の計算設定',saveMenuPrice:'料金の適用版・予約',cancelMenuPrice:'料金予約の取消',saveCastRateSchedule:'個人歩合の適用版・予約',cancelCastRateSchedule:'個人歩合予約の取消',open:'開店・会計計算設定・料金の適用',
-  saveShift: 'シフトの登録・更新', removeShift: 'シフトの削除', saveShiftBatch: 'シフトの一括登録',
-  saveInitialSetSchedule: 'セット料金・フリータイムの変更',
-};
 
 const valueLabels = {
   soldOut:'本日売切', productImage:'商品写真',
@@ -89,7 +45,8 @@ const valueLabels = {
   enabled: '有効', menuId: '延長プラン', rateBps: '加算率', cardFee: '決済加算', grossAmount: '受取額',
   brandName: '決済ブランド', cardFeeRateBps: '決済加算率', feeWaived: '加算を免除', waivedFeeRate: '免除した加算率',
   paused: '今回の停止', source: '操作', manual: '通知から停止', checkout: '通知から会計へ',
-  method: '決済方法', reason: '理由', points: 'ポイント', cost: '原価', value: '評価額',
+  method:'決済方法', reason:'理由', points:'ポイント', cost:'原価', value:'評価額', actor:'記録者',label:'表示名',role:'役職',
+  id:'記録ID',date:'営業日',at:'記録時刻',deposit:'入金',withdrawal:'出金',expense:'経費',supplies:'消耗品',
   request: '承認申請', approved: '承認', rejected: '却下', pending: '承認待ち', paid: '会計済み',
   cancelled: '取消済み', departed: '退店済み', open: '利用中', cash: '現金', card: 'カード', qr: 'QR決済', bank: '振込',
   hourlyRate: '時給', effectiveDate: '適用開始日', net: '支給額', work: '勤務', allowances: '手当', deductions: '控除', manualAdvance: '手入力の日払い済み額',
@@ -145,19 +102,20 @@ export function renderPersonalSalesAdjustment(ticket, people, commission, { esca
 }
 
 function visibleAuditFields(value) {
-  return Object.entries(value).filter(([field]) => !omittedAuditFields.has(field));
+  return Object.entries(value).filter(([field]) => !omittedAuditFields.has(field)&&!hiddenAuditText.test(field));
 }
 
 function readableValue(value, key) {
   if (value == null) return value;
   if (key === 'castDutyMode') return castDutyModes[value] ?? value;
-  if (['startsAt','endsAt','arrivedAt','providedAt','cancelledAt','voidedAt','clockInAt','clockOutAt'].includes(key) && Number.isFinite(new Date(value).getTime())) return timestamp.format(value);
+  if (key === 'role') return roles[value] ?? value;
+  if (['at','startsAt','endsAt','arrivedAt','providedAt','cancelledAt','voidedAt','clockInAt','clockOutAt'].includes(key) && Number.isFinite(new Date(value).getTime())) return timestamp.format(value);
   if (['managerDiscountRateBps','rateBps','dailyPayLimitBps','serviceRateBps','cardFeeRateBps','waivedFeeRate',
     'taxRate','originalTaxRate','lineDiscountRateBps'].includes(key)) return `${value / 100}%`;
   if (typeof value === 'number' && moneyFields.has(key)) return `¥${japaneseNumber.format(value)}`;
-  if (typeof value === 'string') return valueLabels[value] ?? value;
+  if (typeof value === 'string') return hiddenAuditText.test(value)?'—':valueLabels[value] ?? value;
   if (Array.isArray(value)) return value.filter((entry) => entry?.method !== 'receivable'
-    && (key !== 'changedFields' || !omittedAuditFields.has(entry))).map((entry) => readableValue(entry));
+    && (key !== 'changedFields' || !omittedAuditFields.has(entry)&&!hiddenAuditText.test(String(entry)))).map((entry) => readableValue(entry));
   if (typeof value === 'object') return Object.fromEntries(visibleAuditFields(value).map(([field, entry]) =>
     [valueLabels[field] ?? field, readableValue(entry, field)]));
   return value;
@@ -170,8 +128,8 @@ function displayValue(value, key) {
 }
 
 function auditTarget(target) {
-  if (!target || typeof target === 'string') return target ?? '';
-  return target.label ?? target.name ?? (target.ticketNumber ? `伝票 No. ${target.ticketNumber}` : target.id ?? '');
+  const label=!target||typeof target==='string'?target??'':target.label??target.name??(target.ticketNumber?`伝票 No. ${target.ticketNumber}`:target.id??'');
+  return hiddenAuditText.test(label)?'':label;
 }
 
 function auditValues(title, value, escape) {
@@ -179,34 +137,91 @@ function auditValues(title, value, escape) {
   return `<div><h4>${title}</h4><dl>${visibleAuditFields(value).map(([key, entry]) => `<div><dt>${escape(valueLabels[key] ?? key)}</dt><dd><pre>${escape(displayValue(entry,key))}</pre></dd></div>`).join('')}</dl></div>`;
 }
 
-export function renderAuditLog({entries, loading, more, failed, integrity}, {escape, icon}) {
-  const visible = entries.filter((entry) => entry.action !== 'recoverReceivable' && entry.target?.kind !== 'receivable'
-    && !(entry.action === 'saveCustomer' && entry.after?.changedFields?.length
-      && entry.after.changedFields.every((field) => omittedAuditFields.has(field))));
-  const rows = visible.map((entry) => {
-    const at = new Date(entry.at);
-    const date = Number.isFinite(at.getTime()) ? timestamp.format(at) : '—';
-    const label = entry.action==='saveCustomer'&&entry.after?.bottleAction || auditLabels[entry.action] || entry.action;
-    const reason = entry.action === 'settle' && entry.after?.receivable?.creditOverride ? '会計を確定' : entry.reason;
-    return `<details class="ops-audit-row"><summary>
-      <span class="ops-audit-header"><span class="ops-audit-action">${escape(label)}</span><span>${escape(auditTarget(entry.target))}</span></span>
-      <span class="ops-audit-meta"><time>${escape(date)}</time><span>${escape(entry.actor?.label ?? entry.actor?.id ?? '—')}</span>
-        ${roles[entry.actor?.role] ? `<span>${roles[entry.actor.role]}</span>` : ''}</span>
+function auditComparison(entry,{escape,icon}) {
+  const {before,after}=entry;
+  const blocks=(oldValues,newValues,compact=false)=>
+    `<div class="ops-audit-compare${compact?' np-audit-changes':''}">${auditValues('変更前',oldValues,escape)}${auditValues('変更後',newValues,escape)}</div>`;
+  if(![before,after].every(value=>value&&typeof value==='object'&&!Array.isArray(value)))return blocks(before,after);
+  const keys=new Set([...visibleAuditFields(before),...visibleAuditFields(after)].map(([key])=>key));
+  const changes=[...keys].filter(key=>displayValue(before[key],key)!==displayValue(after[key],key));
+  if(!changes.length||changes.length===keys.size)return blocks(before,after);
+  const project=value=>Object.fromEntries(changes.map(key=>[key,value[key]??null]));
+  return blocks(project(before),project(after),true)
+    +`<details class="np-audit-full"><summary>変更前後の全項目${icon('chevron-down',15)}</summary>${blocks(before,after)}</details>`;
+}
+
+function auditMetadata(entry) {
+  const at = new Date(entry.at);
+  const label=auditActionLabel(entry);
+  const reason = entry.action==='settle'&&entry.after?.receivable?.creditOverride?'会計を確定':entry.reason;
+  return {date:Number.isFinite(at.getTime())?timestamp.format(at):'—',iso:Number.isFinite(at.getTime())?at.toISOString():'',
+    action:hiddenAuditText.test(label)?'操作':label,target:auditTarget(entry.target),
+    actor:entry.actor?.label??entry.actor?.id??'—',role:roles[entry.actor?.role]??'',
+    reason:reason&&!hiddenAuditText.test(reason)?reason:''};
+}
+
+export function visibleAuditEntries(entries) {
+  return entries.filter(entry=>entry&&entry.action!=='recoverReceivable'&&entry.target?.kind!=='receivable'
+    && !(entry.action==='saveCustomer'&&Array.isArray(entry.after?.changedFields)&&entry.after.changedFields.length
+      && entry.after.changedFields.every(field=>omittedAuditFields.has(field)||hiddenAuditText.test(String(field)))));
+}
+
+export const auditCsvHeaders = ['操作日時（日本時間）','対象の営業日','担当者','役職','操作の種類','対象','理由','変更前','変更後'];
+
+export function auditCsvRows(entries) {
+  return visibleAuditEntries(entries).map(entry=>{
+    const {date,actor,role,action,target,reason}=auditMetadata(entry);
+    return [date,entry.businessDate,actor,role,action,target,reason,displayValue(entry.before),displayValue(entry.after)];
+  });
+}
+
+function auditSearch({filters,today},{escape,button}) {
+  if (!filters) return '';
+  return `<div class="np-audit-filters">
+    <label class="field"><span>操作日（日本時間）</span><input type="date" name="auditDate" value="${escape(filters.date??'')}" max="${escape(today)}"></label>
+    <label class="field"><span>担当者</span><input type="search" name="auditActor" maxlength="${auditQueryLimit}" value="${escape(filters.actorQuery??'')}" placeholder="名前・ID"></label>
+    <label class="field"><span>操作の種類</span><input type="search" name="auditAction" maxlength="${auditQueryLimit}" value="${escape(filters.actionQuery??'')}" placeholder="会計取消など"></label>
+    <div class="np-cash-actions"><button type="submit" class="btn btn-primary">絞り込む</button>
+    ${filters.date!==today||filters.actorQuery||filters.actionQuery?button('今日の操作へ戻る','audit-today',{tone:'quiet'}):''}</div>
+  </div>`;
+}
+
+export function renderAuditLog(view,{escape,icon,button=()=>'',securityTools=''}) {
+  const {entries,loading,more,failed,integrity,filters,today,exporting,exportProgress,openOptions,openRows,canExport}=view;
+  const visible = visibleAuditEntries(entries);
+  const rows = visible.map((entry,index) => {
+    const {date,iso,action,target,actor,role,reason}=auditMetadata(entry);
+    const key=String(entry.id??index);
+    const expanded=openRows?.has(key)||!openRows&&visible.length===1;
+    return `<li><details class="ops-audit-row" data-audit-entry="${escape(key)}"${expanded?' open':''}><summary>
+      <span class="ops-audit-header"><strong>${escape(action)}</strong>${target?`<span>${escape(target)}</span>`:''}</span>
+      <span class="ops-audit-meta"><time datetime="${escape(iso)}">${escape(date)}</time><span>${escape(actor)}</span>
+        ${role?`<span>${escape(role)}</span>`:''}</span>${icon('chevron-down',16)}
     </summary><div class="ops-audit-detail">
-      ${['correctSettledTicketCustomer', 'correctSettledTicketCompanion', 'correctSettledTicketPayments'].includes(entry.action) ? `<p class="ops-audit-reason"><strong>会計の営業日</strong> ${escape(entry.businessDate)}</p>` : ''}
-      ${reason ? `<p class="ops-audit-reason"><strong>理由</strong> ${escape(reason)}</p>` : ''}
-      <div class="ops-audit-compare">${auditValues('変更前', entry.before, escape)}${auditValues('変更後', entry.after, escape)}</div>
-    </div></details>`;
+      ${entry.businessDate?`<p class="ops-audit-reason"><strong>対象の営業日</strong> ${escape(entry.businessDate)}</p>`:''}
+      <p class="ops-audit-reason"><strong>理由</strong> ${escape(reason||'—')}</p>
+      ${auditComparison(entry,{escape,icon})}
+    </div></details></li>`;
   }).join('');
-  const integrityLabels = {verified:'表示範囲を別の保管先の署名と照合しました。',pending:'新しい記録は署名の保存待ちです。',
+  const integrityLabels = {verified:'取得した記録を別の保管先の署名と照合しました。',pending:'新しい記録は署名の保存待ちです。',
     mismatch:'監査ログと別の保管先の署名が一致しません。欠落・変更をご確認ください。',unavailable:'監査ログの署名を照合できません。'};
-  const integrityMessage = integrityLabels[integrity?.status];
+  const message=integrityLabels[integrity?.status];
+  const status=message?`<p role="${integrity.status==='mismatch'?'alert':'status'}" class="${integrity.status==='mismatch'?'ops-highlight':'form-copy'}">${message}
+    ${Number.isSafeInteger(integrity.through)&&integrity.through>0?`（${integrity.through}番まで保存済み）`:''}</p>`:'';
+  const tools=(canExport?button('監査ログCSVを出力','audit-export',{tone:'secondary',glyph:'download',disabled:loading||exporting||!visible.length}):'')+securityTools;
+  const heading=!filters?'操作履歴':filters.date===today?'今日の操作':`${escape(filters.date)} の操作`;
+  const options=cashDisclosure('audit-tools','その他',tools||message&&integrity.status!=='mismatch'
+    ?`<div class="np-cash-actions">${tools}</div>${exportProgress?`<p class="form-hint" role="status">${escape(exportProgress)}</p>`:''}${integrity?.status!=='mismatch'?status:''}`
+    :'',{icon,openOptions});
   return `<div class="ops-audit">
-    ${failed ? `<p role="alert" class="form-error">${escape(failed)}</p>` : ''}
-    ${integrityMessage ? `<p role="${integrity.status === 'mismatch' ? 'alert' : 'status'}" class="${integrity.status === 'mismatch' ? 'ops-highlight' : 'form-copy'}">${integrityMessage}
-      ${Number.isSafeInteger(integrity.through) && integrity.through > 0 ? `署名を保存した番号 ${integrity.through} まで` : ''}</p>` : ''}
-    ${rows || (loading || failed ? '' : '<p class="form-copy">表示できる監査記録がありません。</p>')}
-    ${loading ? '<p class="form-copy" role="status">監査ログを読み込んでいます。</p>' : ''}
-    ${more || failed ? `<button type="button" class="btn btn-secondary" data-action="audit-more"${loading ? ' disabled' : ''}>${icon('history', 16)}${failed ? '読み込みを再試行' : '以前の記録を表示'}</button>` : ''}
-    </div>`;
+    ${integrity?.status==='mismatch'?status:''}
+    <section class="np-audit-results" aria-label="${heading}"><header><h3>${heading}</h3><span>${visible.length}件${more?'を表示中':''}</span></header>
+      ${auditSearch(view,{escape,button})}
+      ${options}
+      ${failed?`<p role="alert" class="notice">${escape(failed)}</p>`:''}
+      ${rows?`<ul class="np-audit-rows">${rows}</ul>`:loading||failed?'':'<p class="np-cash-empty" role="status">該当する監査記録はありません。</p>'}
+      ${loading?'<p class="form-hint" role="status">監査ログを取得しています…</p>':''}
+      ${more||failed?`<button type="button" class="btn btn-secondary" data-action="audit-more"${loading?' disabled':''}>${failed?'取得を再試行':'さらに表示'}</button>`:''}
+    </section>
+  </div>`;
 }

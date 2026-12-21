@@ -1,3 +1,4 @@
+import {auditActionIds,auditDateBounds,auditQuery,auditQueryLimit} from '../docs/audit-filters.mjs';
 import {isFloorBookingCommand} from '../docs/floor-queue.mjs';
 import {bookingEntryFromManifest,bookingOmissionThreshold,readBookingRows,writeBookingRows,readBookingPage} from './booking-ledger.mjs';
 import {normalizeArchiveExtensions,closedLineExtensions} from './archive-line-extensions.mjs';
@@ -741,7 +742,7 @@ export async function readState(db, actor, storeId, since,{liveOrderPatch,histor
   return visibleSnapshot(current, actor.uid);
 }
 
-export async function listAudit(db, actor, storeId, { before = null, limit = 50, ticketId = null, registerDate = null } = {}, auditVault) {
+export async function listAudit(db, actor, storeId, { before = null, limit = 50, ticketId = null, registerDate = null, date = null, actorQuery = null, actionQuery = null } = {}, auditVault) {
   requireCondition(before === null || (Number.isSafeInteger(before) && before > 0),
     400, 'invalid-audit-cursor', '監査ログの表示位置を確認してください。');
   requireCondition(Number.isInteger(limit) && limit >= 1 && limit <= 100,
@@ -750,6 +751,11 @@ export async function listAudit(db, actor, storeId, { before = null, limit = 50,
     400,'invalid-audit-target','伝票の操作履歴を確認してください。');
   requireCondition(registerDate === null || ticketId === null && isReportDate(registerDate),
     400,'invalid-audit-target','レジの操作履歴を確認する営業日を指定してください。');
+  requireCondition(date===null||isReportDate(date),400,'invalid-audit-date','監査ログの操作日を確認してください。');
+  requireCondition([actorQuery,actionQuery].every(value=>value===null||typeof value==='string'&&value.length<=auditQueryLimit),
+    400,'invalid-audit-query','担当者または操作の検索条件を確認してください。');
+  const operator=auditQuery(actorQuery)||null,operation=auditQuery(actionQuery)||null;
+  const bounds=date===null?null:auditDateBounds(date);
   const rows = await readRows(db, `SELECT m.role, s.revision AS store_revision, e.revision, e.payload FROM np_store_access m
     JOIN np_stores s ON s.id = m.store_id
     LEFT JOIN np_audit_events e ON e.store_id = m.store_id AND m.role = 'admin'
@@ -758,14 +764,22 @@ export async function listAudit(db, actor, storeId, { before = null, limit = 50,
         AND (json_extract(e.payload,'$.target.id') = ? OR EXISTS (SELECT 1 FROM json_each(e.payload,'$.relatedTicketIds') r WHERE r.value = ?)) END)
       AND (? IS NULL OR CASE WHEN json_valid(e.payload) THEN json_extract(e.payload,'$.businessDate') = ?
         AND json_extract(e.payload,'$.action') IN ('close','correctRegisterCount') END)
+      AND (? IS NULL OR CASE WHEN json_valid(e.payload) THEN json_type(e.payload,'$.at') IN ('integer','real')
+        AND json_extract(e.payload,'$.at') >= ? AND json_extract(e.payload,'$.at') < ? END)
+      AND (? IS NULL OR CASE WHEN json_valid(e.payload) THEN instr(lower(json_extract(e.payload,'$.actor.label')),?) > 0
+        OR instr(lower(json_extract(e.payload,'$.actor.id')),?) > 0 END)
+      AND (? IS NULL OR CASE WHEN json_valid(e.payload) THEN json_extract(e.payload,'$.action') IN (SELECT value FROM json_each(?))
+        OR instr(lower(json_extract(e.payload,'$.action')),?) > 0
+        OR (json_extract(e.payload,'$.action') = 'saveCustomer' AND instr(lower(json_extract(e.payload,'$.after.bottleAction')),?) > 0) END)
     WHERE m.store_id = ? AND m.uid = ? ORDER BY e.revision DESC LIMIT ?`,
-  before, before, ticketId, ticketId, ticketId, registerDate, registerDate, storeId, actor.uid, limit + 1);
+  before,before,ticketId,ticketId,ticketId,registerDate,registerDate,date,bounds?.start??null,bounds?.end??null,
+  operator,operator,operator,operation,operation?JSON.stringify(auditActionIds(operation)):null,operation,operation,storeId,actor.uid,limit+1);
   adminRequired(memberRequired(rows[0]));
   const page = rows.slice(0, limit).filter((row) => row.payload !== null);
   const nextBefore = rows.length > limit ? page.at(-1).revision : null;
   const integrity = auditVault ? await verifyAuditPage(auditVault.binding,auditVault.secret,storeId,{
     rows:page,minRevision:nextBefore ?? 1,maxRevision:before === null ? rows[0].store_revision : before - 1,
-    filtered:ticketId !== null || registerDate !== null,currentRevision:rows[0].store_revision,
+    filtered:[ticketId,registerDate,date,operator,operation].some(value=>value!==null),currentRevision:rows[0].store_revision,
   }) : undefined;
   const events = page.flatMap(({payload}) => {
     try { const event = JSON.parse(payload); return event && typeof event === 'object' && !Array.isArray(event) ? [event] : []; }

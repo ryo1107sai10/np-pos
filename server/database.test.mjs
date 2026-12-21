@@ -1051,6 +1051,15 @@ test('cloud audits are separate from browser data, tenant-scoped, paged, and tie
   assert.equal(second.nextBefore, null);
   assert.deepEqual(await listAudit(db, owner, tenant, { before: 1 }), { events: [], nextBefore: null });
   assert.deepEqual(await listAudit(db, owner, otherTenant), { events: [], nextBefore: null });
+  const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'}).format(first.events[0].at);
+  const filtered=await listAudit(db,owner,tenant,{date,actorQuery:helper.email.toUpperCase(),actionQuery:'在庫調整',limit:1});
+  assert.deepEqual(filtered.events,first.events);
+  assert.equal(filtered.nextBefore,null);
+  assert.deepEqual(await listAudit(db,owner,tenant,{date:'2000-01-01',actorQuery:helper.uid}),{events:[],nextBefore:null});
+  assert.deepEqual(await listAudit(db,owner,tenant,{date,actorQuery:owner.uid,actionQuery:'在庫調整'}),{events:[],nextBefore:null});
+  await assert.rejects(listAudit(db,helper,tenant,{date,actorQuery:helper.uid}),{code:'forbidden'});
+  await assert.rejects(listAudit(db,owner,tenant,{date:'2026-02-30'}),{code:'invalid-audit-date'});
+  await assert.rejects(listAudit(db,owner,tenant,{actionQuery:'a'.repeat(101)}),{code:'invalid-audit-query'});
   await assert.rejects(listAudit(db, owner, tenant, { limit: 101 }), { code: 'invalid-audit-limit' });
   await assert.rejects(listAudit(db, owner, tenant, { before: 0 }), { code: 'invalid-audit-cursor' });
   await changeMember(db, owner, tenant, helper.uid, 'admin');

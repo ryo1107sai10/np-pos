@@ -544,15 +544,9 @@
   /* operations-ui.css */
   :where(html[data-theme="dark"]) .ops-highlight { border-color: #795d3d; background: #3a2e20; color: #ffd69d; }
   :where(html[data-theme="dark"]) .ops-modal .field textarea, :where(html[data-theme="dark"]) .modal .field textarea[name=reason] { border-color: #405e87; background: #202b40; color: #b5d4ff; }
-  :where(html[data-theme="dark"]) .ops-audit-row { border-color: #405e87; background: #202b40; }
-  :where(html[data-theme="dark"]) .ops-audit-row summary { color: #b5d4ff; }
-  :where(html[data-theme="dark"]) .ops-audit-action { color: #d5c9ff; }
-  :where(html[data-theme="dark"]) .ops-audit-meta { color: #c7d4e8; }
-  :where(html[data-theme="dark"]) .ops-audit-detail { border-top-color: #405e87; }
-  :where(html[data-theme="dark"]) .ops-audit-reason { color: #b5d4ff; }
-  :where(html[data-theme="dark"]) .ops-audit-compare > div { border-color: #405e87; background: #1e304a; }
-  :where(html[data-theme="dark"]) .ops-audit-compare h4, :where(html[data-theme="dark"]) .ops-audit-compare dt { color: #b5d4ff; }
-  :where(html[data-theme="dark"]) .ops-audit-compare pre { color: #b5d4ff; }
+  :where(html[data-theme="dark"]) .np-audit-results > header > span, :where(html[data-theme="dark"]) .ops-audit-meta { color: var(--np-subtle,var(--text-muted)); }
+  :where(html[data-theme="dark"]) .ops-audit-row { background: var(--np-surface,var(--lr-surface)); }
+  :where(html[data-theme="dark"]) .ops-audit-compare > div { background: var(--np-brand-soft,var(--lr-surface)); }
   :where(html[data-theme="dark"]) .cash-close-breakdown > div { border-bottom-color: #405e87; color: #b5d4ff; }
   :where(html[data-theme="dark"]) .billing-switch { border-color: #405e87; background: #1e304a; color: #b5d4ff; }
   :where(html[data-theme="dark"]) .billing-switch input { border-color: #8090aa; background: #1e304a; }

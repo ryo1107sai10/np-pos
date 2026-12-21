@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { encodeCsv } from '../docs/csv-file.mjs';
 import { renderAnalytics } from '../docs/analytics.mjs';
 import { buildCashMovementCsv, getCashReport } from '../docs/cash-report.mjs';
 import { renderCustomerDetail, renderCustomerForm, renderCustomers } from '../docs/customer-ui.mjs';
 import { apply, createDemo, quote, summary, yen } from '../docs/engine.mjs';
-import { renderAuditLog } from '../docs/operations-ui.mjs';
+import { auditCsvHeaders, auditCsvRows, renderAuditLog } from '../docs/operations-ui.mjs';
 import { paymentCorrectionModel, readPaymentCorrection, renderPaymentCorrection } from '../docs/payment-correction-ui.mjs';
 import { getPrintSettings } from '../docs/print-domain.mjs';
 import { renderPrintPreview } from '../docs/print-ui.mjs';
@@ -49,7 +50,7 @@ test('archived credit is omitted from presentation and remains accounted for in 
   assert.match(audit, /会計確定/);
   const screens = [
     invoice, receipt, cash, audit, renderReport('reports', state, api), renderCashReportPrint(cashReport,{...api,storeName:'テスト店'}),
-    buildCashMovementCsv(cashReport,'テスト店'),
+    buildCashMovementCsv(cashReport,'テスト店'),encodeCsv([auditCsvHeaders,...auditCsvRows(state.auditLog)]),
     renderCustomers(state, api), renderCustomerDetail(state, customerId, api), renderCustomerForm(state, customerId, api),
     renderAnalytics('analytics', state, {...api, range:dateRange}), renderTicketHistory(state, api),
     buildTicketHistoryCsv(getTicketHistory(state, dateRange, api)),
