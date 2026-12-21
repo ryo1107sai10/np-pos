@@ -118,6 +118,8 @@ import { renderCloseReview } from './close-review.mjs';
 import { registerAmount, registerHistoryLimit, renderRegisterBalances, renderRegisterHistoryRow, renderRegisterWorkspace } from './register-workspace.mjs';
 import { renderWorkspaceMenu } from './workspace-menu.mjs';
 import { renderSettingsWorkspace, storeSettingEntries } from './settings-workspace.mjs';
+import { canEditStoreMember, renderRoleMembers, renderRoleMemberForm, renderRolePermissionPreview } from './role-members.mjs';
+import { createStoreMembersDemo, demoMemberOwner, demoMemberProfile } from './store-members-demo.mjs';
 import { canDelegatePayroll, getCustomRole, orderWorkspaceActions, readRolePolicy, renderRolePolicy, roleAllowsAction, roleAllowsCommand, roleAllowsPage, roleGroupAllowed, roleLabel } from './role-policy.mjs';
 import { renderAnalytics, buildAnalyticsCsv } from './analytics.mjs';
 import { getDailyPayLimit, getPayrollDailyPays, getPayrollDraft, getPayrollRangeStatements, getPayrollTemplates, isPayrollMonth, MissingPayrollRateError,
@@ -206,7 +208,7 @@ const prettyDate = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', mo
 const number = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 6 });
 const ownerActions = new Set(['coupon-new','coupon-apply','coupon-revoke','coupon-remove','coupon-history','coupon-csv','alert-thresholds','profit-inputs','profit-csv','settlement-facts-export','store-settings', 'stock-settings','menu-price-settings','menu-price-cancel','menu-price-history-more','cast-rate-settings','cast-rate-cancel','cast-rate-history-more', 'edit-layout', 'layout-transfer', 'layout-export',
   'discount-review', 'discount-reject', 'cancel-settlement', 'partial-refund', 'partial-refund-line', 'reopen-ticket', 'ops-settings', 'print-settings', 'billing-settings', 'billing-settings-tab', 'calculation-settings', 'customer-merge', 'customer-link', 'customer-import', 'settled-ticket-customer', 'settled-ticket-payment', 'set-schedule',
-  'accounting-settings', 'accounting-add-column', 'accounting-remove-column','correct-register-count','role-policy',
+  'accounting-settings', 'accounting-add-column', 'accounting-remove-column','correct-register-count','role-policy-editor',
   'cash-accounts','cash-account-add','cash-account-remove-new','settled-ticket-companions','demo-backup','demo-backup-download']);
 const managerActions = new Set(['ticket-split','ticket-merge','ticket-partial-settle','open', 'close', 'stock-adjust', 'stocktake', 'stock-cancel-purchase', 'discount', 'cancel-line', 'cancel-deposit', 'customer-detail', 'customer-new', 'customer-edit', 'customer-visit',
   'record-cash', 'report-mode', 'report-day', 'report-export', 'cash-export', 'ticket-end', 'ticket-set-time', 'ticket-guests',
@@ -214,6 +216,7 @@ const managerActions = new Set(['ticket-split','ticket-merge','ticket-partial-se
 const cloudLabels = { admin: '店舗管理者', manager: 'マネージャー', staff: 'スタッフ', cast: 'キャスト', trainee: '体入' };
 let demoProfileId;
 let demoLineSettings = createLineDemoSettings();
+let demoStoreMembers = createStoreMembersDemo();
 
 let cloudState;
 let demoRole = 'admin';
@@ -297,7 +300,6 @@ let saveAvailable = true;
 let pendingStorage = false;
 let committing = false;
 let syncingLocalExtensions = false;
-let cloudMembers = { members: [], invites: [] };
 let cloudBusy = false;
 let cloudMessage = '';
 let cloudActionError = '';
@@ -699,7 +701,7 @@ const scopedActionCommand=Object.freeze({
   'ticket-split':'splitTicket','ticket-merge':'mergeTicket','ticket-partial-settle':'partialSettleTicket','menu-sold-out':'setMenuSoldOut','menu-sold-out-change':'setMenuSoldOut',
   'shift-new':'saveShift','shift-edit':'saveShift','shift-approve':'saveShift','shift-remove':'removeShift',
   'stock-adjust':'recordStockOperation','correct-register-count':'correctRegisterCount',
-  'role-policy':'saveRolePolicy','role-custom-add':'saveRolePolicy','role-custom-remove':'saveRolePolicy','ops-settings':'saveControls','calculation-settings':'saveCalculationSettings','menu-price-settings':'saveMenuPrice','menu-price-cancel':'cancelMenuPrice','menu-price-history-more':'saveMenuPrice','cast-rate-settings':'saveCastRateSchedule','cast-rate-cancel':'cancelCastRateSchedule','cast-rate-history-more':'saveCastRateSchedule',
+  'role-policy-editor':'saveRolePolicy','role-custom-add':'saveRolePolicy','role-custom-remove':'saveRolePolicy','ops-settings':'saveControls','calculation-settings':'saveCalculationSettings','menu-price-settings':'saveMenuPrice','menu-price-cancel':'cancelMenuPrice','menu-price-history-more':'saveMenuPrice','cast-rate-settings':'saveCastRateSchedule','cast-rate-cancel':'cancelCastRateSchedule','cast-rate-history-more':'saveCastRateSchedule',
   'customer-new':'saveCustomer','customer-edit':'saveCustomer','customer-detail':'saveCustomer','customer-anniversary-add':'saveCustomer','customer-anniversary-remove':'saveCustomer',
   'bottle-profile':'saveCustomer','bottle-register':'saveCustomer','bottle-update':'saveCustomer','bottle-correct':'saveCustomer','bottle-discard':'saveCustomer',
   'ticket-customer':'setTicketCustomer','seat-customer-clear':'setTicketCustomer','ticket-companions':'setTicketCompanion','save-ticket-companion':'setTicketCompanion','seat-guest-primary':'seat','seat-guest-remove':'seat',
@@ -735,6 +737,8 @@ async function openRefundApproval(action,approvalId,decision){
 function approvalPage(){page='refund-approvals';history.replaceState(null,'','#refund-approvals');window.scrollTo(0,0);}
 function permittedAction(action) {
   if (isDeviceLocked()) return false;
+  if(action==='role-policy'||action.startsWith('role-members-'))return canManageStoreMembers();
+  if(action==='role-policy-editor'&&!canManageStoreMembers())return false;
   if(['audit-log','audit-more','audit-today','audit-export'].includes(action))return currentRole()==='admin'
     &&(!cloudState.store||cloudState.store.hasState&&cloudState.status==='synced'&&!cloudState.pending&&!cloudState.coldOffline&&!cloudState.historyReadOnly);
   if(['register-history-clear','register-history-more','archive-register-open'].includes(action))return page==='register'&&canOpenPage(page)
@@ -1871,7 +1875,7 @@ function cloudModel() {
   }
   const stores = cloudState.stores.map((store) => store.id === cloudState.store?.id ? cloudState.store : store);
   return {
-    ...cloudState, ...cloudMembers, stores, mode: cloudState.store ? 'cloud' : 'demo',
+    ...cloudState, stores, mode: cloudState.store ? 'cloud' : 'demo',
     castAccountChoices:cloudState.store?.role === 'admin' && cloudState.state ? state.cast.filter(({enabled})=>enabled!==false) : [],
     castAccounts:cloudState.store?.role === 'admin' && cloudState.state ? state.castAccounts ?? [] : [],
     staffPayrollPeople:cloudState.store?.role === 'admin' && cloudState.state ? getStaffLabor(state).people.filter(({enabled,role}) => enabled && staffPayrollMemberRoles.includes(role)) : [],
@@ -1921,6 +1925,7 @@ function cloudUpdated(next) {
     if(dialog.open&&modal?.type==='payroll-finalize'&&before.liveScope&&!committing)dialog.close();
   }
 
+  if(dialog.open&&modal?.type==='role-members'&&(contextChanged||accountChanged||!canManageStoreMembers()))dialog.close();
   if(dialog.open&&modal?.scopedCustomer&&(!next.liveScope||contextChanged||accountChanged||next.coldOffline||next.restricted||!next.liveScope.commands.includes('saveCustomer')||!committing&&(next.status!=='synced'||next.revision!==modal.revision)))dialog.close();
   if(accountChanged&&before.user?.uid&&before.user.uid!==next.user?.uid){void clearProtectedDraftUser(before.user.uid).catch(()=>{});if(orderDraftStore.cloudProtected)orderDraftStore.deactivateProtectedCloud(next.user?.uid??'',[]);}
   if(accountChanged&&next.userVerified&&next.user?.uid)orderDraftStore.retainCloudUser(next.user.uid);
@@ -1957,7 +1962,6 @@ function cloudUpdated(next) {
     stockSearch = ''; stockCategory = ''; stockBarcodeExact = false;stockLowOnly=false;stockHistoryId='';stockHistoryLimit=50;
     announcedAutoExtensions.clear();
     announcedVisitEnds.clear();
-    cloudMembers = {members: [], invites: []};
     customersQuery = '';
     bottleSearch=''; bottleLimits={};
     customerFilters = {};
@@ -1993,12 +1997,111 @@ function cloudUpdated(next) {
   if (before.status === 'offline' && next.status === 'ready' && !next.store && next.stores.length > 0) void restoreCloud();
 }
 
-async function refreshMembers() {
-  const store = cloudState.store;
-  const uid = cloudState.user?.uid;
-  if (store?.role !== 'admin') return;
-  const members = await cloud.listMembers();
-  if (cloudState.store?.id === store.id && cloudState.store.role === 'admin' && cloudState.user?.uid === uid) cloudMembers = members;
+function canManageStoreMembers() {
+  return currentRole()==='admin'&&(!cloudState.store||cloudState.userVerified&&!cloudState.coldOffline
+    &&!cloudState.restricted&&cloudState.status!=='offline');
+}
+
+function activeRoleMembers(active) {
+  return active?.type==='role-members'&&modal===active&&dialog.open&&canManageStoreMembers()
+    &&active.storeId===cloudState.store?.id&&active.uid===cloudState.user?.uid;
+}
+
+function roleMemberModel(active) {
+  const cloud=cloudModel(),demo=!cloudState.store;
+  return {...cloud,...active.roster,demo,
+    rolePolicy:demo?state.rolePolicy:cloudState.state?.rolePolicy,
+    user:demo?{uid:demoMemberOwner}:cloudState.user,
+    failed:active.failed,message:active.message,loading:active.loading,busy:active.busy};
+}
+
+async function loadRoleMembers(active) {
+  if(!activeRoleMembers(active)||active.loading)return;
+  active.loading=true;active.failed='';
+  paintDialog();
+  try{
+    const roster=cloudState.store?await cloud.listMembers():demoStoreMembers.listMembers();
+    if(activeRoleMembers(active))active.roster=roster;
+  }catch(error){active.failed=error.message;}
+  finally{
+    active.loading=false;
+    if(activeRoleMembers(active))paintDialog();
+  }
+}
+
+function openRoleMembers({query='',role='',openOptions}={}) {
+  if(!permittedAction('role-policy'))return;
+  openDialog('role-members',{uid:cloudState.user?.uid,mode:'list',query,role,openOptions});
+  void loadRoleMembers(modal);
+}
+
+function updateRoleMemberSearch(event) {
+  const active=modal,control=event.target;
+  if(!activeRoleMembers(active)||active.mode!=='list'||event.isComposing)return false;
+  const {name,value}=control;
+  if(name!=='roleMemberSearch'&&name!=='roleMemberFilter')return false;
+  if(name==='roleMemberSearch')active.query=value.slice(0,100);
+  else active.role=value;
+  const range=name==='roleMemberSearch'?[control.selectionStart,control.selectionEnd]:null;
+  const scroll=dialog.querySelector('.modal-body').scrollTop;
+  saveRoleMemberOptions(active);paintDialog();
+  const replacement=dialog.querySelector(`[name=${name}]`);
+  replacement?.focus({preventScroll:true});
+  if(range?.[0]!=null)replacement?.setSelectionRange(...range);
+  dialog.querySelector('.modal-body').scrollTop=scroll;
+  return true;
+}
+
+function saveRoleMemberOptions(active) {
+  active.openOptions=new Set([...dialog.querySelectorAll('[data-work-options][open]')].map(row=>row.dataset.workOptions));
+}
+
+function showRoleMemberList(active) {
+  active.mode='list';active.member=null;active.failed='';active.email='';active.roleChoice='';
+  paintDialog();
+}
+
+async function mutateRoleMembers(active,mode,{email,choice,linkId}={}) {
+  if(!activeRoleMembers(active)||active.busy||active.loading)return;
+  const model=roleMemberModel(active),uid=active.member?.uid;
+  const target=model.members?.find(row=>row.uid===uid);
+  if(['change','stop','link'].includes(mode)
+    &&(!canEditStoreMember(target,model.user?.uid)||mode!=='stop'&&target.source==='group'))return;
+  if(mode==='restore'&&(!model.canRestore||!model.blocks?.some(row=>row.uid===uid&&row.groupRole)))return;
+  if(mode==='cancel-invite'&&!model.invites?.some(row=>row.id===active.inviteId))return;
+  if(!Object.hasOwn({invite:true,change:true,stop:true,restore:true,'cancel-invite':true,link:true},mode))return;
+  active.busy=true;active.failed='';active.message='';
+  if(mode==='invite'||mode==='change'){active.email=email;active.roleChoice=choice;}
+  paintDialog();
+  const client=model.demo?demoStoreMembers:cloud;
+  let message='';
+  try{
+    if(mode==='invite'){
+      await client.inviteMember(...(model.demo?[state,email,choice]:[email,choice]));
+      message='招待を登録しました。';
+    }else if(mode==='change'){
+      await client.updateMember(...(model.demo?[state,uid,choice]:[uid,choice]));
+      message='役職を変更しました。';
+    }else if(mode==='stop'){
+      await client.removeMember(uid);message='この店舗へのアクセスを停止しました。';
+    }else if(mode==='restore'){
+      await client.restoreGroupMember(uid);message='グループ経由のアクセスを再開しました。';
+    }else if(mode==='cancel-invite'){
+      await client.cancelInvite(active.inviteId);message='招待を取り消しました。';
+    }else if(mode==='link'&&!model.demo){
+      const type=target.role==='cast'?'bindCastAccount':'bindStaffPayrollAccount';
+      const field=target.role==='cast'?'castId':'personId';
+      const result=await cloud.submit({type,memberUid:uid,[field]:linkId||null});
+      message=result.queued?'ひもづけの保存結果を確認しています。':'ひもづけを保存しました。';
+    }
+  }catch(error){active.failed=error.message;}
+  finally{active.busy=false;}
+  if(!activeRoleMembers(active))return;
+  if(message){
+    active.message=message;
+    showRoleMemberList(active);
+    await loadRoleMembers(active);
+  }else paintDialog();
 }
 
 async function restoreCloud() {
@@ -2173,9 +2276,6 @@ async function cloudAction(action, target) {
   const value = (key) => String(values.get(key) ?? '').trim();
   const email = value('cloud-email');
   const password = String(values.get('cloud-password') ?? '');
-  const memberRole = target.closest('.np-cloud-person')?.querySelector('[data-cloud-member-role]')?.value;
-  const memberCast = target.closest('.np-cloud-person')?.querySelector('[data-cloud-cast-id]');
-  const memberPayroll = target.closest('.np-cloud-person')?.querySelector('[data-cloud-staff-payroll]');
   cloudBusy = true;
   cloudMessage = ''; cloudActionError = '';
   try {
@@ -2183,7 +2283,6 @@ async function cloudAction(action, target) {
       case 'cloud-open':
         await cloud.start();
         if (cloudState.userVerified && !cloudState.store) await cloud.listStores();
-        await refreshMembers();
         break;
       case 'cloud-google':
         await cloud.signInGoogle();
@@ -2221,7 +2320,6 @@ async function cloudAction(action, target) {
         break;
       case 'cloud-refresh':
         await cloud.refreshAuth();
-        await refreshMembers();
         break;
       case 'cloud-select-store':
       case 'cloud-create-store': {
@@ -2231,46 +2329,8 @@ async function cloudAction(action, target) {
         rememberStore(cloudState.store);
         if (active?.type === 'cloud-groups' && !cloudState.store?.hasState) openDialog('cloud');
         if (cloudState.store?.hasState && dialog.open && modal === active) dialog.close();
-        else await refreshMembers();
         break;
       }
-      case 'cloud-invite':
-        await cloud.inviteMember(value('cloud-invite-email'), value('cloud-invite-role'));
-        cloudMessage = '招待を登録しました。同じ確認済みメールアドレスでサインインすると店舗が表示されます。';
-        await refreshMembers();
-        break;
-      case 'cloud-member-save':
-        await cloud.updateMember(id, memberRole);
-        await refreshMembers();
-        break;
-      case 'cloud-bind-cast': {
-        if (!memberCast || cloudState.store?.role !== 'admin') break;
-        const result = await cloud.submit({type:'bindCastAccount',memberUid:id,castId:memberCast.value || null});
-        cloudMessage = result.queued ? 'ひもづけの保存結果を確認しています。' : 'キャストアカウントの設定を保存しました。';
-        break;
-      }
-      case 'cloud-bind-staff-payroll': {
-        if (!memberPayroll || cloudState.store?.role !== 'admin') break;
-        const result = await cloud.submit({type:'bindStaffPayrollAccount',memberUid:id,personId:memberPayroll.value || null});
-        cloudMessage = result.queued ? 'ひもづけの保存結果を確認しています。' : '従業員の支給明細アカウントを設定しました。';
-        break;
-      }
-      case 'cloud-member-revoke':
-        if (!window.confirm('グループ経由の権限も含め、この店舗へのアクセスを解除しますか？')) break;
-        await cloud.removeMember(id);
-        cloudMessage = 'この店舗へのアクセスを解除しました。';
-        await refreshMembers();
-        break;
-      case 'cloud-member-restore':
-        if (!window.confirm('この店舗へのグループ経由のアクセスを再開しますか？')) break;
-        await cloud.restoreGroupMember(id);
-        cloudMessage = 'グループ経由のアクセスを再開しました。';
-        await refreshMembers();
-        break;
-      case 'cloud-invite-revoke':
-        await cloud.cancelInvite(id);
-        await refreshMembers();
-        break;
       case 'cloud-sign-out': {
         const uid=cloudState.user?.uid;await cloud.signOut();
         await clearProtectedDraftUser(uid).catch(()=>{});orderDraftStore.deactivateProtectedCloud('',[]);
@@ -3848,8 +3908,23 @@ function paintDialog(layoutFileInput) {
     case 'freee-expenses':
       present('freee向け経費仕訳',renderFreeeExpenseFields(modal.expenses,{escape,yen}),'経費仕訳CSVを保存',{style:'ops-modal modal-wide'});
       return;
+    case 'role-members': {
+      if(!canManageStoreMembers()||modal.storeId!==cloudState.store?.id||modal.uid!==cloudState.user?.uid)return;
+      const model=roleMemberModel(modal),api={escape,button,icon};
+      if(modal.mode==='list'){
+        present('役職・権限',renderRoleMembers(model,modal,api),null,{style:'ops-modal np-member-dialog'});
+        return;
+      }
+      const headings={invite:'スタッフを招待',change:'役職を変更',stop:'アクセスを停止',restore:'アクセスを再開'};
+      const confirm={invite:'招待を登録',change:'役職を保存',stop:'アクセスを停止',restore:'アクセスを再開'};
+      present(headings[modal.mode],renderRoleMemberForm(model,modal,api),confirm[modal.mode],{style:'ops-modal np-member-dialog',
+        footerLeading:button('スタッフ一覧へ戻る','role-members-back',{tone:'quiet',disabled:modal.busy})});
+      if(modal.busy)dialog.querySelector('#submit-dialog').disabled=true;
+      return;
+    }
     case 'role-policy':
-      present('役職・権限',renderRolePolicy(state,{escape},modal.rolePolicyDraft),'権限を保存',{style:'ops-modal modal-wide'});
+      present('独自役職・細かな権限設定',renderRolePolicy(state,{escape},modal.rolePolicyDraft),'権限を保存',{style:'ops-modal modal-wide',
+        footerLeading:modal.roleMembersReturn?button('スタッフ一覧へ戻る','role-members-back',{tone:'quiet'}):undefined});
       return;
     case 'cash-accounts':
       present('金庫・出金先',renderCashAccounts(state,{escape,icon,yen}),'金庫と出金先を保存',{style:'ops-modal modal-wide'});
@@ -4147,7 +4222,7 @@ function paintDialog(layoutFileInput) {
         present('体験クエスト','<p class="form-copy">体験クエストの練習中です。</p>' + button('練習を終了','practice-stop'),null,{style:'ops-modal'});
         return;
       }
-      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('レジ締めを試す','demo-register',{glyph:'wallet'})}${button('監査ログを試す','demo-audit',{glyph:'history'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('歩合・成績を試す','demo-commission',{glyph:'users'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('付け回しを試す','demo-rotation',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('ボトルキープを試す','demo-bottles',{glyph:'box'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
+      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('レジ締めを試す','demo-register',{glyph:'wallet'})}${button('監査ログを試す','demo-audit',{glyph:'history'})}${button('役職・権限を試す','demo-roles',{glyph:'users'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('歩合・成績を試す','demo-commission',{glyph:'users'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('付け回しを試す','demo-rotation',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('ボトルキープを試す','demo-bottles',{glyph:'box'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
         <section aria-labelledby="demo-role-label"><h3 id="demo-role-label">デモの権限</h3><p class="form-copy">現在の権限は${escape(currentRoleLabel())}です。同じデモデータで役割を切り替えて確認できます。</p><div class="ops-actions">${['admin','manager','staff','cast'].map((role) =>
           button(`${cloudLabels[role]}で試す`,'demo-role',{id:role,tone:!currentProfileId()&&role===demoRole?'primary':'secondary'})).join('')}
           ${Object.entries(state.rolePolicy?.custom ?? {}).map(([id,{label}]) => button(`${escape(label)}で試す`,'demo-role',
@@ -6521,7 +6596,44 @@ function clickAction(target) {
     modal.rateDraft={date:dialog.querySelector('[name=rateScheduleDate]')?.value,...Object.fromEntries(castRateFields.map(({key})=>[key,dialog.querySelector(`[name=rateSchedule-${key}]`)?.value]))};
     const reason=dialog.querySelector('[name=reason]')?.value;modal.rateHistoryLimit=(modal.rateHistoryLimit??50)+50;paintDialog();if(reason)dialog.querySelector('[name=reason]').value=reason;return;
   }
-  if (['ops-settings','print-settings','ops-notices','set-schedule','calculation-settings','role-policy'].includes(action)) { openDialog(action); return; }
+  if(action==='role-policy'){openRoleMembers();return;}
+  if(action==='role-members-back'&&modal?.type==='role-policy'&&modal.roleMembersReturn){openRoleMembers(modal.roleMembersReturn);return;}
+  if(action.startsWith('role-members-')||action==='role-policy-editor'){
+    const active=modal;
+    if(!activeRoleMembers(active)||active.loading||active.busy)return;
+    if(action==='role-members-back'){showRoleMemberList(active);return;}
+    if(active.mode!=='list')return;
+    saveRoleMemberOptions(active);
+    if(action==='role-members-retry'){void loadRoleMembers(active);return;}
+    if(action==='role-policy-editor'){
+      const roleMembersReturn={query:active.query,role:active.role,openOptions:active.openOptions};
+      openDialog('role-policy',{roleMembersReturn});return;
+    }
+    const model=roleMemberModel(active);
+    const member=model.members?.find(row=>row.uid===id);
+    if(action==='role-members-link'){
+      if(!member)return;
+      const control=target.closest('[data-role-member]')?.querySelector('[data-role-members-link]');
+      if(!control)return;
+      active.member=member;void mutateRoleMembers(active,'link',{linkId:control.value});return;
+    }
+    if(action==='role-members-invite-revoke'){
+      active.inviteId=id;void mutateRoleMembers(active,'cancel-invite');return;
+    }
+    const mode=action.slice('role-members-'.length);
+    if(mode==='restore'){
+      const blocked=model.blocks?.find(row=>row.uid===id&&row.groupRole);
+      if(!blocked||!model.canRestore)return;
+      active.member={...blocked,role:blocked.groupRole};
+    }else if(mode!=='invite'){
+      if(!['stop','change'].includes(mode)||!canEditStoreMember(member,model.user?.uid)||mode==='change'&&member.source==='group')return;
+      active.member=member;
+    }
+    active.mode=mode;active.failed='';active.email='';active.roleChoice='';
+    paintDialog();
+    return;
+  }
+  if (['ops-settings','print-settings','ops-notices','set-schedule','calculation-settings'].includes(action)) { openDialog(action); return; }
   if(action==='stock-history-more'&&page==='stock'){stockHistoryLimit+=50;render({preserveFocus:true});return;}
   if(action==='stock-ledger-open'){
     openDialog('stock-ledger',{filters:{stockId:null,start:null,end:null},stockOptions:cloudState.historyReadOnly?[]:[...(state.stock??[]).map(row=>({id:row.id,name:row.name})),...(state.archivedStock??[]).map(row=>({id:row.id,name:row.name,archived:true}))],historyReadOnly:cloudState.historyReadOnly===true});void loadInventoryPage({reset:true});return;
@@ -6586,16 +6698,23 @@ function clickAction(target) {
   }
   if (modal?.type === 'role-policy' && ['role-custom-add','role-custom-remove'].includes(action)) {
     const draft = readRolePolicy(dialog.querySelector('#dialog-form'));
+    let added;
     if (action === 'role-custom-remove') delete draft.custom[id];
     else if (['manager','staff'].includes(id)) {
       if (Object.keys(draft.custom).length >= 24) { showError('カスタム役職は24件まで登録できます。'); return; }
       const names = new Set(Object.values(draft.custom).map(({label}) => label));
       let suffix = 1;
       while (names.has(`新しい役職 ${suffix}`)) suffix++;
-      draft.custom[`role-${crypto.randomUUID()}`] = {label:`新しい役職 ${suffix}`,base:id,allowed:[]};
+      added=`role-${crypto.randomUUID()}`;
+      draft.custom[added] = {label:`新しい役職 ${suffix}`,base:id,allowed:[]};
     }
     modal.rolePolicyDraft = draft;
     paintDialog();
+    if(added){
+      const section=dialog.querySelector(`[data-custom-role="${added}"]`);
+      section.open=true;
+      section.querySelector('input[name^=roleName]')?.focus();
+    }
     return;
   }
   if (action === 'cash-accounts') { openDialog(action); return; }
@@ -7281,8 +7400,9 @@ function clickAction(target) {
     return;
   }
   if (['demo','open','seat','close'].includes(action)) {openDialog(action); return;}
-  if (['demo-start','demo-live','demo-cash','demo-register','demo-audit','demo-reports','demo-commission','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-bottles','demo-customer-insights'].includes(action)) {
+  if (['demo-start','demo-live','demo-cash','demo-register','demo-audit','demo-roles','demo-reports','demo-commission','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-bottles','demo-customer-insights'].includes(action)) {
     const fromOpening = action === 'demo-start';
+    const roleSample = action === 'demo-roles';
     const auditSample = action === 'demo-audit';
     const registerSample = action === 'demo-register';
     const cashSample = action === 'demo-cash' || registerSample;
@@ -7305,7 +7425,7 @@ function clickAction(target) {
     const customerInsightsSample = action === 'demo-customer-insights';
     let sample = auditSample?createAuditDemo():carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : bottleSample ? createBottleKeepDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : shiftSample ? createShiftDemo() : bookingSample ? createBookingDemo() : rotationSample ? createRotationDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample || commissionSample ? createPeriodReportDemo(Date.now(),{commission:commissionSample})
       : cashSample ? createCashDemo() : createPhaseTwoDemo(fromOpening ? 'closed' : 'live');
-    if (auditSample || carrySample || helpSample || alertSample || cashSample || reportSample || commissionSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || bookingSample || rotationSample || dutySample || customerNoticeSample || bottleSample || customerInsightsSample) demoRole = 'admin';
+    if (roleSample || auditSample || carrySample || helpSample || alertSample || cashSample || reportSample || commissionSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || bookingSample || rotationSample || dutySample || customerNoticeSample || bottleSample || customerInsightsSample) demoRole = 'admin';
     if (fromOpening) {
       sample.tables = structuredClone(state.tables);
       sample.layoutAreas = getLayoutAreas(state);
@@ -7324,6 +7444,12 @@ function clickAction(target) {
       sample = apply(sample, { type: 'saveStoreSettings', settings: getStoreSettings(state) });
       if(state.seatPricing)sample.seatPricing=structuredClone(state.seatPricing);
     }
+    demoStoreMembers=createStoreMembersDemo();
+    if(roleSample){
+      const policy={custom:{[demoMemberProfile]:{label:'フロア担当',base:'staff',allowed:['seatGuests','addOrders','printing']}}};
+      sample=apply(sample,{type:'saveRolePolicy',policy},Date.now(),demoActor());
+      demoStoreMembers.updateMember(sample,'roles-demo-staff',demoMemberProfile);
+    }
     orderDraftStore.clearMode('demo');
     saveState(sample);
     announcedAutoExtensions.clear();
@@ -7340,9 +7466,10 @@ function clickAction(target) {
     if (!fromOpening) setFloorView('list',getLayoutAreas(state)[0]);
     if(carrySample){payrollMonth=sample.day.date.slice(0,7);payrollCastId='cast2';}
     const laborPage=page==='attendance' ? 'attendance' : 'labor';
-    go(bottleSample?'bottles':commissionSample?'commission':rotationSample?'rotation':carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : shiftSample ? 'shifts' : helpSample || payrollSample ? 'payroll' : reportSample || auditSample ? 'reports' : registerSample ? 'register' : cashSample ? 'cash' : 'floor');
+    go(roleSample?'settings':bottleSample?'bottles':commissionSample?'commission':rotationSample?'rotation':carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : shiftSample ? 'shifts' : helpSample || payrollSample ? 'payroll' : reportSample || auditSample ? 'reports' : registerSample ? 'register' : cashSample ? 'cash' : 'floor');
     if (fromOpening) openDialog('open');
     else if(auditSample)openAuditLog();
+    else if(roleSample)openRoleMembers();
     else if (bookingSample) {
       openFloorQueue();
       toast('予約と来店待ちのサンプルを読み込みました。');
@@ -8268,9 +8395,26 @@ function submitDialog(form) {
     case 'line-notifications':
       void handleLineSettings('line-notifications-save',form);
       break;
-    case 'role-policy':
-      commit({type:'saveRolePolicy',policy:readRolePolicy(form)},'役職と権限を保存しました。');
+    case 'role-members': {
+      if(!activeRoleMembers(modal)||!['invite','change','stop','restore'].includes(modal.mode))return;
+      void mutateRoleMembers(modal,modal.mode,{email:value('roleInviteEmail')??'',choice:value('roleMemberChoice')});
       break;
+    }
+    case 'role-policy': {
+      if(!permittedAction('role-policy-editor'))return;
+      const policy=readRolePolicy(form);
+      if(!cloudState.store){
+        const {members,invites}=demoStoreMembers.listMembers();
+        if([...members,...invites].some(row=>row.profileId&&!policy.custom[row.profileId])){
+          throw new Error('割り当て中または招待中の独自役職は削除できません。');
+        }
+      }
+      const target=modal.roleMembersReturn,storeId=modal.storeId;
+      void commit({type:'saveRolePolicy',policy},'役職と権限を保存しました。').then(next=>{
+        if(next&&target&&!dialog.open&&storeId===cloudState.store?.id)openRoleMembers(target);
+      });
+      break;
+    }
     case 'cash-accounts':
       commit({type:'saveCashAccounts',accounts:readCashAccounts(form)},'金庫と出金先を保存しました。');
       break;
@@ -8657,6 +8801,12 @@ dialog.addEventListener('invalid', (event) => {
   if (adjustments) adjustments.open = true;
 }, true);
 dialog.addEventListener('change', (event) => {
+  if(event.target.name==='roleMemberFilter'&&updateRoleMemberSearch(event))return;
+  if(event.target.name==='roleMemberChoice'&&activeRoleMembers(modal)){
+    const preview=dialog.querySelector('[data-role-preview]');
+    if(preview)preview.innerHTML=renderRolePermissionPreview(roleMemberModel(modal),event.target.value,escape);
+    return;
+  }
   if(event.target.name==='archivedCashFilterKind'){updateArchivedCashFilters(event);return;}
   if(modal?.type==='menu-price-settings'&&event.target.name==='priceScheduleMenu'){modal.priceMenuId=event.target.value;modal.priceHistoryLimit=50;delete modal.priceDraft;paintDialog();return;}
   if(modal?.type==='cast-rate-settings'&&event.target.name==='rateScheduleCast'){modal.rateCastId=event.target.value;modal.rateHistoryLimit=50;delete modal.rateDraft;paintDialog();return;}
@@ -8971,6 +9121,7 @@ function updateBottleCustomerSearch(event) {
 }
 
 dialog.addEventListener('compositionend',(event)=> {
+  if(event.target.name==='roleMemberSearch'&&updateRoleMemberSearch(event))return;
   updateOrderSearch(event);
   if(modal?.type==='order')persistOrderDraft();
   updateSeatCustomerSearch(event);
@@ -8988,6 +9139,7 @@ dialog.addEventListener('click',(event)=>{
   for (const panel of dialog.querySelectorAll('[data-customer-panel]')) panel.hidden=panel.dataset.customerPanel!==modal.customerView;
 });
 dialog.addEventListener('input',(event)=> {
+  if(event.target.name==='roleMemberSearch'&&updateRoleMemberSearch(event))return;
   if(event.target.name==='archivedCashSearch'){updateArchivedCashFilters(event);return;}
   if(event.target.name==='bottleCustomerSearch'){updateBottleCustomerSearch(event);return;}
   if(event.target.name==='floorQueueSearch'){updateFloorQueueSearch(event);return;}
@@ -9033,7 +9185,7 @@ window.addEventListener('beforeunload',event=>{
 dialog.addEventListener('close',()=> {
   if (!dialog.open) {
     if(modal?.type==='cloud'&&!visibleDeviceLock){cloud.cancelMfa();dialog.replaceChildren();}
-    if(['merchant-reconciliation','active-records','audit-log'].includes(modal?.type))dialog.replaceChildren();
+    if(['merchant-reconciliation','active-records','audit-log','role-members'].includes(modal?.type))dialog.replaceChildren();
     if(modal?.scopedCustomer)dialog.replaceChildren();
     activeBarcodeScan?.close();
     const wasOrder=modal?.type==='order';

@@ -1,13 +1,13 @@
 // Isolated public demo assets.
 self.npPosStatic = {
-  revision: 'fd3f902a963d2022132f',
+  revision: 'a0d6300632dc2f6a0267',
   assets: [
     ["accessibility.css","sha256-SGLarOD/nZRjmyNE6lP1q4FsGjGo/mOJYfyvj55aAFI="],
     ["accounting-csv.mjs","sha256-2opI/96GwbkBldOwAlF2pXsFuTqYDYkgbbDkkfsS7mU="],
     ["active-line-view.mjs","sha256-QtIijKRtgQV0N+cJRVljy2OANxc5U9g8Q3mvAInGBPs="],
     ["advanced-analytics.mjs","sha256-+VU2uZjZp3uUkLFjHLF6x6DJvrqRu1trqWUOVj3G/o8="],
     ["analytics.mjs","sha256-51XmgU+ejkxfL/HO3LFxfciZlVkBi0o1Hs4hN/O0aiM="],
-    ["app.mjs","sha256-vy3vvGYAF8+mcwutGQgjWVkdUK2pcsbz71Ffop/0mvY="],
+    ["app.mjs","sha256-irGJZhkhFHUqRKVNq7NsnFREQEjPOuzjwiiioyxnSTI="],
     ["archive-history-ui.mjs","sha256-wZt+wgxoa/BOVMqsceyHSn+6xc9ge5q+w2QKKWLTcx0="],
     ["archive-history.mjs","sha256-Qti+s05ql9NObPdzbF+barhkcwyV/G09saJzEdhqxcM="],
     ["archived-cash-ui.mjs","sha256-JIJU4gtlZa8/LMeMM8zWOJgpTnteN4vYDuIO8XYjRKg="],
@@ -44,8 +44,8 @@ self.npPosStatic = {
     ["closed-period.mjs","sha256-ugpHtRpsOcArWNyeGvBop0EUIQ9XUXuho0Z5e2pM0Mc="],
     ["cloud-client.mjs","sha256-E1ZLgy3vCBEkZN6n1M1lVo2OBuqv+0GkGrE8ONqj7iA="],
     ["cloud-config.mjs","sha256-r3NPqkHrWpHIWjVd4PG7rbpZiaTabUCD8TP3HLkgWU0="],
-    ["cloud-ui.css","sha256-5UCVBBsyVo/pziSUHMVBFa3AVbDnXOBVjwSA0nezIf8="],
-    ["cloud-ui.mjs","sha256-8JYnrGxgFa/vJcOlWDh6MyiqBne/fktV74l0LAS6DcE="],
+    ["cloud-ui.css","sha256-V/lIePV70XNAPu554HLe4CFQabqE8b3UxKTo5MsIQ7U="],
+    ["cloud-ui.mjs","sha256-8bdv2u+k2gQ5/5sNtbDxNlMvK60EpnprgfZGD53J1YA="],
     ["commission-campaign-ui.mjs","sha256-VaiAZQP7LYbaRehErZyQEdfyykoaCe3C6CjfLj/q2Xs="],
     ["commission-campaigns.mjs","sha256-YL+pl1zswj7HLe3MGkLggQXz/mFLczhgoxTQqQ+O4sM="],
     ["commission-report.mjs","sha256-cNbeUemr21VRKjM8D3l7HLqcI49x51+vN6TDa6RM7zU="],
@@ -162,7 +162,8 @@ self.npPosStatic = {
     ["reports.css","sha256-dFPC4A7CaEIIVGvFAwidpWxtanXXnKFNNgn8SMf2WAQ="],
     ["reports.mjs","sha256-cMW/Sf3A8C37uo9oKBZWL8JQ/c571KHqqAA84XXrjAQ="],
     ["revision-stream.mjs","sha256-UrBQVekCo8CveYTA4i0moPrXRNc+AmZv2JZVQ/WNd60="],
-    ["role-policy.mjs","sha256-WNQz1SgLyeG7qppnBf2CPskWuyvpCf+DaF/ablbOiLE="],
+    ["role-members.mjs","sha256-GruSgetAjGiUIi3DC5Wnil4tUkfi9ZGNxVTVy9atuP4="],
+    ["role-policy.mjs","sha256-gqNqq4K1gPQ6T/EH5rCJQvV65X72HGaxxwuXKZRm3VY="],
     ["sales-forecast.mjs","sha256-XoT+N33/6rbhcxZ1Q3OTSin/suNI3Ke0rj6YRRkCchs="],
     ["scoped-accounting.mjs","sha256-Tw7YvGVRJVgw5eg44SUSWsMfV9XH5U+ma+ZoAr6okK4="],
     ["scoped-cast-payroll.mjs","sha256-2aPPH460LJRjLF7F6gonqQpPEES2giOEIFG34w2anXI="],
@@ -187,6 +188,7 @@ self.npPosStatic = {
     ["stocktake-approval.mjs","sha256-PUyy1QDNgTILKx+hyxJ6DRPoA9ANMc8yfl95cZE3PXU="],
     ["store-group-demo.mjs","sha256-GZKFgG1Lok+UF6915JFpnc5RO9HId2no4T/1RElrfLw="],
     ["store-group-ui.mjs","sha256-6Bwl6Y0OE+HUcEWEm6w3+ZAo9eE8FGMs49Ktpn5ogXQ="],
+    ["store-members-demo.mjs","sha256-o/MELzWFJLrRwJr1kmAqng6Ud4Pxv/MWOaYgC+6Vj/Y="],
     ["store-settings-editor.mjs","sha256-X36ERbveGmMEEyF1vDqSpwSKYcdNNZHoZjQOcN7Gz24="],
     ["store-settings.css","sha256-UXoxXDEXvMy4SQSJISIdXdhDg0rHbdJSrqGpi4PEbB8="],
     ["store-settings.mjs","sha256-aUabI7VAN+UudiZp8m73MuXIoBhukEuINmYB2Um1e1s="],
@@ -194,7 +196,7 @@ self.npPosStatic = {
     ["team-performance.mjs","sha256-f0AAeLgLcsGCnB2FmEF/g2V7kEnuBhvTO0iMmZvW4qg="],
     ["terminal-payment-ui.mjs","sha256-jmYW01F0iMogeujJf+wokmNXl1ys3Wos3NvANhfRqOM="],
     ["terminal-payments.mjs","sha256-i4b5gmwdUGSBDG9yPuGANrVNPknX654L4CHAtSipvaw="],
-    ["theme-generated.css","sha256-S11SK9xVF86PJEScGbvlx/vzg0FawiqvHpmY7yBQeME="],
+    ["theme-generated.css","sha256-RSHluzundWYgprHWOjO+KuLJi7MB9LJnudm3sNeZrJc="],
     ["theme-settings.mjs","sha256-VhWcfln78U8w+fnxEFAUVFcYQ46GTSG2NSirzyoWvDY="],
     ["theme.css","sha256-TqzSS75s5XPrZZO4my2JC9RxjIRkxyCnkp//tkva6aM="],
     ["ticket-history.css","sha256-xmGA4DJ7Q7/yyf2Bq8vaSm/GWkmFyQEXbQPbJCr0t4A="],
@@ -206,6 +208,6 @@ self.npPosStatic = {
     ["work-pay-ui.mjs","sha256-HXeVv2GhMcH2M5AeTCi4rqnrC6QVwg7FEYaiu76DRRc="],
     ["workspace-extra.css","sha256-KZaZyHuK1tRCJIkoXXyciw0gqP0bKb1AQfJxV4+fbUA="],
     ["workspace-menu.css","sha256-bot3kja+YmvhNWTbjLQzJp3QwCw3cPhmasxs4+lzPWM="],
-    ["workspace-menu.mjs","sha256-IvBXbKyKcn4+cdynlNsEaW71pWUGcCvaUWXEYDiOt3I="]
+    ["workspace-menu.mjs","sha256-3h/YbpmkcTLsI1sNNNcnR+yX1T2im2kPRw4AFvka20Q="]
   ],
 };
