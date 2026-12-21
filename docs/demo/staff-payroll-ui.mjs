@@ -1,3 +1,4 @@
+import { renderPayrollSelection, renderPunchCard, workOptions } from './work-pay-ui.mjs';
 import { getStaffPayrollDraft, getStaffPayrollTemplateId, previewStaffPayroll, staffPayRangeNote } from './staff-payroll.mjs';
 import { getPayrollTemplates } from './payroll.mjs';
 import { payrollWorkRows } from './payroll-statement-layout.mjs';
@@ -34,12 +35,14 @@ export function renderOwnStaffPayroll(model, api,seenMonths = new Set()) {
   if (!model) return '<p class="notice">打刻と支給明細を使うには、店舗管理者に勤務者アカウントのひもづけを依頼してください。</p>';
   const {person,records,attendance = []} = model;
   const {escape,yen,icon,button} = api;
-  const working = attendance[0]?.clockOutAt === null;
+  const open=attendance.find(({clockOutAt})=>clockOutAt===null);
+  const today=attendance.find(({date})=>date===api.date);
+  const working=Boolean(open);
   const notices = records.filter(({month}) => !seenMonths.has(month)).sort((first,second) => second.month.localeCompare(first.month));
-  return `<div class="lr-view"><section class="lr-panel"><div class="lr-panel-head"><h2>自分の打刻</h2>
-    ${button(working ? '退勤する' : '出勤する',working ? 'staff-payroll-own-clock-out' : 'staff-payroll-own-clock-in',{glyph:'clock'})}</div>
-    ${attendance.length ? `<ul class="cast-self-list">${attendance.map((row) => `<li><strong>${escape(row.date)}</strong><span>${time.format(row.clockInAt)} 〜 ${row.clockOutAt === null ? '勤務中' : time.format(row.clockOutAt)}</span></li>`).join('')}</ul>`
-      : '<p class="lr-report-note">勤務の記録はまだありません。</p>'}</section>
+  const control=button(working ? '退勤する' : '出勤する',working ? 'staff-payroll-own-clock-out' : 'staff-payroll-own-clock-in',{glyph:'clock',tone:'primary'});
+  return `<div class="lr-view">
+    ${renderPunchCard({date:api.date ?? attendance[0]?.date ?? '—',name:person.name,entry:open ?? today,
+      status:working ? '勤務中' : today ? '退勤済み' : '未打刻',control},api)}
     ${notices.length ? `<section class="lr-panel"><div class="lr-panel-head"><h2>給与のお知らせ</h2></div><ul class="cast-self-list" aria-live="polite">
       ${notices.map(({month}) => `<li><strong>${escape(month)}の給与が確定しました</strong>${button('明細を確認','staff-payroll-own-notice',{id:month,glyph:'ticket'})}</li>`).join('')}</ul></section>` : ''}
     <section class="lr-panel"><div class="lr-panel-head"><h2>${escape(person.name)}の支給明細</h2></div>
@@ -47,7 +50,11 @@ export function renderOwnStaffPayroll(model, api,seenMonths = new Set()) {
       <summary><span class="lr-day-icon" aria-hidden="true">${icon('wallet',16)}</span><strong>${escape(record.month)}</strong>
         <strong class="lr-day-sales">${yen(record.snapshot.net)}</strong><span class="lr-day-chevron" aria-hidden="true">${icon('chevron-down',17)}</span></summary>
       <div class="lr-day-details">${payResult(record.snapshot,api)}${outputButtons(api,'own',record.month)}</div></details>`).join('')
-      : '<p class="lr-report-note">確定済みの支給明細はまだありません。</p>'}</section></div>`;
+      : '<p class="lr-report-note">確定済みの支給明細はまだありません。</p>'}</section>
+    <details class="report-options work-attendance-history"><summary>打刻履歴${icon('chevron-down',16)}</summary>
+      ${attendance.length ? `<ul class="cast-self-list">${attendance.map((row) => `<li><strong>${escape(row.date)}</strong><span>${time.format(row.clockInAt)} 〜 ${row.clockOutAt === null ? '勤務中' : time.format(row.clockOutAt)}</span></li>`).join('')}</ul>`
+        : '<p class="lr-report-note">勤務の記録はまだありません。</p>'}</details></div>`;
+
 }
 
 export function getManagedPayrollOptions(model, admin) {
@@ -88,13 +95,15 @@ export function renderManagedStaffPayroll(state,model,{admin,person,month,viewPa
     ${editRates ? button('時給を登録・訂正','staff-payroll-rate',{glyph:'plus'}) : ''}</div>${viewRates ? rates.length
       ? `<dl class="lr-money-list">${rates.slice().sort((a,b) => b.effectiveDate.localeCompare(a.effectiveDate)).map((rate) => `<div><dt>${escape(rate.effectiveDate)}</dt><dd>${yen(rate.hourlyRate)}</dd></div>`).join('')}</dl>`
       : '<p class="lr-report-note">時給履歴はありません。</p>' : ''}</section>` : '';
-  return `<div class="lr-view"><section class="lr-period-tools"><div class="form-grid">
-    ${field('給与月',`<input type="month" data-staff-payroll-month value="${escape(month)}">`)}
-    ${field('勤務者',`<select data-staff-payroll-person>${options.length ? options.map((entry) => `<option value="${escape(entry.key)}"${entry.key === person?.key ? ' selected' : ''}>${escape(entry.name)}${entry.enabled ? '' : '（退職済み）'}</option>`).join('') : '<option value="">未登録</option>'}</select>`)}</div>
-    <div class="ops-actions">${admin && person ? button('計算テンプレート','staff-payroll-templates',{glyph:'settings'})
-      + button('日付指定で集計','staff-payroll-range',{glyph:'calendar'}) : ''}
-    ${viewPayslips ? button('従業員の確定明細を一括出力','staff-payroll-managed-batch',{glyph:'download'}) : ''}</div></section>
-    ${!person ? '<p class="notice">勤怠・人件費で勤務者を登録してください。</p>' : ''}${result}${ratePanel}</div>`;
+  const filters=renderPayrollSelection({month,selected:person?.key,staff:true,people:options.map((entry)=>({...entry,id:entry.key})),
+    periodAction:admin && person ? button('日付指定で集計','staff-payroll-range',{glyph:'calendar'}) : ''},api);
+  const settings=(admin && person ? button('計算テンプレート','staff-payroll-templates',{glyph:'settings'}) : '')
+    + (viewPayslips ? button('従業員の確定明細を一括出力','staff-payroll-managed-batch',{glyph:'download'}) : '');
+  const other=workOptions((settings ? `<div class="ops-actions">${settings}</div>` : '')+ratePanel+(api.extraOptions ?? ''),
+    api,'staff-payroll','従業員給与のその他');
+  return `<div class="lr-view">${filters}${other}${api.context ?? ''}
+    ${!person ? '<p class="notice">勤怠・人件費で勤務者を登録してください。</p>' : ''}${result}</div>`;
+
 }
 
 export function renderStaffPayrollTemplates(state,person,{escape,button}) {

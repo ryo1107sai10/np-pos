@@ -106,6 +106,7 @@ import { getOperationsGuideTopic, getPracticeStatus, renderGuideResults, renderP
 import { paymentCorrectionModel, readPaymentCorrection, renderPaymentCorrection, updatePaymentCorrection } from './payment-correction-ui.mjs';
 import { calculateCashTender, cashDenominations, cashEntryMaximum, getCashCountTotal, getCashPaymentAmount } from './register-cash.mjs';
 import { attendanceTimeUnits, getAttendanceTimeUnit, getRegisterSettings, operationBusinessDate, registerCutoff } from './register-config.mjs';
+import { filterPayrollNames, workOptions } from './work-pay-ui.mjs';
 import { getAttendanceBatchRows, readAttendanceBatch, readAttendanceTime, renderAttendanceBatchRows } from './attendance-batch-ui.mjs';
 import { renderCloseReview } from './close-review.mjs';
 import { renderWorkspaceMenu } from './workspace-menu.mjs';
@@ -229,6 +230,7 @@ let analyticsRange = {};
 let profitMonth = '';
 let couponSearch='',couponFilter='all';
 let payrollMonth = '';
+let payrollNameQueries = {};
 let payrollCastId = '';
 let scopedCastPayrollRequest=null,scopedCastPayrollResult=null,scopedCastPayrollError='';
 let staffPayrollMonth = '';
@@ -929,7 +931,7 @@ function renderTop() {
     cashReportInterval.mode === 'day' && (!cashReportInterval.date || cashReportInterval.date === state.day.date));
   const date = prettyDate.format(new Date(`${state.day.date}T12:00:00+09:00`));
   return `<div class="workspace-top"><div class="workspace-top-leading">${renderWorkspaceMenuTrigger()}<div class="open-meta"><span class="workspace-store">${icon('store',15)}<span class="store-label">${escape(cloudState.store?.name ?? '銀座店')}</span><span class="mobile-wordmark"><img src="np-pos.svg" width="20" height="20" alt="">NP POS</span></span><span class="meta-sep"></span><span class="business-date">${icon('calendar',15)}<span>${date} 営業日</span></span></div></div><div class="workspace-time"><span class="live ${isOpen ? '' : 'closed'}"><span class="dot"></span>${isOpen ? '営業中' : '営業時間外'}</span><span class="meta-sep"></span><time id="workspace-time">${dateTime.format(Date.now())}</time><span>JST</span></div></div>
-    <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div>${['reports','tickets','stock','customers'].includes(page) ? '' : `<div class="actions">
+    <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div>${['reports','tickets','stock','customers','attendance','payroll','staff-payroll','staff-payroll-own'].includes(page) ? '' : `<div class="actions">
     ${page === 'floor' ? renderFloorActions(isOpen) : ''}
     ${isOpen && activeCashReport ? button('閉店処理','close',{glyph:'checkout'}) : ''}
     ${page==='commission'?button('期間別歩合','commission-campaigns',{glyph:'settings'}):''}
@@ -1428,6 +1430,52 @@ function ticketHistoryUI() {
     completedArchive:scope?.omittedFields?.includes('tickets.completed-history')};
 }
 
+function renderAttendanceWorkspace(now,openOptions) {
+  const scoped=Boolean(cloudState.liveScope);
+  const staffDate=businessDate(now,registerCutoff(state));
+  const castDate=operationBusinessDate(state,now);
+  const {people,attendance}=getStaffLabor(state);
+  const castRows=scoped ? [] : listCastAttendance(state);
+  const staffCurrent=(row)=>row.voidedAt===undefined && (row.date===staffDate || row.clockOutAt===null);
+  const castCurrent=(row)=>row.date===castDate || ['open','pending'].includes(row.status);
+  const staffToday=attendance.filter(staffCurrent);
+  const castToday=castRows.filter(castCurrent);
+  const presentStaff=new Set(staffToday.filter(row=>row.clockOutAt===null).map(row=>row.personId));
+  const presentCast=new Set(castToday.filter(row=>row.status==='open').map(row=>row.castId));
+  const leftStaff=new Set(staffToday.filter(row=>row.date===staffDate && row.clockOutAt!==null && !presentStaff.has(row.personId)).map(row=>row.personId));
+  const leftCast=new Set(castToday.filter(row=>row.date===castDate && row.clockOutAt!=null && row.status!=='rejected' && !presentCast.has(row.castId)).map(row=>row.castId));
+  const canEditStaff=permittedAction('attendance-staff-editor');
+  const canEditCast=permittedAction('attendance-editor');
+  const own=canOpenPage('staff-payroll-own') && ownStaffPayroll() ? button('自分の打刻','navigate',{id:'staff-payroll-own',glyph:'clock'}) : '';
+  const staffRecord=canEditStaff && people.some(({enabled})=>enabled) ? button('勤務を記録','attendance-staff-editor',{glyph:'clock',tone:'primary'}) : '';
+  const castRecord=!scoped && canEditCast && state.cast.some(row=>row.enabled!==false) ? button('勤怠を代理登録','attendance-editor',{glyph:'plus'}) : '';
+  const sample=!cloudState.store && !demoPractice && !staffRecord ? button('勤怠のサンプルを試す','demo-labor',{glyph:'users'}) : '';
+  const staffPayroll=canOpenPage('staff-payroll') ? button('従業員の給与・時給','navigate',{id:'staff-payroll',glyph:'wallet'}) : '';
+  const castPayroll=canOpenPage('payroll') ? button('給与・支給明細','navigate',{id:'payroll',glyph:'wallet'}) : '';
+  const links=staffPayroll+castPayroll;
+  const date=staffDate===castDate || scoped ? `営業日 ${escape(staffDate)}` : `従業員 ${escape(staffDate)} ／ キャスト ${escape(castDate)}`;
+  const overview=`<section class="lr-panel work-attendance-today" aria-label="今日の出勤状況">
+    <div class="lr-panel-head"><h2>今日の出勤状況</h2><span>${date}</span></div>
+    <dl><div><dt>勤務中</dt><dd>${presentStaff.size+presentCast.size}名</dd></div>
+      <div><dt>退勤済み</dt><dd>${leftStaff.size+leftCast.size}名</dd></div>
+      ${scoped ? '' : `<div><dt>確認待ち</dt><dd>${castToday.filter(row=>row.status==='pending' && row.date===castDate).length}件</dd></div>`}</dl>
+    ${own || staffRecord || castRecord || sample ? `<div class="ops-actions">${own}${staffRecord}${castRecord}${sample}</div>` : ''}</section>`;
+  const batch=!scoped ? button('勤怠を一括登録・訂正','attendance-batch',{glyph:'calendar'}) : '';
+  const options=workOptions(batch ? `<div class="ops-actions">${batch}</div>` : '',{icon,openOptions},'attendance','勤怠のその他');
+  const api={escape,icon,yen,button,openOptions};
+  const pastStaff=attendance.filter(row=>!staffCurrent(row));
+  const pastCast=castRows.filter(row=>!castCurrent(row));
+  const current=renderStaffAttendance(state,{...api,requestedRows:staffToday,canEdit:canEditStaff,title:'従業員の勤務状況'})
+    +(scoped ? '' : renderCastAttendance(state,castToday,{...api,canEdit:canEditCast,title:'キャストの勤務状況'}));
+  const history=pastStaff.length || pastCast.length ? `<details class="report-options work-attendance-history" data-work-options="attendance-history"${openOptions.has('attendance-history') ? ' open' : ''}>
+    <summary>過去・取消済みの勤怠${icon('chevron-down',16)}</summary><div class="report-options-body">
+      ${pastStaff.length ? renderStaffAttendance(state,{...api,requestedRows:pastStaff,canEdit:canEditStaff,page:scopedStaffPages.attendance}) : ''}
+      ${pastCast.length ? renderCastAttendance(state,pastCast,{...api,canEdit:canEditCast}) : ''}</div></details>` : '';
+  return `<div class="lr-view work-attendance">${overview}${links ? `<div class="ops-actions">${links}</div>` : ''}${options}
+    ${scoped ? '<p class="form-hint">管理者・マネージャー・スタッフ・体入の勤怠専用です。</p>' : ''}
+    <div class="lr-split">${current}</div>${history}</div>`;
+}
+
 function renderOperationsNav() {
   if (page !== 'cash') return '';
   const links = operationLinks();
@@ -1501,6 +1549,7 @@ function render({ preserveFocus = false } = {}) {
   const mainWasFocused=document.activeElement?.id==='workspace';
   const previousWorkspace=app.querySelector('#workspace');
   const previousTicket=previousWorkspace?.querySelector('.detail[data-ticket]')?.dataset.ticket;
+  const openWorkOptions=new Set([...previousWorkspace?.querySelectorAll('[data-work-options][open]') ?? []].map((el)=>el.dataset.workOptions));
   const scrollState=previousWorkspace?.dataset.page===page
     ? ['.page-head .actions','.operation-strip','.visit-end-notices ul','.detail-inner','.ticket-lines'].map(selector=>{
       const el=previousWorkspace.querySelector(selector);
@@ -1538,7 +1587,7 @@ function render({ preserveFocus = false } = {}) {
     content = `<header class="page-head"><div><h1>マイページ</h1><p>勤怠・シフト・支給明細</p></div>
       <div class="actions">${renderWorkspaceMenuTrigger()}${renderCloudEntry(model,{escape,icon})}</div></header>${banner}
       ${cloudState.store && cloudState.status === 'connecting' ? '<p class="notice" role="status">店舗に接続しています。</p>'
-        : renderCastWorkspace(workspace,{escape,icon,yen},{seenPayrollMonths:seenPayrollNotices(castPayrollNoticeKey(workspace))})}`;
+        : renderCastWorkspace(workspace,{escape,icon,yen,button},{seenPayrollMonths:seenPayrollNotices(castPayrollNoticeKey(workspace))})}`;
   } else if (cloudState.store && (!cloudState.state || !cloudState.store.hasState)) {
     content = `<header class="page-head"><h1>クラウド店舗</h1><div class="actions">${renderWorkspaceMenuTrigger()}${renderCloudEntry(model,{escape,icon})}</div></header>${banner}
       ${cloudState.restricted ? renderCloudRestricted(model,{escape,icon}) : '<p class="notice">店舗・アカウントから営業データを準備してください。</p>'}`;
@@ -1582,25 +1631,26 @@ function render({ preserveFocus = false } = {}) {
     else if (page === 'analytics' || page === 'product-sales') view = renderAnalytics(page,state,{escape,icon,yen,range:analyticsRange,laborReport,
       canViewCost:currentRoleAllows('inventory'),includeCustomers:currentRole()==='admin'});
     else if (page === 'payroll') {
-      const api={escape,icon,yen,month:payrollMonth,castId:payrollCastId};
+      const api={escape,icon,yen,button,month:payrollMonth,castId:payrollCastId,openOptions:openWorkOptions,nameQuery:payrollNameQueries.payroll};
       view=cloudState.liveScope?payrollUI.renderScopedCastPayroll(state,{...api,result:currentScopedCastPayrollResult(),loading:Boolean(scopedCastPayrollRequest),error:scopedCastPayrollError}):payrollUI.renderPayroll(state,api);
     }
     else if (page === 'staff-payroll') {
       const payroll = managedStaffPayroll();
-      view = renderManagedStaffPayroll(state,payroll.model,payroll,{escape,yen,button});
-      if(cloudState.liveScope)view=`<p class="notice">分割営業モードの従業員専用給与です。キャスト給与・実際の支給・店舗アカウント連携はここでは行いません。</p><div class="ops-actions">${button('従業員の勤怠を確認','navigate',{id:'attendance',glyph:'calendar'})}</div>`+view+renderStaffRoster(state,{escape,icon,yen,button,page:scopedStaffPages.roster,canEdit:permittedAction('labor-person')});
+      const extraOptions=cloudState.liveScope || payroll.admin ? renderStaffRoster(state,{escape,icon,yen,button,
+        page:scopedStaffPages.roster,canEdit:permittedAction('labor-person')}) : '';
+      const attendanceLink=canOpenPage('attendance') ? button('従業員の勤怠を確認','navigate',{id:'attendance',glyph:'calendar'}) : '';
+      const context=(attendanceLink ? `<div class="ops-actions">${attendanceLink}</div>` : '')
+        +(cloudState.liveScope ? '<p class="form-hint">分割営業モードの従業員専用給与です。キャスト給与・実際の支給・店舗アカウント連携はここでは行いません。</p>' : '');
+      view=renderManagedStaffPayroll(state,payroll.model,payroll,{escape,yen,icon,button,openOptions:openWorkOptions,
+        nameQuery:payrollNameQueries['staff-payroll'],extraOptions,context});
     }
     else if (page === 'staff-payroll-own') {
       const own = ownStaffPayroll();
-      view = renderOwnStaffPayroll(own,{escape,icon,yen,button},seenPayrollNotices(ownPayrollNoticeKey(own)));
+      view = renderOwnStaffPayroll(own,{escape,icon,yen,button,date:businessDate(now,registerCutoff(state))},seenPayrollNotices(ownPayrollNoticeKey(own)));
     }
     else if (page === 'shifts') view = renderShifts(state,{escape,icon,date:shiftDate || state.day.date,mode:shiftMode,
       canEdit:permittedAction('shift-new')});
-    else if (page === 'attendance'&&cloudState.liveScope) view=`<p class="notice">管理者・マネージャー・スタッフ・体入の勤怠専用です。</p><div class="ops-actions">${button('従業員の給与・時給','navigate',{id:'staff-payroll',glyph:'wallet'})}</div>`
-      +renderStaffAttendance(state,{escape,icon,button,page:scopedStaffPages.attendance,canEdit:permittedAction('attendance-staff-editor')});
-    else if (page === 'attendance') view = `<div class="ops-tools">${button('勤怠を一括登録・訂正','attendance-batch',{glyph:'calendar',tone:'primary'})}</div>`
-      + renderStaffAttendance(state,{escape,icon,canEdit:permittedAction('attendance-staff-editor')})
-      + renderCastAttendance(state,listCastAttendance(state),{escape,icon,yen,canEdit:permittedAction('attendance-editor')});
+    else if (page === 'attendance') view=renderAttendanceWorkspace(now,openWorkOptions);
     else if (page === 'labor') view = renderLaborReport(state,laborRange,{escape,icon,yen});
     else if (page === 'team-performance') view = renderTeamPerformance(state,{escape,icon,yen,range:teamRange,role:teamRole});
     else view = renderReport(page,state,{...reportUI,...stockUI,summary,quote,
@@ -1618,6 +1668,7 @@ function render({ preserveFocus = false } = {}) {
   }
   app.innerHTML = `<div class="shell">${renderSide()}<main class="workspace" id="workspace" data-page="${escape(page)}" tabindex="-1">${content}</main></div>`;
   fitDetailViewport();
+  if (page === 'payroll' || page === 'staff-payroll') filterPayrollNames(app.querySelector('[data-pay-selection]'),payrollNameQueries[page] ?? '');
   const newTicket=app.querySelector('.detail[data-ticket]')?.dataset.ticket;
   for(const {selector,top,left} of scrollState){
     if((selector==='.detail-inner'||selector==='.ticket-lines')&&previousTicket!==newTicket)continue;
@@ -1788,7 +1839,7 @@ function cloudUpdated(next) {
     selected = null; mobileDetails = false; area = null; filter = 'all'; reportDate = ''; commissionCast = '';
     reportInterval = {mode:'day'}; cashReportInterval = {mode:'day'}; commissionPeriod = {mode:'day'}; reportExportError = '';
     couponSearch='';couponFilter='all';
-    analyticsRange = {}; payrollMonth = ''; payrollCastId = ''; staffPayrollMonth = ''; staffPayrollPersonKey = ''; scopedStaffPages={roster:0,attendance:0};
+    analyticsRange = {}; payrollMonth = ''; payrollCastId = ''; payrollNameQueries = {}; staffPayrollMonth = ''; staffPayrollPersonKey = ''; scopedStaffPages={roster:0,attendance:0};
     laborRange = {};
     const view = next.store ? {view: 'list', area: null} : loadFloorView();
     floorView = view.view; planArea = view.area;
@@ -3628,7 +3679,7 @@ function paintDialog(layoutFileInput) {
     }
     case 'attendance-editor': {
       const entry = listCastAttendance(state).find(({id})=>id===modal.attendanceId);
-      present(entry ? '勤怠を訂正' : '勤怠を代理登録',renderManagedAttendance(state,entry,{escape,icon}),
+      present(entry ? '勤怠を訂正' : '勤怠を代理登録',renderManagedAttendance(state,entry,{escape,icon,date:operationBusinessDate(state)}),
         '勤怠を保存',{style:'ops-modal modal-wide'});
       return;
     }
@@ -3644,7 +3695,7 @@ function paintDialog(layoutFileInput) {
     }
     case 'attendance-staff-editor': {
       const entry = getStaffLabor(state).attendance.find(({id})=>id === modal.staffAttendanceId);
-      present(entry ? '勤務を訂正' : '勤務を記録',renderStaffAttendanceForm(state,entry,{escape}),'勤務を保存',{style:'ops-modal'});
+      present(entry ? '勤務を訂正' : '勤務を記録',renderStaffAttendanceForm(state,entry,{escape,date:businessDate(Date.now(),registerCutoff(state))}),'勤務を保存',{style:'ops-modal'});
       return;
     }
     case 'attendance-staff-void': {
@@ -6161,6 +6212,7 @@ function clickAction(target) {
     }
     demoRole = profile?.base ?? id;
     demoProfileId = profile ? id : undefined;
+    payrollNameQueries = {};
     dialog.close();
     if (!canOpenPage(page)) go(defaultPage()); else render();
     return;
@@ -6334,7 +6386,7 @@ function clickAction(target) {
     go('labor');
     return;
   }
-  if (action.startsWith('labor-') && (page === 'labor'||cloudState.liveScope&&page==='staff-payroll'&&['labor-person','labor-rate'].includes(action))) {
+  if (action.startsWith('labor-') && (page === 'labor'||page==='staff-payroll'&&['labor-person','labor-rate'].includes(action))) {
     if (action === 'labor-print' && canOpenPage(page)) {
       const html = renderLaborReport(state,laborRange,{escape,yen,print:true,storeName:cloudState.store?.name ?? '銀座店'});
       if (html) printWorkspace(html);
@@ -6636,14 +6688,15 @@ function clickAction(target) {
     area=null; filter='all'; showHiddenStock=false; mobileDetails=false;
     reportDate = ''; cashReportInterval = {mode:'day'}; commissionCast = ''; commissionPeriod = {mode:'day'}; customersQuery = ''; customerFilters = {}; customerListPage = 0; customerInsightView = {rank:'',page:0};
     analyticsRange = analyticsSample ? {start:getReportDates(sample)[0],end:sample.day.date} : {};
-    payrollMonth = ''; payrollCastId = ''; staffPayrollMonth = ''; staffPayrollPersonKey = ''; scopedStaffPages={roster:0,attendance:0};
+    payrollMonth = ''; payrollCastId = ''; payrollNameQueries = {}; staffPayrollMonth = ''; staffPayrollPersonKey = ''; scopedStaffPages={roster:0,attendance:0};
     teamRange = {}; teamRole = 'all'; shiftDate = ''; shiftMode = 'week';
     laborRange = laborSample ? {start:getStaffLabor(sample).attendance[0].date,end:sample.day.date} : {};
     reportInterval = reportSample ? {mode:'range',start:getReportDates(sample)[0],end:sample.day.date} : {mode:'day'};
     reportExportError = '';
     if (!fromOpening) setFloorView('list',getLayoutAreas(state)[0]);
     if(carrySample){payrollMonth=sample.day.date.slice(0,7);payrollCastId='cast2';}
-    go(carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? 'labor' : helpSample || payrollSample ? 'payroll' : reportSample ? 'reports' : cashSample ? 'cash' : 'floor');
+    const laborPage=page==='attendance' ? 'attendance' : 'labor';
+    go(carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : helpSample || payrollSample ? 'payroll' : reportSample ? 'reports' : cashSample ? 'cash' : 'floor');
     if (fromOpening) openDialog('open');
     else {
       dialog.close();
@@ -7635,6 +7688,11 @@ workspaceMenu.addEventListener('close',()=> {
 function updateWorkspaceSearch(event) {
   if (event.isComposing) return;
   const {name,value} = event.target;
+  if (name === 'payrollNameSearch' && (page === 'payroll' || page === 'staff-payroll')) {
+    payrollNameQueries[page]=value;
+    filterPayrollNames(event.target.closest('[data-pay-selection]'),value);
+    return;
+  }
   if (name === 'customerSearch' && customersQuery !== value) {customersQuery = value;customerListPage=0;}
   else if (page === 'stock' && name === 'stockSearch' && (stockSearch !== value || stockBarcodeExact)) {
     stockSearch = value;stockBarcodeExact=false;scopedReportPages.stock=0;
