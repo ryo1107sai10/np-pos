@@ -104,6 +104,13 @@ for(const viewport of [{width:1280,height:900},{width:390,height:844}])test(`sco
  const [cashDownload]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'本営業日入出金CSV'}).click()]);expect(await readFile(await cashDownload.path(),'utf8')).toContain('備品費');await page.getByRole('button',{name:'取消',exact:true}).click();await modal.locator('[name=cashCorrectionReason]').fill('誤登録');await modal.getByRole('button',{name:'取消を確定'}).click();await expect(modal).not.toBeVisible();expect(summary(current).expectedCash).toBe(initialExpected);await expect(page.getByRole('table')).toContainText('取消済み');
  const menu=page.getByRole('button',{name:'メニューを開く'});await menu.click();await page.locator('#workspace-menu summary').filter({hasText:/^営業$/}).click();await page.getByRole('navigation',{name:'すべての機能'}).getByRole('button',{name:'在庫',exact:true}).click();await expect(page.getByRole('heading',{name:'現在の在庫残高'})).toBeVisible();await page.getByRole('button',{name:'入出庫',exact:true}).first().click();await modal.locator('[name=quantity]').fill('1');await modal.locator('[name=reason]').fill('仕入検証');await modal.getByRole('button',{name:'入出庫を記録',exact:true}).click();await expect(modal).not.toBeVisible();
  expect(commands.map(item=>item.command.type)).toEqual(['issuePrintDocument','recordPrintResult','recordCashMovement','editCashMovement','voidCashMovement','recordStockOperation']);expect(commands.every(item=>item.liveScope===true)).toBeTruthy();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+ await page.goto('/#tickets');
+ const history=page.getByRole('region',{name:'伝票の一覧'});
+ await expect(history.getByRole('heading',{name:'今日の伝票',exact:true})).toBeVisible();
+ await history.getByRole('button',{name:`会計内容 No. ${number} ${current.day.date}`,exact:true}).click();
+ await expect(modal.getByRole('heading',{name:`会計内訳 No. ${number}`,exact:true})).toBeVisible();
+ await modal.locator('.receipt-options > summary').click();
+ await expect(modal.getByRole('button',{name:/^レシートを(再)?印刷$/})).toBeVisible();
 });
 
 test('staff scoped mobile floor supports authorized order, not manager history, close or hidden sales',async({page,baseURL})=>{

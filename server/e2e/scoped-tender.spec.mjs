@@ -15,6 +15,8 @@ function fixture(){
 async function selectTender(modal,date){
  await modal.getByRole('button',{name:date,exact:true}).click();await modal.getByRole('button',{name:'明細を確認'}).click();
  await modal.getByRole('button',{name:'支払内訳',exact:true}).click();
+ const options=modal.locator('.receipt-options > summary');
+ if (await options.isVisible()) await options.click();
  await expect(modal.getByRole('button',{name:'支払方法を訂正',exact:true})).toBeVisible();
  await modal.getByRole('button',{name:'支払方法を訂正',exact:true}).click();
  await expect(modal.getByRole('heading',{name:'締め済み伝票の支払方法を訂正'})).toBeVisible();
