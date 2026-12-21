@@ -5,6 +5,7 @@ export const roleLabels = Object.freeze({
 });
 
 const common = ['floor','orders','checkout','printing','customers'];
+export const orderWorkspaceActions = ['order-review','order-catalog','order-editor','order-quantity','order-more-products'];
 const individualPaymentActions = ['payment-equal-split','individual-custom','individual-clear'];
 const paymentActions = ['checkout-method','checkout-cash-exact','checkout-split-methods','checkout-simple','checkout-return',
   'add-payment','remove-payment',...individualPaymentActions];
@@ -28,7 +29,7 @@ const groups = {
     title:'注文の操作', detail:'注文の追加・訂正・取消、提供済みの記録',
     commands:['issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','order','serve','kitchenStage','cancelLine','editTicketLine','setMenuSoldOut'],
     pages:['kitchen'],
-    actions:['guest-orders','guest-issue','guest-revoke','guest-approve','guest-reject','guest-refresh','guest-copy','order','category','product','serve','kitchen-stage','cancel-line','edit-ticket-line','order-line-stage','order-line-reset','order-draft-confirm','order-draft-discard','order-line-edit','order-line-remove','menu-sold-out','menu-sold-out-change'],
+    actions:['guest-orders','guest-issue','guest-revoke','guest-approve','guest-reject','guest-refresh','guest-copy','order','category','product','serve','kitchen-stage','cancel-line','edit-ticket-line','order-line-stage','order-line-reset','order-draft-confirm','order-draft-discard','order-line-edit','order-line-remove','menu-sold-out','menu-sold-out-change',...orderWorkspaceActions],
   },
   checkout:{
     title:'会計の操作', detail:'会計確定、値引き、前受金、伝票取消',
@@ -82,8 +83,8 @@ const permissions = {
     actions:['extend','extend-overdue','ticket-end','ticket-set-time','cancel-ticket-extension','table-auto-extension',
       'auto-extension-pause','auto-extension-resume','auto-extension-checkout']},
   ticketNotes:{title:'伝票メモ',commands:['saveTicketNote'],actions:['ticket-note']},
-  addOrders:{title:'注文・提供済みの登録',commands:['issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','order','serve','kitchenStage'],pages:['kitchen'],actions:['guest-orders','guest-issue','guest-revoke','guest-approve','guest-reject','guest-refresh','guest-copy','order','category','product','serve','kitchen-stage','order-line-stage','order-line-reset','order-draft-confirm','order-draft-discard']},
-  editOrders:{title:'注文の訂正・取消',commands:['cancelLine','editTicketLine','setMenuSoldOut'],actions:['cancel-line','edit-ticket-line','order-line-edit','order-line-remove','menu-sold-out','menu-sold-out-change']},
+  addOrders:{title:'注文・提供済みの登録',commands:['issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','order','serve','kitchenStage'],pages:['kitchen'],actions:['guest-orders','guest-issue','guest-revoke','guest-approve','guest-reject','guest-refresh','guest-copy','order','category','product','serve','kitchen-stage','order-line-stage','order-line-reset','order-line-edit','order-line-remove','order-draft-confirm','order-draft-discard',...orderWorkspaceActions]},
+  editOrders:{title:'注文の訂正・取消',commands:['cancelLine','editTicketLine','setMenuSoldOut'],actions:['cancel-line','edit-ticket-line','menu-sold-out','menu-sold-out-change']},
   takePayment:{title:'会計確定',commands:['settle','partialSettleTicket',...terminalCheckoutCommands],actions:['settle','ticket-partial-settle','auto-extension-checkout',...paymentActions,'terminal-attempt','terminal-result','terminal-abandon']},
   deposits:{title:'前受金の登録・訂正',commands:['deposit','editDeposit','cancelDeposit'],actions:['deposit','edit-deposit','cancel-deposit']},
   discounts:{title:'値引きの登録・申請',commands:['discount'],actions:['discount']},

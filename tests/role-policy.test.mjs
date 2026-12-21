@@ -70,6 +70,9 @@ test('custom roles split order, checkout and read-only staffing permissions', ()
   assert.equal(roleAllowsAction(state,'manager','shift-period',id),true);
   assert.equal(roleAllowsAction(state,'manager','shift-new',id),false);
   assert.equal(roleAllowsAction(state,'manager','order',id),true);
+  assert.equal(roleAllowsAction(state,'manager','order-line-edit',id),true);
+  assert.equal(roleAllowsAction(state,'manager','order-line-remove',id),true);
+  assert.equal(roleAllowsAction(state,'manager','edit-ticket-line',id),false);
   assert.equal(roleAllowsAction(state,'manager','settle',id),false);
   const actor = {...manager,profileId:id};
   assert.throws(() => apply(state,{type:'open',openingCash:0},now,actor),/許可/);

@@ -14,6 +14,7 @@ import {renderMerchantReconciliation} from './merchant-reconciliation-ui.mjs';
 import {createProtectedDraftVault,openProtectedDraftCache} from './protected-order-drafts.mjs';
 import {orderDraftIdentity,orderDraftLifetime} from './order-drafts.mjs';
 import {createOrderDraftStore,orderDraftScope,orderDraftVisit,captureOrderForm,restoreOrderForm,demoOrderDraftKey} from './order-drafts.mjs';
+import {findOrderProducts,renderOrderFilters,renderOrderQuantity,renderOrderReviewButton} from './order-workspace.mjs';
 import {stocktakeBasis,stocktakeApprovalEnabled,stocktakeEntries,stocktakeRequestFresh} from './stocktake-approval.mjs';
 import {renderStocktakeApprovals} from './stocktake-approval-ui.mjs';
 import {individualCheckoutLimit,individualEqualShares,normalizeIndividualCheckout} from './individual-checkout.mjs';
@@ -112,7 +113,7 @@ import { getAttendanceBatchRows, readAttendanceBatch, readAttendanceTime, render
 import { renderCloseReview } from './close-review.mjs';
 import { renderWorkspaceMenu } from './workspace-menu.mjs';
 import { renderSettingsWorkspace, storeSettingEntries } from './settings-workspace.mjs';
-import { canDelegatePayroll, getCustomRole, readRolePolicy, renderRolePolicy, roleAllowsAction, roleAllowsCommand, roleAllowsPage, roleGroupAllowed, roleLabel } from './role-policy.mjs';
+import { canDelegatePayroll, getCustomRole, orderWorkspaceActions, readRolePolicy, renderRolePolicy, roleAllowsAction, roleAllowsCommand, roleAllowsPage, roleGroupAllowed, roleLabel } from './role-policy.mjs';
 import { renderAnalytics, buildAnalyticsCsv } from './analytics.mjs';
 import { getDailyPayLimit, getPayrollDailyPays, getPayrollDraft, getPayrollRangeStatements, getPayrollTemplates, isPayrollMonth, MissingPayrollRateError,
   previewPayroll, previewPayrollRange } from './payroll.mjs';
@@ -191,7 +192,7 @@ const statuses = {
   available: '空席', active: '利用中', soon: '終了間近', overtime: '時間超過', paid: '会計済',
 };
 const tenderMethods = { cash: '現金', card: 'カード', qr: 'QR決済' };
-const orderCategoryNames = () => ['よく使う',...getOrderCategories(state)];
+const orderCatalogPageSize = 24;
 const dateTime = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const prettyDate = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', month: 'long', day: 'numeric', weekday: 'short' });
 const number = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 6 });
@@ -657,12 +658,14 @@ const offlineWorkspaceActions = new Set([
   'order-line-remove','order-line-reset','order-draft-confirm','order-draft-discard','add-payment','remove-payment','cloud-sync-review','cloud-sync-retry',
   'cloud-sync-discard','cloud-sync-close','visit-end-focus','close','open-ticket','seat-guest-primary','seat-guest-remove',
   'rotation-board','rotation-ticket','rotation-change','rotation-transfer',
+  ...orderWorkspaceActions,
 ]);
 
-const scopedOfflineOrderActions=new Set(['order','category','product','order-line-stage','order-line-edit','order-line-remove','order-line-reset','order-draft-confirm','order-draft-discard']);
+const scopedOfflineOrderActions=new Set(['order','category','product','order-line-stage','order-line-edit','order-line-remove','order-line-reset','order-draft-confirm','order-draft-discard',...orderWorkspaceActions]);
 const scopedViewActions=new Set(['dismiss','navigate','open-workspace-menu','close-workspace-menu','floor-view','layout-view-area','table','filter','hide-detail','open-ticket','auto-extension-focus','visit-end-focus','receipt','device-lock-now','receipt-printer-browser']);
 const scopedCloudActions=new Set(['cloud-open','cloud-refresh','cloud-select-store','cloud-sign-out','cloud-demo','cloud-sync-review','cloud-sync-retry','cloud-sync-close','cloud-sync-discard']);
 const scopedActionCommand=Object.freeze({
+  ...Object.fromEntries(orderWorkspaceActions.map(action=>[action,'order'])),
   open:'open',seat:'seat',move:'move',order:'order',category:'order',product:'order','order-line-stage':'order','order-line-edit':'order','order-line-remove':'order','order-line-reset':'order','order-draft-confirm':'order','order-draft-discard':'order',
   extend:'extend','extend-overdue':'extendOverdue',deposit:'deposit',settle:'settle','payment-equal-split':'settle','individual-custom':'settle','individual-clear':'settle','add-payment':'settle','remove-payment':'settle',
   'checkout-method':'settle','checkout-cash-exact':'settle','checkout-split-methods':'settle','checkout-simple':'settle','checkout-return':'settle',
@@ -2676,9 +2679,9 @@ async function openScopedCustomerDialog(type,customerId){
   finally{active.customerLoading=false;if(modal===active&&dialog.open)paintDialog();}
 }
 
-function present(title, body, primary, { submit = true, style = '' } = {}) {
+function present(title, body, primary, { submit = true, style = '', footerLeading } = {}) {
   dialog.className = `modal ${style}`;
-  dialog.innerHTML = `<form id="dialog-form"><header class="modal-head"><h2 id="dialog-title">${title}</h2><button type="button" class="icon-btn" data-action="dismiss" aria-label="閉じる">${icon('x',19)}</button></header><div class="modal-body">${body}<p class="form-error" role="alert" hidden></p></div>${primary ? `<footer class="modal-foot">${button('キャンセル','dismiss',{tone:'quiet'})}${submit ? `<button type="submit" class="btn btn-primary" id="submit-dialog">${primary}</button>` : primary}</footer>` : ''}</form>`;
+  dialog.innerHTML = `<form id="dialog-form"><header class="modal-head"><h2 id="dialog-title">${title}</h2><button type="button" class="icon-btn" data-action="dismiss" aria-label="閉じる">${icon('x',19)}</button></header><div class="modal-body">${body}<p class="form-error" role="alert" hidden></p></div>${primary ? `<footer class="modal-foot">${footerLeading??button('キャンセル','dismiss',{tone:'quiet'})}${submit ? `<button type="submit" class="btn btn-primary" id="submit-dialog">${primary}</button>` : ''}</footer>` : ''}</form>`;
 }
 
 async function loadArchiveHistory(query={}, {trail=[]}={}){
@@ -3949,9 +3952,24 @@ function paintDialog(layoutFileInput) {
       present('卓移動・連結',`${headline}<p class="form-copy">移動先または追加する卓を選択してください。チェックを外した卓は、確定時に空席になります。</p>${seatPicker(ticket.tableIds,{ticketId:id})}`,'卓の変更を確定',{style:'modal-wide'});
       return;
     case 'order':
-      present('注文を追加',`${headline}<div class="order-tools"><div class="seg order-seg" role="group" aria-label="メニューのカテゴリ">${orderCategoryNames().map((text)=>`<button type="button" data-action="category" data-id="${escape(text)}" aria-pressed="${modal.category===text}">${escape(text)}</button>`).join('')}</div><label class="field"><span class="sr-only">メニュー検索</span><input id="menu-search" placeholder="メニューを検索" value="${escape(modal.search)}"></label></div><div id="order-products">${renderProducts()}</div><div id="order-selection">${renderProductDetails()}</div><div id="order-cart" aria-live="polite">${renderOrderCart()}</div><div id="order-draft-status" aria-live="polite"></div><div id="order-service-preview" role="status"></div>`,'注文を確定',{style:'modal-wide'});
+      present('注文を追加',`<div class="np-order-context">${headline}${renderOrderOther(ticket)}</div>
+        <div class="np-order-main" data-order-view="${modal.orderView}">
+          <div class="np-order-catalog">${renderOrderFilters(getOrderCategories(state),modal.category,modal.search,{escape,button,icon})}
+            <div id="order-products">${renderProducts()}</div>
+            <div data-order-resume${modal.product?'':' hidden'}>${button('編集中の商品を開く','order-editor',{tone:'secondary'})}</div></div>
+          <div class="np-order-editor">${button('商品一覧に戻る','order-catalog',{glyph:'arrow-left',tone:'quiet'})}
+            <div id="order-selection">${renderProductDetails()}</div></div>
+          <section class="np-order-review" id="order-review" aria-label="注文内容">
+            ${button('商品を選ぶ','order-catalog',{glyph:'arrow-left',tone:'quiet'})}
+            <div id="order-cart">${renderOrderCart()}</div><div data-order-pending></div>
+            <p class="field-help" data-order-empty>商品を選ぶと、ここで注文内容を確認できます。</p></section>
+        </div>
+        <div id="order-draft-status" aria-live="polite"></div><div id="order-service-preview" role="status"></div>`,'注文を確定',
+      {style:'modal-wide np-order-dialog',footerLeading:renderOrderReviewButton({button})});
+      dialog.querySelector('#submit-dialog').formNoValidate=true;
       if(modal.orderDraftRaw){modal.orderDraftAdjusted=restoreOrderForm(dialog.querySelector('form'),modal.orderDraftRaw)||(!dialog.querySelector('[name=quantity]')&&Boolean(modal.product));}
       modal.orderInitialRaw=captureOrderForm(dialog.querySelector('form'));
+      showOrderView(modal.orderView,{focus:false});
       updateOrderServicePreview();
       updateOrderDraftBanner();
       return;
@@ -4775,13 +4793,28 @@ function updateCashCloseDifference(input) {
 }
 
 function renderProducts() {
-  const query = modal.search.trim().toLowerCase();
-  const options = state.menu.filter((item) => {
-    if (item.enabled === false || ['セット','延長'].includes(item.category)) return false;
-    return query ? `${item.name} ${item.category}`.toLowerCase().includes(query) : modal.category === 'よく使う' ? item.popular : item.category === modal.category;
-  });
-  if (!options.length) return '<p class="form-copy">該当するメニューはありません。</p>';
-  return `<div class="product-grid">${options.map(item=>{const sold=isMenuSoldOut(state,item.id)||isBundleUnavailable(state,item);return `<button type="button" class="product" data-action="product" data-id="${escape(item.id)}" aria-pressed="${item.id===modal.product}" ${sold?'disabled':''}>${productImageMarkup(item,escape)}<span>${escape(item.name)}</span><strong>${item.optionGroups?.length?'基本 ':''}${yen(item.price)}</strong>${item.optionGroups?.length?'<small>オプション</small>':item.bundleComponents?.length?'<small>固定セット</small>':''}${sold?'<span class="menu-soldout-label">本日売切</span>':''}</button>`;}).join('')}</div>`;
+  const options=findOrderProducts(state.menu,modal.category,modal.search);
+  if (!options.length) return '<p class="form-copy" role="status">該当する商品はありません。</p>'
+    +(modal.category&&!modal.search?button('すべての商品を見る','category',{id:'',tone:'secondary'}):'');
+  const limit=modal.orderProductLimit??orderCatalogPageSize;
+  return `<p class="np-order-results-note" role="status">${escape(modal.category||'すべて')} · ${options.length}件</p>
+    <div class="product-grid">${options.slice(0,limit).map(item=>{
+      const sold=isMenuSoldOut(state,item.id)||isBundleUnavailable(state,item);
+      return `<button type="button" class="product" data-action="product" data-id="${escape(item.id)}" aria-pressed="${item.id===modal.product}" ${sold?'disabled':''}>
+        ${productImageMarkup(item,escape)}<span>${escape(item.name)}</span><strong>${item.optionGroups?.length?'基本 ':''}${yen(item.price)}</strong>
+        ${item.optionGroups?.length?'<small>オプション</small>':item.bundleComponents?.length?'<small>固定セット</small>':''}${sold?'<span class="menu-soldout-label">本日売切</span>':''}</button>`;
+    }).join('')}</div>
+    ${options.length>limit?button('さらに商品を表示','order-more-products',{tone:'secondary'}):''}`;
+}
+
+function renderOrderOther(ticket) {
+  if(!ticket||!['edit-ticket-line','cancel-line'].some(permittedAction))return '';
+  const rows=ticket.lines.filter(line=>line.cancelledAt==null&&!['セット','延長'].includes(line.category)).reverse();
+  if(!rows.length)return '';
+  return `<details class="np-order-other"><summary aria-label="注文のその他">その他${icon('chevron-down',14)}</summary>
+    <div>${label('確定済みの注文明細',`<select name="orderCorrectionLine">${rows.map(line=>
+      `<option value="${escape(line.id)}">${escape(line.name)} ×${line.quantity}</option>`).join('')}</select>`)}
+      <div class="ops-actions" data-order-line-actions>${ticketLineActions(ticket,rows[0])}</div></div></details>`;
 }
 
 function commissionLabel({ fixed, rate, points }) {
@@ -4861,7 +4894,7 @@ function renderOrderCastChoices(item, pickedIds, people) {
     const relationship = [suggestion?.assigned && '担当キャスト', suggestion?.nominated && '前回の指名'].filter(Boolean).join('・');
     return `<label class="choice"><input name="castIds" type="checkbox" value="${escape(person.id)}"${selected.has(person.id) ? ' checked' : ''}><span><strong>${escape(person.name)}</strong>${relationship ? `<small>${relationship}</small>` : ''}${rule ? `<small>${rule}</small>` : ''}</span></label>`;
   }).join('');
-  return `<fieldset class="choices cast-choices"><legend>歩合を付けるキャスト${item.requiresCast ? '（必須）' : '（任意）'}</legend><div class="choice-grid">${choices}</div>${usesOverrides
+  return `<fieldset class="choices cast-choices"><legend>担当キャスト${item.requiresCast ? '（必須）' : '（任意）'}</legend><div class="choice-grid">${choices}</div>${usesOverrides
     ? '<p class="field-help">複数のキャストを選ぶと、売上・固定額・ポイントを按分します。</p>'
     : baseCommission ? `<p class="field-help">${icon('users',14)} ${baseCommission}</p>` : ''}</fieldset>`;
 }
@@ -4895,11 +4928,13 @@ function renderProductDetails() {
   const serviceControl = item.serviceEligible !== false && canExcludeOrderService(state,currentRole())
     ? `${orderServiceChoice(excluded)}<div id="order-service-reason"${excluded ? '' : ' hidden'}>
       ${label('サービス料の除外理由',`<textarea name="orderServiceReason" maxlength="120"${excluded ? ' required' : ''}>${escape(draft?.serviceExclusionReason ?? '')}</textarea>`)}</div>` : '';
-  return `<section class="order-selection"><div class="order-selected"><div><h3>${escape(item.name)}</h3><p data-order-option-price>${yen(item.price)}${item.optionGroups?.length?'（選択前）':''} / 点</p></div><label class="field order-qty"><span>数量</span><input name="quantity" type="number" min="1" max="100" step="1" inputmode="numeric" value="${draft?.quantity ?? 1}" required></label></div>
-    ${renderOrderOptions(item,draft,escape,yen)}${renderBundleOrder(item,state,escape)}
+  return `<section class="order-selection"><div class="order-selected"><div><h3 tabindex="-1">${escape(item.name)}</h3><p data-order-option-price>${yen(item.price)}${item.optionGroups?.length?'（選択前）':''} / 点</p></div>
+    ${renderOrderQuantity(draft?.quantity??1,{button})}</div>
+    ${renderOrderOptions(item,draft,escape,yen)}${renderDutyPicker(people,renderOrderCastChoices(item,draft?.castIds ?? [],people))}
+    ${renderBundleOrder(item,state,escape)}
     ${stockInfo && !item.optionGroups?.length&&!item.bundleComponents?.length ? `<p class="field-help">${icon('box',14)} 在庫引き落とし / 点　${stockInfo}</p>` : ''}
     ${item.optionGroups?.length||item.bundleComponents?.length?'<p class="field-help" data-order-option-stock></p>':''}
-    ${renderDutyPicker(people,renderOrderCastChoices(item,draft?.castIds ?? [],people))}${serviceControl}${orderPriceControls(item.taxRate ?? defaultItemTaxRateBps,draft ?? {})}
+    ${serviceControl}${orderPriceControls(item.taxRate ?? defaultItemTaxRateBps,draft ?? {})}
     <div class="ops-actions">${button(draft ? '明細の変更を反映' : '注文リストに追加','order-line-stage',{tone:'secondary',glyph:'plus'})}
       ${draft ? button('変更をやめる','order-line-reset',{tone:'quiet'}) : ''}</div></section>`;
 }
@@ -4957,16 +4992,17 @@ function updateOrderDraftBanner(){
   const active=modal;if(active?.type!=='order')return;
   const status=dialog.querySelector('#order-draft-status'),submit=dialog.querySelector('#submit-dialog');
   if(!status)return;
-  if(submit)submit.disabled=committing||!!(active.orderDraftNeedsReview||active.orderDraftOperationId);
+  if(submit)submit.disabled=committing||!hasOrderDraftContent(active)||!!(active.orderDraftNeedsReview||active.orderDraftOperationId);
   const formLocked=committing||!!active.orderDraftOperationId;
-  for(const section of dialog.querySelectorAll('.order-tools,#order-products,#order-selection,#order-cart'))section.inert=formLocked;
+  for(const section of dialog.querySelectorAll('.order-tools,#order-products,#order-selection,#order-cart,.np-order-other'))section.inert=formLocked;
+  status.dataset.attention=String(Boolean(active.orderDraftNeedsReview||active.orderDraftOperationId||active.orderDraftSaved===false));
   if(!hasOrderDraftContent(active)){delete status.dataset.signature;if(status.innerHTML)status.innerHTML='';return;}
   const awaiting=!!active.orderDraftOperationId,review=!!active.orderDraftNeedsReview;
   const scope=active.orderDraftScope?.mode;
   const locality=active.orderDraftProtected?(active.orderDraftEncryptionPending?'PIN保護保存中':'PINで暗号化した端末内（ブラウザー終了後も復元可）'):scope==='cloud'?'このブラウザーのタブ内（再読み込み対応）':scope==='practice'?'練習中の画面内':'このブラウザー内';
   const message=awaiting?'送信した注文の結果を確認してください。この控えは再送できません。伝票と送信待ちを確認した後、控えを破棄してください。'
     :review?'注文下書きを復元しました。最新の料金・在庫・担当を確認してから確定してください。'+(active.orderDraftAdjusted?' 選択できなくなった商品・担当・項目があるため再選択してください。':'')
-    :active.orderDraftSaved===false?'端末に保存できません。入力はこの画面を閉じるか再読み込みすると失われる可能性があります。':active.orderDraftEncryptionPending?'未確定の注文下書きをPINで暗号化して保存中です。':`未確定の注文下書き · ${locality}に保存。売上・在庫は確定まで変わりません。`;
+    :active.orderDraftSaved===false?'端末に保存できません。入力はこの画面を閉じるか再読み込みすると失われる可能性があります。':active.orderDraftEncryptionPending?'未確定の注文下書きをPINで暗号化して保存中です。':`未確定の注文下書き · ${locality}に保存`;
   const signature=JSON.stringify([message,review,awaiting,committing]);
   if(status.dataset.signature===signature)return;
   status.dataset.signature=signature;
@@ -5070,16 +5106,19 @@ async function openOrderDraft(ticketId,product=''){
   if(scope?.mode==='demo')try{if(readSavedState()===null)saveState(state);}catch{/* Memory-only fallback. */}
   if(scope)orderDraftStore.prune(scope,state);
   const saved=orderDraftStore.get(scope,visit),data=saved?.data;
-  openDialog('order',{ticketId,product:data?data.product:product,category:data?.category??'よく使う',search:data?.search??'',orderItems:data?.items??[],
+  const selectedProduct=data?data.product:product;
+  openDialog('order',{ticketId,product:selectedProduct,orderView:selectedProduct?'editor':'catalog',
+    category:data?.category??'よく使う',search:data?.search??'',orderItems:data?.items??[],
     ...(data?.editingIndex!==null&&data?.editingIndex!==undefined&&{editingOrderIndex:data.editingIndex}),orderDraftScope:scope,orderDraftVisit:visit,
     orderDraftRaw:data?.raw??null,orderDraftId:data?.draftId??crypto.randomUUID(),orderDraftProtected:!!(scope?.mode==='cloud'&&protectedDraftSession?.uid===scope.uid),orderDraftHadContent:!!data,orderDraftNeedsReview:!!data,orderDraftRestored:!!data,orderDraftOperationId:data?.operationId,orderDraftSaved:!!data,lastOrderDraftData:data});
   if(modal?.type==='order'&&modal.ticketId===ticketId&&!saved)persistOrderDraft();
 }
 
 function renderOrderCart() {
-  if (!modal.orderItems.length) return '';
-  return `<section class="order-cart"><h3>注文リスト <small>${modal.orderItems.length}件</small></h3>
-    <ul>${modal.orderItems.map((draft,index) => {
+  const lines=modal.orderItems.map((draft,index)=>({draft,index})).filter(({index})=>index!==modal.editingOrderIndex);
+  if (!lines.length) return '';
+  return `<section class="order-cart"><h3>追加済み <small>${lines.length}件</small></h3>
+    <ul>${lines.map(({draft,index}) => {
       const {menuId,quantity,castIds} = draft;
       const item = state.menu.find(({id})=>id === menuId);
       const name = cartOptionName(item,draft,state);
@@ -5089,6 +5128,57 @@ function renderOrderCart() {
         ${button('編集','order-line-edit',{id:index,tone:'quiet',data:`aria-label="${escape(name)}の明細を編集"`})}
         ${button('除外','order-line-remove',{id:index,tone:'quiet',data:`aria-label="${escape(name)}を注文リストから除外"`})}</div></li>`;
     }).join('')}</ul></section>`;
+}
+
+function updateOrderReview(form) {
+  const summary=dialog.querySelector('[data-order-summary]');
+  if(!summary)return;
+  const lines=modal.orderItems.filter((_,index)=>index!==modal.editingOrderIndex);
+  const pending=dialog.querySelector('[data-order-pending]');
+  const openProduct=modal.product&&state.menu.find(item=>item.id===modal.product);
+  let message='',selected;
+  if(modal.product){
+    try{selected=currentOrderLine(form);lines.push(selected);}
+    catch(error){message=error.message;}
+  }
+  const quantity=lines.reduce((sum,line)=>sum+line.quantity,0);
+  const prices=new Map(state.menu.filter(item=>item.enabled!==false).map(item=>[item.id,item.price]));
+  const subtotal=lines.reduce((sum,line)=>{
+    if(!prices.has(line.menuId))return sum;
+    const total=(line.expectedUnitPrice??prices.get(line.menuId))*line.quantity;
+    return sum+total-getOrderLineDiscountAmount({...line,total});
+  },0);
+  const subtotalLabel=`${quantity}点 · 小計 ${yen(subtotal)}${message?' · 入力未完了':''}`;
+  if(summary.textContent!==subtotalLabel)summary.textContent=subtotalLabel;
+  if(modal.product){
+    const name=selected?cartOptionName(openProduct,selected,state):openProduct?.name??'選択中の商品';
+    const total=selected?(selected.expectedUnitPrice??openProduct.price)*selected.quantity:0;
+    pending.innerHTML=`<div class="np-order-draft-line"><small>${modal.editingOrderIndex===undefined?'入力中':'変更中'}</small>
+      <p class="np-order-review-item"><strong>${escape(name)}${selected?` ×${selected.quantity}`:''}</strong>
+        ${selected?`<span class="money">${yen(total-getOrderLineDiscountAmount({...selected,total}))}</span>`:''}</p>
+      ${selected?.castIds.length?`<p class="field-help">${selected.castIds.map(staffName).map(escape).join('・')}</p>`:''}
+      ${message?`<p class="field-help">${escape(message)}</p>`:''}${button('入力内容を編集','order-editor',{tone:'quiet'})}</div>`;
+  }else pending.replaceChildren();
+  dialog.querySelector('[data-order-empty]').hidden=Boolean(modal.product||lines.length);
+  const field=dialog.querySelector('[name=quantity]');
+  if(field){
+    for(const control of dialog.querySelectorAll('[data-action=order-quantity]')){
+      control.disabled=control.dataset.id==='-1'?field.valueAsNumber<=1:field.valueAsNumber>=100;
+    }
+  }
+}
+
+function showOrderView(view,{focus=true}={}) {
+  const workspace=dialog.querySelector('.np-order-main');
+  if(!workspace)return;
+  modal.orderView=view;
+  workspace.dataset.orderView=view;
+  dialog.querySelector('[data-action=order-review]')?.setAttribute('aria-expanded',String(view==='review'));
+  dialog.querySelector('[data-order-resume]').hidden=!modal.product;
+  if(!focus)return;
+  dialog.querySelector('.modal-body').scrollTop=0;
+  const focusTarget=view==='editor'?'#order-selection h3':view==='review'?'#order-review [data-action=order-catalog]':'[data-action=category][aria-pressed=true]';
+  workspace.querySelector(focusTarget)?.focus({preventScroll:true});
 }
 
 function currentOrderLine(form, preview = false) {
@@ -5146,6 +5236,7 @@ function updateOrderServicePreview() {
   const output = dialog.querySelector('#order-service-preview');
   if (!output) return;
   const form = output.closest('form');
+  if(modal.type==='order')updateOrderReview(form);
   const selectedItem=modal.type==='order'&&state.menu.find(({id})=>id===modal.product);
   if (selectedItem?.optionGroups?.length||selectedItem?.bundleComponents?.length) {
     const price=form.querySelector('[data-order-option-price]');
@@ -5479,6 +5570,30 @@ function updatePaymentNote() {
 
 function reviseProduct() {
   dialog.querySelector('#order-products').innerHTML = renderProducts();
+}
+
+function updateOrderSearch(event){
+  if(modal?.type!=='order'||event.target.id!=='menu-search'||event.isComposing)return;
+  const search=event.target.value;
+  if(search===modal.search)return;
+  if(!modal.search.trim()&&search.trim()&&modal.category==='よく使う'){
+    modal.restoreOrderFavorites=true;
+    modal.category='';
+  }else if(!search.trim()&&modal.restoreOrderFavorites){
+    modal.restoreOrderFavorites=false;
+    modal.category='よく使う';
+  }
+  modal.search=search;
+  modal.orderProductLimit=orderCatalogPageSize;
+  refreshOrderCatalog();
+}
+
+function refreshOrderCatalog(){
+  for(const control of dialog.querySelectorAll('.order-seg [data-action=category]')){
+    control.setAttribute('aria-pressed',String(control.dataset.id===modal.category));
+  }
+  reviseProduct();
+  persistOrderDraft();
 }
 
 async function focusActiveTicket(id){
@@ -6849,25 +6964,50 @@ function clickAction(target) {
       if(modal!==active||!dialog.open)return;
       if(!ok){delete active.orderDraftFinished;showError('保護された下書きの破棄を確認できませんでした。画面を開き直してください。');return;}
       delete active.orderDraftFinished;delete active.orderDraftOperationId;delete active.orderDraftNeedsReview;delete active.orderDraftRestored;delete active.orderDraftAdjusted;delete active.orderDraftAttempt;delete active.orderDraftEnqueued;delete active.orderDraftIntentSaved;
-      active.orderDraftHadContent=false;active.orderDraftId=crypto.randomUUID();active.orderItems=[];active.product='';active.orderDraftRaw=null;delete active.editingOrderIndex;refreshOrderSelection();render({preserveFocus:true});
+      active.orderDraftHadContent=false;active.orderDraftId=crypto.randomUUID();active.orderItems=[];active.product='';active.orderDraftRaw=null;delete active.editingOrderIndex;
+      refreshOrderSelection();showOrderView('catalog');render({preserveFocus:true});
     });return;
   }
   if (action==='category') {
     if (modal?.type !== 'order') return;
+    if(id!==''&&id!=='よく使う'&&!getOrderCategories(state).includes(id))return;
     modal.category=id;
-    modal.search='';
-    dialog.querySelector('#menu-search').value='';
-    for (const control of dialog.querySelectorAll('[data-action=category]')) control.setAttribute('aria-pressed',String(control.dataset.id===id));
-    reviseProduct();persistOrderDraft();
+    modal.restoreOrderFavorites=false;
+    modal.orderProductLimit=orderCatalogPageSize;
+    refreshOrderCatalog();
+    return;
+  }
+  if(orderWorkspaceActions.includes(action)&&modal?.type==='order'){
+    if(action==='order-review'){
+      if(modal.orderView==='review')showOrderView(modal.orderViewBeforeReview??'catalog');
+      else{modal.orderViewBeforeReview=modal.orderView;showOrderView('review');}
+    }else if(action==='order-catalog')showOrderView('catalog');
+    else if(action==='order-editor'&&modal.product)showOrderView('editor');
+    else if(action==='order-more-products'){
+      if(committing||modal.orderDraftOperationId)return;
+      const limit=modal.orderProductLimit??orderCatalogPageSize;
+      modal.orderProductLimit=limit+orderCatalogPageSize;
+      reviseProduct();
+      const added=[...dialog.querySelectorAll('#order-products .product')].slice(limit).find(item=>!item.disabled);
+      (added??dialog.querySelector('#menu-search'))?.focus();
+    }else if(action==='order-quantity'&&!committing&&!modal.orderDraftOperationId){
+      const quantity=dialog.querySelector('#order-selection [name=quantity]');
+      if(!quantity||!['-1','1'].includes(id))return;
+      const current=quantity.valueAsNumber;
+      quantity.value=String(Number.isInteger(current)?Math.min(100,Math.max(1,current+Number(id))):1);
+      updateOrderServicePreview();
+      persistOrderDraft();
+    }
     return;
   }
   if (action==='product') {
     if (modal?.type !== 'order') return;
-    if (modal.product===id) return;
+    if (modal.product===id) {showOrderView('editor');return;}
     if(!confirmOrderSelectionChange())return;
     modal.product=id;
     delete modal.editingOrderIndex;
     refreshOrderSelection();
+    showOrderView('editor');
     return;
   }
   if (['order-line-edit','order-line-remove','order-line-stage','order-line-reset'].includes(action) && modal?.type === 'order') {
@@ -6879,7 +7019,7 @@ function clickAction(target) {
       modal.editingOrderIndex = index;
       modal.product = modal.orderItems[index].menuId;
       refreshOrderSelection();
-      dialog.querySelector('#order-selection input')?.focus();
+      showOrderView('editor');
       return;
     }
     if (action === 'order-line-remove') {
@@ -6908,7 +7048,7 @@ function clickAction(target) {
     delete modal.editingOrderIndex;
     modal.product = '';
     refreshOrderSelection();
-    dialog.querySelector('#order-products .product')?.focus();
+    showOrderView('catalog');
     return;
   }
   if(action==='checkout-return'&&modal?.checkoutReturn){
@@ -7540,7 +7680,9 @@ function submitDialog(form) {
       if(modal.orderDraftOperationId)throw new Error('送信した注文の結果を確認してから下書きを破棄してください。');
       if(modal.orderDraftNeedsReview)throw new Error('復元した注文内容を確認してから確定してください。');
       persistOrderDraft();
-      const items = orderItemsFromForm(form);
+      let items;
+      try{items=orderItemsFromForm(form);}
+      catch(error){if(modal.product)showOrderView('editor');throw error;}
       if (!items.length || items.length > 100) throw new Error('1〜100件の明細を注文リストに追加してください。');
       commit({type:'order',ticketId:id,items},'注文を確定しました。在庫と歩合見込を更新しました。');
       break;
@@ -8065,6 +8207,12 @@ dialog.addEventListener('change', (event) => {
   if(modal?.type==='procurement-request'&&event.target.name==='poStockId'){updatePurchaseLineDefault(state,event.target.closest('[data-procurement-line]'));return;}
   if(['ticket-split','ticket-merge','ticket-partial-settle'].includes(modal?.type))refreshTicketTransfer(event);
   const {name,value,checked} = event.target;
+  if(modal?.type==='order'&&name==='orderCorrectionLine'){
+    const ticket=state.tickets.find(item=>item.id===modal.ticketId);
+    const line=ticket?.lines.find(item=>item.id===value&&!['セット','延長'].includes(item.category));
+    dialog.querySelector('[data-order-line-actions]').innerHTML=line?ticketLineActions(ticket,line):'';
+    return;
+  }
   if(modal?.type==='business-data-view'&&name==='businessDataTable'){const spec=modal.manifest?.tables.find(t=>t.table===value);if(spec&&!modal.loading)void loadBusinessDataPage(modal,spec);return;}
   if (modal?.type==='floor-queue'&&name==='floorQueueDate') {
     selectFloorQueueDate(value);return;
@@ -8302,6 +8450,9 @@ function refreshPaymentCorrection() {
 }
 
 dialog.addEventListener('keydown',(event) => {
+  if(modal?.type==='order'&&event.key==='Enter'&&!event.isComposing&&event.target.id==='menu-search'){
+    event.preventDefault();return;
+  }
   if (event.key !== 'Enter' || event.target.name !== 'customerQuery' || event.isComposing) return;
   event.preventDefault();
   dialog.querySelector('#seat-customer-results input')?.focus();
@@ -8322,6 +8473,7 @@ function updateCompanionSearch(event) {
 }
 
 dialog.addEventListener('compositionend',(event)=> {
+  updateOrderSearch(event);
   if(modal?.type==='order')persistOrderDraft();
   updateSeatCustomerSearch(event);
   updateGuideSearch(event);
@@ -8347,7 +8499,7 @@ dialog.addEventListener('input',(event)=> {
   updateGuideSearch(event);
   if (modal?.type === 'settled-ticket-contents') updateSettledContentsPreview(event.target.form);
   if (['order','edit-ticket-line'].includes(modal?.type)
-    && ['quantity','linePrice','castIds','orderDiscountValue'].includes(event.target.name)) updateOrderServicePreview();
+    && ['quantity','linePrice','castIds','orderDiscountValue','orderServiceReason','orderTaxReason','orderDiscountReason'].includes(event.target.name)) updateOrderServicePreview();
   if (['extend','extend-overdue'].includes(modal?.type) && event.target.name === 'extensionPlanQuantity') updateExtensionMixPreview();
   if (modal?.type === 'accounting-settings' && event.target.name === 'csvValue') {
     event.target.closest('label').querySelector('[data-accounting-preview]').textContent = '例 ' + accountingCsvPreview(event.target.value);
@@ -8359,7 +8511,7 @@ dialog.addEventListener('input',(event)=> {
     modal.customerCorrectionReason = event.target.value;
     syncTicketCustomerSubmit();
   }
-  if (event.target.id==='menu-search') {modal.search=event.target.value;reviseProduct();}
+  updateOrderSearch(event);
   if (['paymentAmount','cashReceived','individualShare'].includes(event.target.name)) updatePaymentNote();
   if (event.target.name === 'depositAmount') updateDepositPreview();
   if (event.target.matches('[data-cash-denomination]')) updateCashDenominations();

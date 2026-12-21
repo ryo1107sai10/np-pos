@@ -575,6 +575,17 @@
   :where(html[data-theme="dark"]) .np-checkout-cash [data-checkout-cash-due], :where(html[data-theme="dark"]) .np-checkout-cash .result-bar strong { color: var(--np-ink,var(--text)); }
   :where(html[data-theme="dark"]) .np-checkout-cash .result-warn strong { color: var(--np-warning,var(--text)); }
   :where(html[data-theme="dark"]) .np-checkout-helper { color: var(--np-subtle,var(--muted)); }
+  /* order-workspace.css */
+  :where(html[data-theme="dark"]) .np-order-search { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-order-dialog .order-seg .btn[aria-pressed=true] { color: var(--np-brand,var(--accent)); border-color: var(--np-brand-line,var(--line)); background: var(--np-brand-soft,var(--panel)); }
+  :where(html[data-theme="dark"]) .np-order-dialog .product { border-color: var(--np-stroke,var(--line)); background: var(--np-surface,var(--panel)); }
+  :where(html[data-theme="dark"]) .np-order-dialog .product:hover, :where(html[data-theme="dark"]) .np-order-dialog .product[aria-pressed=true] { border-color: var(--np-brand,var(--accent)); }
+  :where(html[data-theme="dark"]) .np-order-dialog .product strong { color: var(--np-ink,var(--text)); }
+  :where(html[data-theme="dark"]) .np-order-dialog .product small, :where(html[data-theme="dark"]) .np-order-results-note { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-order-dialog .order-selection { background: var(--np-surface,var(--panel)); border-color: var(--np-stroke,var(--line)); }
+  :where(html[data-theme="dark"]) .np-order-review-button small { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-order-draft-line, :where(html[data-theme="dark"]) .np-order-other { background: var(--np-surface,var(--panel)); }
+  :where(html[data-theme="dark"]) .np-order-dialog #order-draft-status[data-attention=false] > section { background: var(--np-raised,var(--panel)); color: var(--np-subtle,var(--muted)); }
   /* customer-ui.css */
   :where(html[data-theme="dark"]) .customer-workspace-nav { border-color: #405e87; background: #202b40ad; box-shadow: 0 4px 15px #060c180e; }
   :where(html[data-theme="dark"]) .customer-workspace-nav .btn:not([aria-current]) { background: transparent; border-color: transparent; box-shadow: none; }
