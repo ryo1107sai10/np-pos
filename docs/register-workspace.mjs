@@ -17,6 +17,27 @@ export function renderRegisterBalances(record,{yen},{live=false}={}) {
   </dl>`;
 }
 
+export function registerBlockers(tickets) {
+  return tickets.filter(({status})=>status==='open'||status==='paid');
+}
+
+export function renderRegisterEntry(record,{button,canClose,blockers=[]}) {
+  if(record.status!=='open'||!Number.isSafeInteger(record.expectedCash)||!canClose)return '';
+  const counts = [['open','未会計'],['paid','退店待ち']].map(([status,label])=>{
+    const count=blockers.filter(ticket=>ticket.status===status).length;
+    return count?`${label} ${count}件`:'';
+  }).filter(Boolean);
+  return `<div class="np-register-entry">
+    ${counts.length?`<p class="np-register-blockers">${counts.join(' ／ ')}</p>`:''}
+    ${button(counts.length?'未完了の伝票を確認':'実残高を入力する','close',
+      {glyph:'checkout',tone:'primary',data:'data-register-entry'})}</div>`;
+}
+
+export function registerStatus(record) {
+  const closed = record.status!=='open'&&Number.isSafeInteger(record.actualCash);
+  return `<span class="np-register-status"${closed?' data-closed':''}>${record.status==='open'?'締め前':closed?'締め済み':'締め記録なし'}</span>`;
+}
+
 export function renderRegisterHistoryRow(record,api,{archived=false,listItem=false}={}) {
   const {escape,button,canCorrect,canAudit,openOptions} = api;
   const date = escape(record.date);
@@ -26,13 +47,13 @@ export function renderRegisterHistoryRow(record,api,{archived=false,listItem=fal
   return `<${tag} class="np-register-day" data-register-day="${date}">
     <header><time datetime="${date}">${date}</time><span>締め済み</span></header>
     ${renderRegisterBalances(record,api)}
-    ${record.reason ? `<p class="np-register-note">差額理由　${escape(record.reason)}</p>` : ''}
+    ${record.reason ? `<p class="np-register-note">${record.discrepancy?'差額理由':'締めメモ'}　${escape(record.reason)}</p>` : ''}
     ${cashDisclosure('register-row-'+date,'その他',actions?`<div class="np-cash-actions">${actions}</div>`:'',{...api,openOptions})}
   </${tag}>`;
 }
 
 export function renderRegisterWorkspace({today,closedDays,archiveDates,date,limit},api) {
-  const {escape,button,canClose,historyAvailable,historyNotice} = api;
+  const {escape,button,historyAvailable,historyNotice,canOpenReports} = api;
   const rows = archiveDates ? archiveDates.map(date=>({date})) : closedDays;
   const matches = rows.filter(row=>isReportDate(row.date) && (!date || row.date === date))
     .sort((a,b)=>b.date.localeCompare(a.date));
@@ -42,9 +63,11 @@ export function renderRegisterWorkspace({today,closedDays,archiveDates,date,limi
     : renderRegisterHistoryRow(record,api,{listItem:true})).join('');
   return `<div class="lr-view np-register-workspace">
     <section class="np-register-overview" aria-label="本営業日のレジ締め">
-      <header><h2>本営業日のレジ締め</h2><span><time datetime="${escape(today.date)}">${escape(today.date)}</time> · ${today.status==='open'?'営業中':today.closed?'締め済み':'営業時間外'}</span></header>
+      <header><h2 tabindex="-1" data-register-result>本営業日のレジ締め</h2>${registerStatus(today)}</header>
+      <p class="np-register-note">営業日 <time datetime="${escape(today.date)}">${escape(today.date)}</time></p>
       ${renderRegisterBalances(today,api)}
-      ${canClose ? button('実残高を入力する','close',{glyph:'checkout',tone:'primary'}) : ''}
+      ${renderRegisterEntry(today,api)}
+      ${canOpenReports ? button('日報へ戻る','navigate',{id:'reports',tone:'quiet',glyph:'arrow-left'}) : ''}
     </section>
     <section class="np-register-history" aria-label="締め履歴">
       <header><h2>締め履歴</h2>${historyAvailable ? `<span role="status">${matches.length}件</span>` : ''}</header>

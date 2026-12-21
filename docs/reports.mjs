@@ -4,6 +4,7 @@ import { cashAccounts, vaultBalance } from './cash-accounts.mjs';
 import { filterCashLedger, getCashReport } from './cash-report.mjs';
 import { cashDisclosure, renderCashWorkspace } from './cash-workspace.mjs';
 import { cashDenominations } from './register-cash.mjs';
+import { registerAmount, registerStatus, renderRegisterBalances, renderRegisterEntry } from './register-workspace.mjs';
 import { businessDate, getTicketTableLabels } from './engine.mjs';
 import { getCommissionReport } from './commission-report.mjs';
 import { operationBusinessDate, registerCutoff } from './register-config.mjs';
@@ -262,28 +263,32 @@ function registerAuditButton(date, api) {
     data-id="${api.escape(date)}">締めの操作履歴</button>` : '';
 }
 
-export function renderReportOverview(today, {escape, icon, yen, button, canViewCash = true, canOpenCash = false, canOpenRegister = false}) {
-  const money = (value) => Number.isFinite(value) ? yen(value) : '—';
-  const open = today.status === 'open';
+export function renderReportOverview(today, api) {
+  const {escape,icon,yen,button,canViewCash=true,canOpenCash=false,canOpenRegister=false}=api;
+  const money = value=>registerAmount(value,yen);
   const average = today.guests > 0 && Number.isFinite(today.sales) ? Math.round(today.sales / today.guests) : null;
-  const cash = canViewCash ? `<section class="report-overview-card"><h2>${icon('cash',18)}入出金</h2>
+  const tenders = canViewCash?`<div class="report-tender-summary">
+    <div><h3 id="report-tender-heading">決済別の受取額</h3><span>前受金を含む</span></div>
+    <dl aria-labelledby="report-tender-heading">${cashMethods.map(([method,name])=>`<div><dt>${name}</dt><dd>${money(today.payments?.[method])}</dd></div>`).join('')}</dl>
+  </div>`:'';
+  const register = canViewCash?`<section class="report-overview-card report-overview-register" aria-labelledby="report-register-heading">
+    <header><h2 id="report-register-heading" tabindex="-1" data-register-result>${icon('wallet',18)}レジ締め</h2>${registerStatus(today)}</header>
+    ${renderRegisterBalances(today,api)}
+    <div class="report-register-actions">${renderRegisterEntry(today,api)}
+      ${canOpenRegister?button('締め履歴','navigate',{id:'register',glyph:'chevron-right',tone:'quiet'}):''}</div>
+    </section>`:'';
+  const movements = canViewCash?`<section class="report-overview-card report-overview-movements"><header><h2>${icon('cash',18)}入出金</h2>
+    ${canOpenCash?button('入出金管理','navigate',{id:'cash',glyph:'chevron-right',tone:'quiet'}):''}</header>
     <dl><div><dt>入金</dt><dd>${money(today.cashIn)}</dd></div><div><dt>出金（経費含む）</dt><dd>${money(today.cashOut)}</dd></div></dl>
-    ${canOpenCash ? button('入出金管理','navigate',{id:'cash',glyph:'chevron-right',tone:'quiet'}) : ''}</section>
-    <section class="report-overview-card"><h2>${icon('wallet',18)}レジ締め</h2>
-    <dl><div><dt>理論残高</dt><dd>${money(today.expectedCash)}</dd></div>
-    <div><dt>実残高</dt><dd>${money(today.actualCash)}</dd></div>
-    <div><dt>差額</dt><dd>${today.discrepancy == null ? '—' : signedYen(today.discrepancy,yen,true)}</dd></div></dl>
-    ${open?'':`<span class="report-close-status">${today.actualCash == null ? '締め記録なし' : '締め済み'}</span>`}
-    ${canOpenRegister ? button('レジ締めを開く','navigate',{id:'register',glyph:'chevron-right',tone:open?'primary':'quiet'})
-      : open ? button?.('閉店処理','close',{glyph:'checkout',tone:'primary'}) ?? '' : ''}</section>` : '';
+    </section>`:'';
   return `<section class="report-overview" aria-label="本営業日のサマリー">
     <div class="report-overview-date">営業日 <time datetime="${escape(today.date)}">${escape(today.date)}</time></div>
     <div class="report-overview-grid">
       <section class="report-overview-card report-overview-sales"><h2>${icon('chart',18)}今日の売上</h2>
-        <strong>${money(today.sales)}</strong>
-        <p><span>確定売上</span> · 会計済み ${today.tickets ?? '—'}組 / ${today.guests ?? '—'}名</p>
-        ${average == null ? '' : `<dl><div><dt>客単価</dt><dd>${yen(average)}</dd></div></dl>`}</section>
-      ${cash}
+        <strong class="money" data-report-sales>${money(today.sales)}</strong>
+        <p>会計済み ${today.tickets ?? '—'}組 / ${today.guests ?? '—'}名${average==null?'':` <span>客単価 ${money(average)}</span>`}</p>
+        ${tenders}</section>
+      ${register}${movements}
     </div></section>`;
 }
 
@@ -293,7 +298,7 @@ export function renderReportOptions(content, api) {
     <div class="report-options-body">${content}</div></details>`;
 }
 
-function describeClosing(period, current, api) {
+function describeClosing(period, current, api, {compact=false}={}) {
   const {icon, yen, escape} = api;
   const close = period.closed;
   const discrepancy = close?.discrepancy;
@@ -303,15 +308,16 @@ function describeClosing(period, current, api) {
   const status = close ? '<span class="lr-badge lr-badge-active">締め済み</span>' : '';
   const variance = discrepancy == null ? '—' : signedYen(discrepancy,yen,true);
   const countDetails = close?.cashDenominations;
+  if(compact&&!close?.reason&&!countDetails&&!actions)return '';
   const countRows = countDetails && cashDenominations.filter((denomination) => countDetails[denomination] > 0)
     .map((denomination) => `<div><dt>${yen(denomination)}</dt><dd>${number.format(countDetails[denomination])}枚</dd></div>`).join('');
   return `<section class="lr-panel lr-register" aria-label="レジ照合"><div class="lr-panel-head">
-    <h2>${icon('wallet',18)} レジ照合</h2>${status}</div>
-    <dl class="lr-register-values">
+    <h2>${icon('wallet',18)} ${compact?'締めの詳細':'レジ照合'}</h2>${compact?'':status}</div>
+    ${compact?'':`<dl class="lr-register-values">
       <div><dt>理論残高</dt><dd>${yen(asNumber(current.expectedCash))}</dd></div>
       <div><dt>実残高</dt><dd>${close?.actualCash == null ? '—' : yen(asNumber(close.actualCash))}</dd></div>
       <div${discrepancy ? ' class="lr-variance"' : ''}><dt>差額</dt><dd>${variance}</dd></div>
-    </dl>${close?.reason ? `<p class="lr-report-note"><strong>差額理由</strong> ${escape(close.reason)}</p>` : ''}
+    </dl>`}${close?.reason ? `<p class="lr-report-note"><strong>${discrepancy?'差額理由':'締めメモ'}</strong> ${escape(close.reason)}</p>` : ''}
     ${countDetails ? `<details class="lr-cash-count"${api.print ? ' open' : ''}><summary>金種別の内訳</summary>${countRows
       ? `<dl class="lr-money-list">${countRows}</dl>` : '<p>現金なし</p>'}</details>` : ''}
     ${cashDisclosure('report-register-'+close?.date,'その他',actions?`<div class="ops-actions">${actions}</div>`:'',api)}</section>`;
@@ -465,7 +471,7 @@ function renderDaily(state, api, period, current, controls) {
     ${stat(api, 'ticket', '会計済みの組数', `${asNumber(current.tickets)}<small> 組</small>`)}
     ${stat(api, 'users', '会計済みの客数', `${guests}<small> 名</small>`)}
     ${stat(api, 'wallet', '客単価', guests ? yen(Math.round(asNumber(current.sales) / guests)) : '—')}</div>` : ''}
-    ${describeClosing(period, current, api)}
+    ${describeClosing(period, current, api,{compact:!print&&period.date===state.day.date})}
     ${!print&&api.canCorrectRegister===true&&period.closed?renderCloseEvidence(period.closed,state,api):''}
     ${tenderBreakdown(current, api)}
     <div class="lr-split">${registerBreakdown(state, period, current, api)}${cashTotals(current, api)}</div>
@@ -612,6 +618,8 @@ export function renderReport(page, state, api) {
   const day = period.mode === 'day' ? period.days[0] : null;
   const today = period.days.find(({date}) => date === state.day.date) ?? getReportDay(state);
   const overview = today ? renderReportOverview({...today.current,date:today.date,status:state.day.status,
+    payments:today.closed&&!today.closed.payments&&!today.ticketDataComplete?null:today.current.payments,
+    expectedCash:today.closed||state.day.status==='open'?today.current.expectedCash:null,
     actualCash:today.closed?.actualCash,discrepancy:today.closed?.discrepancy}, api) : '';
   const controls = renderReportOptions(renderReportControls(state,interval,period,api) + (api.reportExtras ?? ''), api);
   const filterActive = period.mode !== 'day' || period.start !== state.day.date;

@@ -16,8 +16,9 @@ test('cash refund in demo updates sales, cash ledger and dated history',async({p
   await page.getByRole('button',{name:'会計取消を確定',exact:true}).click();
   await expect(page.getByRole('heading',{name:'本日の実返金履歴',exact:true})).toBeVisible();
   await expect(page.getByText('自動受入試験：全額現金返金',{exact:true})).toBeVisible();
-  await expect(page.getByText('確定売上',{exact:true})).toBeVisible();
-  await expect(page.getByText('¥34,188',{exact:true}).first()).toBeVisible();
+  const overview=page.getByRole('region',{name:'本営業日のサマリー'});
+  await expect(overview.getByRole('heading',{name:'今日の売上',exact:true})).toBeVisible();
+  await expect(overview.locator('[data-report-sales]')).toHaveText('¥34,188');
   await expect(page.getByText('¥28,840',{exact:true}).first()).toBeVisible();
   await expect(page.getByText('現金返金',{exact:true})).toBeVisible();
   await page.reload();

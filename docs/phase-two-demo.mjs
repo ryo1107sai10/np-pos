@@ -98,7 +98,7 @@ export function createRotationDemo(now = Date.now()) {
   return state;
 }
 
-export function createCashDemo(now = Date.now()) {
+export function createCashDemo(now = Date.now(),{fromReport=false}={}) {
   const minute = 60_000;
   let state = createDemo('closed', now);
   const latestDate = state.day.date;
@@ -110,21 +110,31 @@ export function createCashDemo(now = Date.now()) {
   state = apply(state,{type:'close',actualCash:19_300},previousOpening + 180 * minute,demoAdmin);
   const step = (command, minutesAgo) => { state = apply(state, command, now - minutesAgo * minute, demoAdmin); };
   step({type:'open',date:latestDate,openingCash:20_000},100);
-  step({type:'saveCustomer',customer:demoCustomer},85);
-  step({type:'seat',tableIds:['a3'],guests:2,setId:'set60',customerId:state.customers[0].id},80);
-  const ticketId = state.tickets[0].id;
-  const creditAmount = 10_000;
-  const tenderAmount = quote(state,ticketId).remaining - creditAmount;
-  step({type:'settle',ticketId,creditDueDate:state.day.date,
-    payments:[{method:'cash',amount:tenderAmount},{method:'receivable',amount:creditAmount}]},34);
-  step({type:'depart',ticketId},32);
+  if(fromReport){
+    for(const [index,[tableId,method]] of [['a1','cash'],['a2','card'],['a4','qr']].entries()){
+      const shift=index*16;
+      step({type:'seat',tableIds:[tableId],guests:index+1,setId:'set60'},90-shift);
+      const ticketId=state.tickets.at(-1).id;
+      step({type:'settle',ticketId,payments:[{method,amount:quote(state,ticketId).remaining}]},81-shift);
+      step({type:'depart',ticketId},80-shift);
+    }
+  }else{
+    step({type:'saveCustomer',customer:demoCustomer},85);
+    step({type:'seat',tableIds:['a3'],guests:2,setId:'set60',customerId:state.customers[0].id},80);
+    const ticketId = state.tickets[0].id;
+    const creditAmount = 10_000;
+    const tenderAmount = quote(state,ticketId).remaining - creditAmount;
+    step({type:'settle',ticketId,creditDueDate:state.day.date,
+      payments:[{method:'cash',amount:tenderAmount},{method:'receivable',amount:creditAmount}]},34);
+    step({type:'depart',ticketId},32);
+  }
   step({type:'recordCashMovement',kind:'deposit',category:'float',amount:5_000,
     reason:'釣銭が不足したため補充',destination:'店内金庫'},30);
   step({type:'recordCashMovement',kind:'withdrawal',category:'safe',amount:2_000,
     reason:'レジの現金を金庫へ移動',destination:'店内金庫'},20);
   step({type:'recordCashMovement',kind:'expense',category:'supplies',amount:1_200,
     reason:'レジロールを購入',destination:'文具店'},14);
-  step({type:'recoverReceivable',receivableId:state.receivables[0].id,amount:4_000,
+  if(!fromReport)step({type:'recoverReceivable',receivableId:state.receivables[0].id,amount:4_000,
     method:'cash',date:state.day.date},9);
   step({type:'saveStaffPerson',name:'佐伯',role:'manager',enabled:true},8);
   const personId = state.staffLabor.people.at(-1).id;

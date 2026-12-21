@@ -116,7 +116,7 @@ import { attendanceTimeUnits, getAttendanceTimeUnit, getRegisterSettings, operat
 import { filterPayrollNames, workOptions } from './work-pay-ui.mjs';
 import { getAttendanceBatchRows, readAttendanceBatch, readAttendanceTime, renderAttendanceBatchRows } from './attendance-batch-ui.mjs';
 import { renderCloseReview } from './close-review.mjs';
-import { registerAmount, registerHistoryLimit, renderRegisterBalances, renderRegisterHistoryRow, renderRegisterWorkspace } from './register-workspace.mjs';
+import { registerAmount, registerBlockers, registerHistoryLimit, renderRegisterBalances, renderRegisterHistoryRow, renderRegisterWorkspace } from './register-workspace.mjs';
 import { renderWorkspaceMenu } from './workspace-menu.mjs';
 import { renderSettingsWorkspace, storeSettingEntries } from './settings-workspace.mjs';
 import { canEditStoreMember, renderRoleMembers, renderRoleMemberForm, renderRolePermissionPreview } from './role-members.mjs';
@@ -1689,12 +1689,12 @@ function renderRegisterPage(openOptions) {
   const date = state.day.date;
   const open = state.day.status === 'open';
   const record = scope?.todayReport ?? (open ? state.offlineCloseSummary ?? summary(state) : state.closedDays.find(row=>row.date===date));
-  const today = {date,status:state.day.status,closed:!open&&Boolean(record)&&(!scope||record.actualCash!=null),
+  const today = {date,status:state.day.status,
     expectedCash:record?.expectedCash,actualCash:open?null:record?.actualCash,discrepancy:open?null:record?.discrepancy};
   const historyAvailable = !scope || permittedAction('archive-search');
   return renderRegisterWorkspace({today,closedDays:state.closedDays,archiveDates:scope?.closedDates,
     date:registerHistoryDate,limit:registerHistoryCount},{escape,yen,button,icon,openOptions,historyAvailable,
-    canClose:open&&Number.isSafeInteger(today.expectedCash)&&permittedAction('close'),
+    canClose:permittedAction('close'),blockers:registerBlockers(state.tickets),canOpenReports:canOpenPage('reports'),
     canCorrect:permittedAction('correct-register-count'),canAudit:permittedAction('audit-log'),
     historyNotice:currentRole()==='admin'?'店舗の同期後に締め履歴を確認できます。':'過去の締め履歴は店舗管理者が確認できます。'});
 }
@@ -1838,6 +1838,7 @@ function render({ preserveFocus = false } = {}) {
       !cloudState.liveScope && button('会計CSV設定','accounting-settings',{glyph:'download'}),
     ].filter(Boolean).join('') : '';
     const reportUI = {button,icon,escape,yen,canOpenCash:canOpenPage('cash'),canOpenRegister:canOpenPage('register'),openOptions:openWorkOptions,
+      canClose:page==='reports'&&permittedAction('close'),blockers:page==='reports'?registerBlockers(state.tickets):[],
       reportOptionsOpen:app.querySelector('[data-report-options]')?.open,
       reportExtras:reportExtras ? `<div class="ops-tools">${reportExtras}</div>` : ''};
     const stockUI = page === 'stock' ? inventoryUI(previousWorkspace) : null;
@@ -4364,7 +4365,7 @@ function paintDialog(layoutFileInput) {
         present('体験クエスト','<p class="form-copy">体験クエストの練習中です。</p>' + button('練習を終了','practice-stop'),null,{style:'ops-modal'});
         return;
       }
-      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('来店から退店まで試す','demo-visit',{glyph:'table',tone:'primary'})}${button('開店から試す','demo-start',{glyph:'power'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('レジ締めを試す','demo-register',{glyph:'wallet'})}${button('監査ログを試す','demo-audit',{glyph:'history'})}${button('役職・権限を試す','demo-roles',{glyph:'users'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('歩合・成績を試す','demo-commission',{glyph:'users'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('付け回しを試す','demo-rotation',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('ボトルキープを試す','demo-bottles',{glyph:'box'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
+      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('来店から退店まで試す','demo-visit',{glyph:'table',tone:'primary'})}${button('日報からレジ締めまで試す','demo-report-close',{glyph:'wallet',tone:'primary'})}${button('開店から試す','demo-start',{glyph:'power'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('レジ締めを試す','demo-register',{glyph:'wallet'})}${button('監査ログを試す','demo-audit',{glyph:'history'})}${button('役職・権限を試す','demo-roles',{glyph:'users'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('歩合・成績を試す','demo-commission',{glyph:'users'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('付け回しを試す','demo-rotation',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('ボトルキープを試す','demo-bottles',{glyph:'box'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
         <section aria-labelledby="demo-role-label"><h3 id="demo-role-label">デモの権限</h3><p class="form-copy">現在の権限は${escape(currentRoleLabel())}です。同じデモデータで役割を切り替えて確認できます。</p><div class="ops-actions">${['admin','manager','staff','cast'].map((role) =>
           button(`${cloudLabels[role]}で試す`,'demo-role',{id:role,tone:!currentProfileId()&&role===demoRole?'primary':'secondary'})).join('')}
           ${Object.entries(state.rolePolicy?.custom ?? {}).map(([id,{label}]) => button(`${escape(label)}で試す`,'demo-role',
@@ -4765,7 +4766,7 @@ function paintDialog(layoutFileInput) {
       return;
     }
     case 'close': {
-      const outstanding = state.tickets.filter((item)=>['open','paid'].includes(item.status));
+      const outstanding = registerBlockers(state.tickets);
       const today=cloudState.liveScope?.todayReport,baseTotals=state.offlineCloseSummary ?? summary(state);
       const totals=today?{...baseTotals,sales:today.sales,tickets:today.tickets,guests:today.guests,expectedCash:today.expectedCash,openingCash:today.openingCash, cashIn:today.cashIn,cashOut:today.cashOut,expenses:today.expenses,payments:{...baseTotals.payments,cash:today.cash}}:baseTotals;
       const offline = cloudState.store && cloudState.status === 'offline';
@@ -4779,14 +4780,17 @@ function paintDialog(layoutFileInput) {
       }
       const canViewAttendance = canOpenPage('attendance') && currentRoleAllows('staffing');
       if (outstanding.length) {
-        present('閉店処理',`<p class="form-copy">会計または退店が完了していない伝票があります。卓を開いて処理を完了してください。</p><ul class="outstanding">${outstanding.map((row)=>`<li>${button(`${escape(titles(row))} · ${row.status==='paid'?'退店待ち':'未会計'}`,'open-ticket',{glyph:'chevron-right',id:row.id,cls:'btn-block'})}</li>`).join('')}</ul>`,null,{style:'ops-modal'});
+        present('未完了の伝票',`<p class="form-copy">レジを締める前に、各卓の会計と退店を完了してください。</p><ul class="outstanding">${outstanding.map((row)=>`<li>${button(`${escape(titles(row))} · ${row.status==='paid'?'退店待ち':'未会計'}`,'open-ticket',{glyph:'chevron-right',id:row.id,cls:'btn-block'})}</li>`).join('')}</ul>`,null,{style:'ops-modal'});
         return;
       }
       const attendanceButton = button('勤怠を開く','navigate',{id:'attendance',glyph:'clock',tone:'secondary'});
       const review = renderCloseReview(state,totals,{escape,yen,icon,attendanceVisible:canViewAttendance,attendanceButton});
       modal.expectedCash = totals.expectedCash;
-      present('閉店処理',renderRegisterClose(totals) + offlineNote + review,offline ? '閉店の送信待ちを保存' : '閉店を確定',
-        {style:'ops-modal cash-dialog np-register-dialog'});
+      const date=escape(state.day.date);
+      present('レジ締め',renderRegisterClose(totals) + offlineNote + review,offline ? '閉店の送信待ちを保存' : '閉店を確定',
+        {style:'ops-modal cash-dialog np-register-dialog np-register-close-dialog',
+          headingContext:`<div class="np-visit-header"><span>営業日 <time datetime="${date}">${date}</time></span></div>`,
+          footerLeading:page==='reports'?button('日報に戻る','dismiss',{tone:'quiet',glyph:'arrow-left'}):undefined});
       updateCashCloseDifference(dialog.querySelector('[name=actualCash]'));
       return;
     }
@@ -5237,9 +5241,9 @@ function renderRegisterClose(totals, archived) {
   const date = archived?.date ?? state.day.date;
   const breakdown = rows.length ? cashDisclosure('register-breakdown','理論残高の内訳',
     `<dl class="cash-close-breakdown">${rows.map(([name,amount]) => `<div><dt>${name}</dt><dd>${registerAmount(amount,yen)}</dd></div>`).join('')}</dl>`,{icon}) : '';
-  return `<p class="np-register-note">営業日 <time datetime="${escape(date)}">${escape(date)}</time></p>
+  return `${archived?`<p class="np-register-note">営業日 <time datetime="${escape(date)}">${escape(date)}</time></p>`:''}
     ${renderRegisterBalances({...archived,expectedCash:totals.expectedCash},{yen},{live:true})}
-    ${label('実際のレジ残高（円）',`<input name="actualCash" type="number" min="0" max="${cashEntryMaximum}" step="1" value="${archived?.actualCash ?? ''}" required inputmode="numeric" placeholder="数えた現金を入力">`)}
+    <div class="np-register-cash-entry">${label('実際のレジ残高（円）',`<input name="actualCash" type="number" min="0" max="${cashEntryMaximum}" step="1" value="${archived?.actualCash ?? ''}" required inputmode="numeric" autocomplete="off" placeholder="数えた現金を入力"${archived?'':' autofocus'}>`)}</div>
     <label class="inline-check"><input name="countByDenomination" type="checkbox" aria-controls="cash-denominations">金種別に数える</label>
     <div id="cash-denominations" class="cash-denominations" hidden>${cashDenominations.map((denomination) =>
       label(`${yen(denomination)}の枚数`,`<input data-cash-denomination="${denomination}" type="number" min="0" max="${Math.floor(cashEntryMaximum / denomination)}" step="1" inputmode="numeric" value="${archived?.cashDenominations?.[denomination] ?? ''}" placeholder="0" disabled>`)).join('')}</div>
@@ -5274,12 +5278,13 @@ function updateCashCloseDifference(input) {
   const variance = dialog.querySelector('#cash-close-difference');
   if (!variance) return;
   const actual = input.valueAsNumber;
-  const valid = input.validity.valid && Number.isSafeInteger(actual);
+  const valid = input.validity.valid && Number.isSafeInteger(actual) && actual>=0 && actual<=cashEntryMaximum;
   const difference = valid && Number.isSafeInteger(modal.expectedCash) ? actual-modal.expectedCash : null;
   dialog.querySelector('[data-register-actual]').textContent = registerAmount(valid?actual:null,yen);
   variance.querySelector('dd').textContent = registerAmount(difference,yen,{signed:true});
   const hasVariance = difference !== null && difference !== 0;
   variance.classList.toggle('np-register-variance',hasVariance);
+  variance.classList.toggle('np-register-match',difference===0);
   const reason = dialog.querySelector('[data-register-reason]');
   const requiresReason = modal.type === 'correct-register-count' || hasVariance;
   reason.toggleAttribute('data-required',requiresReason);
@@ -7566,13 +7571,14 @@ function clickAction(target) {
     return;
   }
   if (['demo','open','seat','close'].includes(action)) {openDialog(action); return;}
-  if (['demo-start','demo-live','demo-visit','demo-cash','demo-register','demo-audit','demo-roles','demo-reports','demo-commission','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-bottles','demo-customer-insights'].includes(action)) {
+  if (['demo-start','demo-live','demo-visit','demo-cash','demo-register','demo-report-close','demo-audit','demo-roles','demo-reports','demo-commission','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-bottles','demo-customer-insights'].includes(action)) {
     const fromOpening = action === 'demo-start';
     const visitSample=action==='demo-visit';
     const roleSample = action === 'demo-roles';
     const auditSample = action === 'demo-audit';
     const registerSample = action === 'demo-register';
-    const cashSample = action === 'demo-cash' || registerSample;
+    const reportCloseSample = action === 'demo-report-close';
+    const cashSample = action === 'demo-cash' || registerSample || reportCloseSample;
     const reportSample = action === 'demo-reports';
     const commissionSample = action === 'demo-commission';
     const analyticsSample = action === 'demo-analytics';
@@ -7591,7 +7597,7 @@ function clickAction(target) {
     const bottleSample = action === 'demo-bottles';
     const customerInsightsSample = action === 'demo-customer-insights';
     let sample = visitSample?createVisitWorkflowDemo():auditSample?createAuditDemo():carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : bottleSample ? createBottleKeepDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : shiftSample ? createShiftDemo() : bookingSample ? createBookingDemo() : rotationSample ? createRotationDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample || commissionSample ? createPeriodReportDemo(Date.now(),{commission:commissionSample})
-      : cashSample ? createCashDemo() : createPhaseTwoDemo(fromOpening ? 'closed' : 'live');
+      : cashSample ? createCashDemo(Date.now(),{fromReport:reportCloseSample}) : createPhaseTwoDemo(fromOpening ? 'closed' : 'live');
     if (visitSample || roleSample || auditSample || carrySample || helpSample || alertSample || cashSample || reportSample || commissionSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || bookingSample || rotationSample || dutySample || customerNoticeSample || bottleSample || customerInsightsSample) demoRole = 'admin';
     if (fromOpening) {
       sample.tables = structuredClone(state.tables);
@@ -7634,7 +7640,7 @@ function clickAction(target) {
     if (!fromOpening) setFloorView('list',getLayoutAreas(state)[0]);
     if(carrySample){payrollMonth=sample.day.date.slice(0,7);payrollCastId='cast2';}
     const laborPage=page==='attendance' ? 'attendance' : 'labor';
-    go(roleSample?'settings':bottleSample?'bottles':commissionSample?'commission':rotationSample?'rotation':carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : shiftSample ? 'shifts' : helpSample || payrollSample ? 'payroll' : reportSample || auditSample ? 'reports' : registerSample ? 'register' : cashSample ? 'cash' : 'floor');
+    go(roleSample?'settings':bottleSample?'bottles':commissionSample?'commission':rotationSample?'rotation':carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : shiftSample ? 'shifts' : helpSample || payrollSample ? 'payroll' : reportSample || reportCloseSample || auditSample ? 'reports' : registerSample ? 'register' : cashSample ? 'cash' : 'floor');
     if (fromOpening) openDialog('open');
     else if(auditSample)openAuditLog();
     else if(roleSample)openRoleMembers();
@@ -7646,6 +7652,7 @@ function clickAction(target) {
       toast(bottleSample?'ボトルキープのサンプルを読み込みました。':rotationSample?'付け回しのサンプルを読み込みました。':carrySample?'前月の返金と給与繰越調整のサンプルを読み込みました。':customerInsightsSample?'顧客分析・ランクのサンプルを読み込みました。':helpSample?'ヘルプ接客30分の承認待ちサンプルを読み込みました。':alertSample?'営業確認のサンプルを読み込みました。':analyticsSample ? '滞在・指名分析のサンプルを読み込みました。' : customerNoticeSample ? '顧客のお知らせのサンプルを読み込みました。' : laborSample ? '役職別の勤怠と人件費のサンプルを読み込みました。' : shiftSample ? '確定シフトと勤務希望のサンプルを読み込みました。' : dutySample ? 'A-01の注文では、勤務中の美月を担当に選べます。' : payrollSample ? '給与と日払いのサンプルを読み込みました。' : billingSample ? 'A-01は約30秒後に自動延長。A-02の自動延長はオフです。'
         : commissionSample ? '歩合のサンプルを読み込みました。'
         : reportSample ? '期間集計のサンプルを読み込みました。'
+        : reportCloseSample ? '日報とレジ締めのサンプルを読み込みました。'
         : visitSample ? '来店・注文・会計・退店のサンプルを読み込みました。' : registerSample ? 'レジ締めのサンプルを読み込みました。' : cashSample ? '入出金と日報のサンプルを読み込みました。' : '営業中のサンプルを読み込みました。');
     }
     return;
@@ -8737,15 +8744,16 @@ function submitDialog(form) {
       const cashDenominations = data.has('countByDenomination') ? readCashDenominations() : undefined;
       const actualCash = cashDenominations ? getCashCountTotal(cashDenominations) : numeric('actualCash');
       if (actualCash === null) throw new Error('金種別の枚数と合計金額を確認してください。');
-      commit({type:'close',actualCash,reason:value('reason'),...(cashDenominations ? {cashDenominations} : {})},
-        '閉店しました。締め結果を日報に保存しました。',()=>{
+      void commit({type:'close',actualCash,reason:value('reason'),...(cashDenominations ? {cashDenominations} : {})},
+        'レジ締めを確定し、日報に保存しました。',()=>{
+        modal.registerClosed = true;
         selected = null; mobileDetails = false; reportDate = ''; resetCommissionView();
         reportInterval.mode = 'day'; reportExportError = '';
         if(page==='register'){registerHistoryDate='';registerHistoryCount=registerHistoryLimit;}
         page = page==='register'&&canOpenPage('register')?'register':canOpenPage('reports')?'reports':'floor';
         history.replaceState(null,'',`#${page}`);
+        window.scrollTo(0,0);
       });
-      window.scrollTo(0,0);
       break;
     }
     case 'stock-adjust': {
@@ -9358,6 +9366,7 @@ dialog.addEventListener('close',()=> {
     activeBarcodeScan?.close();
     const wasOrder=modal?.type==='order';
     const wasCheckout=modal?.type==='settle';
+    const registerClosed=modal?.registerClosed;
     const visitReturn=modal?.visitReturn,result=modal?.visitResult;
     modal=null;
     const restored=!result&&!demoPractice&&visitReturn?.ticketId&&restoreVisit(visitReturn);
@@ -9368,7 +9377,9 @@ dialog.addEventListener('close',()=> {
     }
     // Native dialog closure is asynchronous. If the operator has already
     // moved within the receipt panel, don't steal focus back to the opener.
-    if(result?.kind==='depart'&&result.status==='saved'&&page==='floor'&&result.scope===visitWorkspaceKey()){
+    if(registerClosed){
+      (app.querySelector('[data-register-result]')||app.querySelector('#workspace'))?.focus({preventScroll:true});
+    }else if(result?.kind==='depart'&&result.status==='saved'&&page==='floor'&&result.scope===visitWorkspaceKey()){
       focusFloorTable(result.tableId);
     }else if(wasCheckout&&result?.status==='saved'&&mobileDetails){
       app.querySelector('.detail-dock [data-action="depart"]')?.focus({preventScroll:true});

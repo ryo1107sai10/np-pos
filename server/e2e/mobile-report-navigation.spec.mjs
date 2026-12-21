@@ -66,7 +66,7 @@ test('daily report shows sales, cash movement and both register balances before 
   const options=page.locator('[data-report-options]');
   const modal=page.locator('#dialog');
   const yen=(amount)=>'¥'+amount.toLocaleString('ja-JP');
-  expect(await overview.getByRole('heading').allTextContents()).toEqual(['今日の売上','入出金','レジ締め']);
+  expect(await overview.getByRole('heading',{level:2}).allTextContents()).toEqual(['今日の売上','レジ締め','入出金']);
   await expect(overview).toContainText(yen(paid));
   await expect(overview).toContainText(yen(20000+paid));
   await expect(options).toHaveJSProperty('open',false);
@@ -86,8 +86,7 @@ test('daily report shows sales, cash movement and both register balances before 
   await expect(overview).toContainText('¥800');
   await expect(overview).toContainText('¥300');
   await expect(overview).toContainText(yen(expected));
-  await overview.getByRole('button',{name:'レジ締めを開く',exact:true}).click();
-  await page.getByRole('button',{name:'実残高を入力する',exact:true}).click();
+  await overview.getByRole('button',{name:'実残高を入力する',exact:true}).click();
   await modal.locator('[name=actualCash]').fill(String(expected-100));
   await modal.locator('[name=reason]').fill('現金差額を確認');
   await modal.getByRole('button',{name:'閉店を確定',exact:true}).click();
