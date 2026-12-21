@@ -1,4 +1,4 @@
-import {roleLabel,roleLabels} from './role-policy.mjs';
+import {roleLabel} from './role-policy.mjs';
 
 const integer = new Intl.NumberFormat('ja-JP');
 const offlineTime = new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -14,13 +14,6 @@ function button(label, action, { escape, icon }, { id, glyph, tone = 'secondary'
 
 function field(label, name, type, options = '') {
   return `<label class="field"><span>${label}</span><input type="${type}" name="${name}" ${options}></label>`;
-}
-
-function roleOptions(cloud, escape, selected = 'staff') {
-  const options = Object.keys(roleLabels).map((role) => [role,roleName(role,cloud)]);
-  for (const [id,{label}] of Object.entries(cloud.rolePolicy?.custom ?? {})) options.push([id,label]);
-  return options.map(([value,label]) =>
-    `<option value="${escape(value)}"${value === selected ? ' selected' : ''}>${escape(label)}</option>`).join('');
 }
 
 function heading(iconName, title, api) {
@@ -156,66 +149,6 @@ function storePreparation(cloud, api) {
   </section>`;
 }
 
-function memberControls(member, api, cloud) {
-  const { escape } = api;
-  if (member.primary || member.uid === cloud.user?.uid) return `<span class="np-cloud-role">${member.primary ? '店舗の作成者' : escape(roleName(member.role,cloud))}</span>`;
-  if (member.source === 'group') return button('アクセスを解除', 'cloud-member-revoke', api,
-    {id:member.uid,tone:'danger',disabled:cloud.busy});
-  const link = cloud.castAccounts?.find(({uid}) => uid === member.uid);
-  const choices = cloud.castAccountChoices ?? [];
-  const castControls = member.role === 'cast' && cloud.store?.hasState ? `<div class="np-cloud-cast-link">
-    <label class="field"><span>キャスト</span><select data-cloud-cast-id${cloud.busy ? ' disabled' : ''}><option value="">未設定</option>
-      ${link && !choices.some(({id})=>id === link.castId) ? `<option value="${escape(link.castId)}" selected>対象外のキャスト</option>` : ''}
-      ${choices.map(({id,name})=>`<option value="${escape(id)}"${id === link?.castId ? ' selected' : ''}>${escape(name)}</option>`).join('')}</select></label>
-    ${button('ひもづけを保存','cloud-bind-cast',api,{id:member.uid,disabled:cloud.busy})}</div>` : '';
-  const staffLink = cloud.staffPayrollLinks?.find(({uid}) => uid === member.uid);
-  const staffChoices = (cloud.staffPayrollPeople ?? []).filter(({role}) => role === member.role);
-  const staffControls = cloud.store?.hasState && ['manager','staff'].includes(member.role) ? `<div class="np-cloud-cast-link">
-    <label class="field"><span>支給明細を渡す勤務者</span><select data-cloud-staff-payroll${cloud.busy ? ' disabled' : ''}>
-      <option value="">未設定</option>${staffLink && !staffChoices.some(({id}) => id === staffLink.personId) ? '<option value="" selected>対象外の勤務者</option>' : ''}
-      ${staffChoices.map(({id,name}) => `<option value="${escape(id)}"${id === staffLink?.personId ? ' selected' : ''}>${escape(name)}</option>`).join('')}</select></label>
-    ${button('勤務者のひもづけを保存','cloud-bind-staff-payroll',api,{id:member.uid,disabled:cloud.busy})}</div>` : '';
-  return `<div class="np-cloud-member-controls"><label class="field"><span class="sr-only">${escape(member.email)}の権限</span>
-    <select name="cloud-member-role" data-cloud-member-role${cloud.busy ? ' disabled' : ''}>${roleOptions(cloud,escape,member.profileId ?? member.role)}</select></label>
-    ${button('更新', 'cloud-member-save', api, { id: member.uid, disabled: cloud.busy })}
-    ${button('アクセスを解除', 'cloud-member-revoke', api, { id: member.uid, tone: 'danger', disabled: cloud.busy })}${castControls}${staffControls}</div>`;
-}
-
-function membersPanel(cloud, api) {
-  if (!cloud.store || cloud.store.role !== 'admin' || !isCloudMode(cloud)) return '';
-  const { escape } = api;
-  const members = Array.isArray(cloud.members) ? cloud.members : [];
-  const invites = Array.isArray(cloud.invites) ? cloud.invites : [];
-  const blocks = Array.isArray(cloud.blocks) ? cloud.blocks : [];
-  return `<section class="np-cloud-card">
-    ${heading('users', 'メンバーと権限', api)}
-    ${cloud.membersLoading ? '<p class="np-cloud-copy" role="status">メンバーを読み込んでいます。</p>' : ''}
-    ${members.length ? `<ul class="np-cloud-people">${members.map((member) => `<li class="np-cloud-person">
-      <span class="np-cloud-identity"><strong>${escape(member.email || member.uid)}</strong><small>${escape(roleName(member.role,cloud,member.profileId))}
-      ${member.source === 'group' ? ' · グループ経由' : ' · 店舗で設定'}${member.uid === cloud.user?.uid ? ' · あなた' : ''}</small></span>
-      ${memberControls(member, api, cloud)}</li>`).join('')}</ul>` : ''}
-    ${blocks.length ? `<div><h4 class="np-cloud-subheading">アクセス解除済み</h4>
-      <ul class="np-cloud-people">${blocks.map((member) => `<li class="np-cloud-person">
-        <span class="np-cloud-identity"><strong>${escape(member.email)}</strong><small>${member.groupRole
-          ? `グループ経由の${escape(roleName(member.groupRole,cloud))}権限も停止中` : '店舗へのアクセス停止中'}</small></span>
-        ${cloud.canRestore && member.groupRole ? button('グループ経由のアクセスを再開','cloud-member-restore',api,
-          {id:member.uid,disabled:cloud.busy}) : ''}</li>`).join('')}</ul>
-      <p class="np-cloud-copy">${cloud.canRestore ? '直接付与する権限を選ぶ場合は、同じアカウントのメールアドレスで再招待してください。' : 'アクセスの再付与は店舗の作成者が行えます。'}</p>
-    </div>` : ''}
-    ${invites.length ? `<div><h4 class="np-cloud-subheading">招待中</h4><ul class="np-cloud-people">${invites.map((invite) => `<li class="np-cloud-person">
-      <span class="np-cloud-identity"><strong>${escape(invite.email)}</strong><small>${escape(roleName(invite.role,cloud,invite.profileId))}</small></span>
-      ${button('招待を取り消す', 'cloud-invite-revoke', api, { id: invite.id, tone: 'quiet', disabled: cloud.busy })}</li>`).join('')}</ul></div>` : ''}
-    <details class="np-cloud-create" data-cloud-section="invite"><summary>メンバーを招待</summary>
-      <div class="np-cloud-detail-body">
-        <div class="np-cloud-invite-form">${field('メールアドレス', 'cloud-invite-email', 'email', `autocomplete="off" maxlength="254"${cloud.busy ? ' disabled' : ''}`)}
-          <label class="field"><span>権限</span><select name="cloud-invite-role"${cloud.busy ? ' disabled' : ''}>${roleOptions(cloud,escape)}</select></label></div>
-        <p class="np-cloud-copy">相手にこの公開ページを案内してください。招待先と同じ確認済みメールアドレスでサインインすると、店舗が表示されます。</p>
-        <div class="np-cloud-buttons">${button('招待を登録', 'cloud-invite', api, { glyph:'plus', disabled:cloud.busy })}</div>
-      </div>
-    </details>
-  </section>`;
-}
-
 function accountPanel(cloud, api) {
   const { escape, icon } = api;
   const user = cloud.user;
@@ -232,7 +165,10 @@ function accountPanel(cloud, api) {
   ${mfaAccountPanel(cloud,api)}
   ${storePreparation(cloud, api)}
   ${verified === false ? '' : storeChooser(cloud, api)}
-  ${membersPanel(cloud, api)}
+  ${cloud.store?.role==='admin'&&verified!==false&&!cloud.coldOffline?`<section class="np-cloud-card">
+    ${heading('users','役職・権限',api)}
+    ${button('スタッフと権限を開く','role-policy',api,{glyph:'chevron-right',disabled:cloud.busy})}
+  </section>`:''}
   <div class="np-cloud-buttons">${button('デモを開く', 'cloud-demo', api, { glyph: 'arrow-left', tone: 'quiet' })}</div>`;
 }
 

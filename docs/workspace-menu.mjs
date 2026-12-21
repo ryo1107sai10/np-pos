@@ -22,6 +22,7 @@ export function renderWorkspaceMenu({pages, page, ready, isOpen, hasTables, stor
   ] : [];
   const account = [
     ...(showOverview ? [{group:'分析・レポート',title:'複数店舗の営業状況',glyph:'chart',action:'cloud-overview'}] : []),
+    {group:'アカウント', title:'役職・権限', glyph:'users', action:'role-policy', aliases:'権限管理 スタッフ招待 独自役職'},
     {group:'アカウント', title:'店舗グループ', glyph:'users', action:'cloud-groups'},
     {group:'アカウント', title:'店舗・アカウント', glyph:'user', action:'cloud-open'},
     {group:'アカウント', title:'この端末の画面ロック', glyph:'settings', action:'device-lock-settings'},
@@ -32,8 +33,8 @@ export function renderWorkspaceMenu({pages, page, ready, isOpen, hasTables, stor
   const keywords=String(query).normalize('NFKC').toLocaleLowerCase('ja').trim().split(/\s+/).filter(Boolean);
   const settingMatches=ready&&keywords.length ? storeSettingEntries({hasTables,cloud},permittedAction)
     .filter(entry=>matchesStoreSetting(entry,query)) : [];
-  const entries = [...routes,...shortcuts,...account].filter(({action}) => permittedAction(action)).filter(({title,group})=>{
-    const searchable=(title+' '+group).normalize('NFKC').toLocaleLowerCase('ja');
+  const entries = [...routes,...shortcuts,...account].filter(({action}) => permittedAction(action)).filter(({title,group,aliases=''})=>{
+    const searchable=(title+' '+group+' '+aliases).normalize('NFKC').toLocaleLowerCase('ja');
     return keywords.every(word=>searchable.includes(word));
   }).concat(settingMatches.filter(entry=>entry.group!=='other').map(entry=>({...entry,group:'店舗設定'})));
   const settingsPage=routes.find(({id})=>id==='settings');

@@ -264,11 +264,11 @@ export function renderRolePolicy(state, {escape}, draft = state.rolePolicy) {
   const custom = Object.entries(draft?.custom ?? {});
   return `<div class="np-role-settings">
     <section class="payroll-edit-section"><h3>カスタム役職</h3>
-      <p class="field-help">基本役職の範囲で操作を選べます。保存後に「店舗・アカウント」で割り当ててください。</p>
+      <p class="field-help">基本役職の範囲で操作を選べます。保存後にスタッフ一覧から割り当てられます。</p>
       <div class="ops-actions"><button class="btn btn-secondary" type="button" data-action="role-custom-add" data-id="staff">スタッフを基に追加</button>
       <button class="btn btn-secondary" type="button" data-action="role-custom-add" data-id="manager">マネージャーを基に追加</button></div>
     </section>
-    ${custom.map(([id,profile]) => `<details open class="payroll-edit-section" data-custom-role="${escape(id)}" data-base-role="${profile.base}">
+    ${custom.map(([id,profile]) => `<details class="payroll-edit-section" data-custom-role="${escape(id)}" data-base-role="${profile.base}">
       <summary>${escape(profile.label)} <small>／ ${roleLabels[profile.base]}を基に作成</small></summary>
       <label class="field"><span>役職名</span><input name="roleName-${escape(id)}" value="${escape(profile.label)}" maxlength="24" required></label>
       <fieldset class="choices"><legend>許可する操作・閲覧</legend>

@@ -541,6 +541,12 @@
   :where(html[data-theme="dark"]) .np-cloud-migration-counts > div { border-color: #405e87; }
   :where(html[data-theme="dark"]) .np-cloud-migration-counts dt { color: #b5d4ff; }
   :where(html[data-theme="dark"]) .np-cloud-migration-counts dd { color: #b5d4ff; }
+  :where(html[data-theme="dark"]) .np-members-list > header > span, :where(html[data-theme="dark"]) .np-member-source, :where(html[data-theme="dark"]) .np-member-permissions > span, :where(html[data-theme="dark"]) .np-member-identity > span, :where(html[data-theme="dark"]) .np-member-quick > span, :where(html[data-theme="dark"]) .np-member-compact > li > div > span { color: var(--np-subtle,var(--lr-muted)); }
+  :where(html[data-theme="dark"]) .np-member-card, :where(html[data-theme="dark"]) .np-member-compact > li, :where(html[data-theme="dark"]) .np-member-current, :where(html[data-theme="dark"]) .np-member-preview { background: var(--np-surface,var(--lr-surface)); }
+  :where(html[data-theme="dark"]) .np-member-role { background: var(--np-brand-soft,var(--lr-surface)); color: var(--np-brand,var(--lr-iris)); }
+  :where(html[data-theme="dark"]) .np-member-permissions li { background: var(--np-canvas,var(--lr-surface)); }
+  :where(html[data-theme="dark"]) .np-member-card > details { background: transparent; }
+  :where(html[data-theme="dark"]) .np-member-card > details > summary { color: var(--np-subtle,var(--lr-muted)); }
   /* operations-ui.css */
   :where(html[data-theme="dark"]) .ops-highlight { border-color: #795d3d; background: #3a2e20; color: #ffd69d; }
   :where(html[data-theme="dark"]) .ops-modal .field textarea, :where(html[data-theme="dark"]) .modal .field textarea[name=reason] { border-color: #405e87; background: #202b40; color: #b5d4ff; }

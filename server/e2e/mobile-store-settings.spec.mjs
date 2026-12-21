@@ -74,10 +74,13 @@ test('phone store settings prioritize daily tasks and protect backup and role to
   await role('店舗管理者');
   await drawer();
   await menu.getByRole('searchbox',{name:'機能を検索'}).fill('権限管理');
-  await expect(menu.getByRole('button',{name:'役職・権限'})).toHaveCount(0);
+  await expect(menu.getByRole('button',{name:'役職・権限'})).toBeVisible();
   await press(menu,'店舗設定');
   await expect(search).toHaveValue('権限管理');
   await press(other,'役職・権限');
+  await expect(modal.getByRole('heading',{name:'スタッフと権限'})).toBeVisible();
+  await modal.locator('[data-work-options=members-tools] > summary').click();
+  await press(modal,'独自役職・細かな権限設定');
   await expect(modal.getByRole('button',{name:'権限を保存'})).toBeVisible();
   await press(modal,'閉じる');
 
