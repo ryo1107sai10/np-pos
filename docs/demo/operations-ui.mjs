@@ -78,6 +78,7 @@ const valueLabels = {
   discountRequest: '値引き申請', discountDetails: '適用した値引き', commission: '歩合', stockMovements: '在庫の増減',
   menu: 'メニュー・プラン', cast: 'キャスト', stock: '在庫品目', tables: '卓', areas: 'エリア', tableIds: '使用卓',
   changedFields: '変更項目', customerId: '顧客ID', customerName: '顧客名',
+  bottle:'キープボトル',bottleAction:'ボトルの操作',expiresAt:'期限',unit:'単位',
   kind: '種類', category: '理由区分', destination: '相手先・移動先',
   stocktake: '棚卸', purchase: '仕入れ・入庫', loss: '廃棄・破損（ロス）', usage: '店舗消費', adjust: '数量調整', unitCost: '仕入単価',
   cashPayment:'レジ現金支払', stockPurchaseId:'入庫記録ID', voidedAt:'取消時刻',
@@ -185,7 +186,7 @@ export function renderAuditLog({entries, loading, more, failed, integrity}, {esc
   const rows = visible.map((entry) => {
     const at = new Date(entry.at);
     const date = Number.isFinite(at.getTime()) ? timestamp.format(at) : '—';
-    const label = auditLabels[entry.action] ?? entry.action;
+    const label = entry.action==='saveCustomer'&&entry.after?.bottleAction || auditLabels[entry.action] || entry.action;
     const reason = entry.action === 'settle' && entry.after?.receivable?.creditOverride ? '会計を確定' : entry.reason;
     return `<details class="ops-audit-row"><summary>
       <span class="ops-audit-header"><span class="ops-audit-action">${escape(label)}</span><span>${escape(auditTarget(entry.target))}</span></span>

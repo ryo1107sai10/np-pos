@@ -6,6 +6,8 @@ export const roleLabels = Object.freeze({
 });
 
 const common = ['floor','orders','checkout','printing','customers'];
+const bottleOperations = ['bottle-register','bottle-update','bottle-correct','bottle-discard'];
+const bottleCorrections = ['bottle-correct','bottle-discard'];
 const castRotationActions = ['rotation-board','rotation-ticket','rotation-change','rotation-transfer','rotation-more'];
 const castRotationAdjustmentActions = ['rotation-edit','rotation-remove','rotation-next'];
 export const orderWorkspaceActions = ['order-review','order-catalog','order-editor','order-quantity','order-more-products'];
@@ -49,8 +51,8 @@ const groups = {
     title:'顧客管理', detail:'来店時の顧客選択、顧客情報と履歴の閲覧・登録',
     commands:['setTicketCustomer','setTicketCompanion','saveCustomer','recoverReceivable'],
     actions:['ticket-customer','ticket-companions','save-ticket-companion','customer-new','customer-detail','customer-edit','customer-visit',
-      'customer-anniversary-add','customer-anniversary-remove'],
-    pages:['customers'],
+      'customer-anniversary-add','customer-anniversary-remove','bottle-profile','bottle-more',...bottleOperations],
+    pages:['customers','bottles'],
   },
   inventory:{
     title:'在庫管理', detail:'在庫残高・原価・履歴の閲覧、入出庫・棚卸',
@@ -98,7 +100,8 @@ const permissions = {
   printing:groups.printing,
   customers:{...groups.customers,commands:['setTicketCustomer','setTicketCompanion','saveCustomer','recoverReceivable']},
   editCustomers:{title:'顧客情報の登録・編集',commands:['saveCustomer'],actions:['customer-new','customer-edit',
-    'customer-anniversary-add','customer-anniversary-remove']},
+    'customer-anniversary-add','customer-anniversary-remove',...bottleOperations]},
+  editBottleKeeps:{title:'キープボトルの訂正・廃棄',actions:bottleCorrections},
   inventory:{...groups.inventory,commands:[],actions:['stock-history','stock-ticket','stock-barcode-search','procurement','procurement-detail']},
   editInventory:{title:'入出庫・棚卸',commands:groups.inventory.commands,actions:['stock-adjust','stocktake','stocktake-review','stock-cancel-purchase','procurement-supplier','procurement-request','procurement-approve','procurement-cancel','procurement-receive','procurement-reverse','procurement-add-line']},
   reports:{...groups.reports,commands:['recoverReceivable'],actions:groups.reports.actions.filter((action) =>
@@ -114,7 +117,7 @@ const permissions = {
     actions:['shift-new','shift-edit','shift-remove','shift-approve','shift-batch','attendance-editor','attendance-review','attendance-break-add','attendance-break-remove',
       'attendance-staff-editor','attendance-staff-void','attendance-batch','attendance-batch-back']},
 };
-const managerOnly = new Set(['transferTickets','serviceHours','editOrders','editCastRotation','discounts','voidTickets','editCustomers','editInventory',
+const managerOnly = new Set(['transferTickets','serviceHours','editOrders','editCastRotation','discounts','voidTickets','editCustomers','editBottleKeeps','editInventory',
   'registerCash','personalSales','staffing','editStaffing','viewPayslips','viewHourlyRates','editHourlyRates']);
 export const isCustomRoleId = (value) => typeof value === 'string' && profileKey.test(value);
 export const getCustomRole = (state,id) => isCustomRoleId(id) ? state?.rolePolicy?.custom?.[id] : undefined;
@@ -187,6 +190,8 @@ function roleAllows(state, role, kind, value, profileId) {
 }
 
 export function roleAllowsCommand(state, role, command, profileId) {
+  if (command.type==='saveCustomer' && ['correct','discard'].includes(command.bottleOperation?.kind)
+    && !roleAllowsAction(state,role,'bottle-'+command.bottleOperation.kind,profileId)) return false;
   if (command.type === 'changeCastRotation' && isCastRotationAdjustment(command.mode)
     && !roleAllowsAction(state,role,'rotation-edit',profileId)) return false;
   if (['settle','beginTerminalPlan'].includes(command.type)&&command.individualCheckout
@@ -227,6 +232,8 @@ export function roleAllowsCommand(state, role, command, profileId) {
 }
 
 export function roleAllowsAction(state, role, action, profileId) {
+  if (bottleCorrections.includes(action) && role!=='admin'
+    && !(role==='manager' && activeProfile(state,role,profileId)?.allowed.includes('editBottleKeeps'))) return false;
   if (castRotationAdjustmentActions.includes(action) && (!['admin','manager'].includes(role)
     || !roleAllows(state,role,'actions','rotation-change',profileId))) return false;
   if (individualPaymentActions.includes(action)&&!['admin','manager'].includes(role)) return false;

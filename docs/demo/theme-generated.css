@@ -633,6 +633,14 @@
   :where(html[data-theme="dark"]) .np-ticket-customer-current dd { color: var(--text); }
   :where(html[data-theme="dark"]) .np-ticket-customer-detached { border-color: #5f5189; color: #d5c9ff; background: #29243d; }
   :where(html[data-theme="dark"]) .np-directory-days, :where(html[data-theme="dark"]) .np-directory-photo { border-color: #405e87; }
+  :where(html[data-theme="dark"]) .np-bottle-group > header > span, :where(html[data-theme="dark"]) .np-bottle-card dt, :where(html[data-theme="dark"]) .np-bottle-empty, :where(html[data-theme="dark"]) .np-bottle-count { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-bottle-card, :where(html[data-theme="dark"]) .np-bottle-collapsed { background: var(--np-surface,var(--panel)); color: var(--np-ink,var(--text)); }
+  :where(html[data-theme="dark"]) .np-bottle-card > header > span:first-child { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-bottle-status { color: var(--np-warning,var(--text)); }
+  :where(html[data-theme="dark"]) .np-bottle-card[data-priority='3'] .np-bottle-status { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-bottle-card dl > div { background: var(--np-raised,var(--panel)); }
+  :where(html[data-theme="dark"]) .np-bottle-options > summary { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-bottle-collapsed > summary > span { color: var(--np-subtle,var(--muted)); }
   /* print-ui.css */
   :where(html[data-theme="dark"]) .np-print-switches input { accent-color: #d5c9ff; }
   :where(html[data-theme="dark"]) .np-print-preview-frame { border-color: #405e87; background: linear-gradient(140deg, #1e304a, #1e304a); }

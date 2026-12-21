@@ -187,7 +187,8 @@ export function renderCustomerDetail(state, id, api) {
     ${customer.tags?.length ? `<div><dt>タグ</dt><dd>${customer.tags.map((tag) => escape(`#${tag}`)).join(' ')}</dd></div>` : ''}
     ${customer.memo ? `<div class="np-directory-note"><dt>メモ</dt><dd>${escape(customer.memo)}</dd></div>` : ''}</dl>
     ${anniversaries ? panel('記念日', compactHistory(anniversaries)) : ''}
-    ${panel('キープボトル', compactHistory(bottles) || empty(api, 'box', 'キープ中のボトルはありません'))}`;
+    ${panel('キープボトル', compactHistory(bottles) || empty(api, 'box', 'キープ中のボトルはありません'),
+      api.canViewBottles?action(api,'ボトルを管理','bottle-profile',id,'box'):'')}`;
   const selected=api.customerView ?? 'visits';
   const view=(name,content)=>`<section class="np-customer-view" id="np-customer-view-${name}" data-customer-panel="${name}"${name===selected ? '' : ' hidden'}>${content}</section>`;
   const history=api.liveOnly ? ''
@@ -235,7 +236,9 @@ export function renderCustomerForm(state, id, api) {
     <fieldset class="np-directory-bottle"><legend>毎年の記念日（任意）</legend><div data-anniversary-rows>
     ${(customer.anniversaries ?? []).map((entry) => renderAnniversaryRow(entry,api)).join('')}</div>
     ${action(api,'記念日を追加','customer-anniversary-add','','plus')}<p class="field-help">${customerAnniversaryLimit}件まで登録できます。</p></fieldset>
-    ${bottleFields(customer, api)}</div>`;
+    ${api.canEditBottles===false
+      ? '<p class="field-help">ボトルの登録と残量更新はボトルキープ管理から行えます。</p>'
+      : bottleFields(customer, api)}</div>`;
 }
 
 export function renderAnniversaryRow({monthDay = '', label = ''}, api) {
@@ -287,7 +290,7 @@ export function readCustomerForm(form, data) {
   const units = data.getAll('bottleUnit');
   const dates = data.getAll('bottleExpiresAt');
   const photos = [...form.querySelectorAll('[name=bottlePhoto]')];
-  customer.bottleKeeps = names.map((name,index) => ({name,quantity:Number(quantities[index]),unit:units[index],expiresAt:dates[index],
+  if(names.length)customer.bottleKeeps = names.map((name,index) => ({name,quantity:Number(quantities[index]),unit:units[index],expiresAt:dates[index],
     photo:photoValue(photos[index])})).filter(({name}) => name.trim());
   return customer;
 }
