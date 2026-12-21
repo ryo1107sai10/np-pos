@@ -7,7 +7,7 @@ test('terminal result handling stays pending after reload, fails safely, retries
  await page.locator('[name=terminalEnabled]').check();await page.locator('[name=reason]').fill('外部端末の照合を必須化');
  await page.getByRole('button',{name:'設定を保存',exact:true}).click();await expect(page.getByRole('dialog')).not.toBeVisible();
  await page.getByRole('button',{name:/A-03 空席/}).click();await page.getByRole('button',{name:'来店を確定',exact:true}).click();
- await page.getByRole('button',{name:'会計へ進む',exact:true}).click();await page.locator('[name=paymentMethod]').selectOption('card');
+ await page.getByRole('button',{name:'会計へ進む',exact:true}).click();await page.locator('#dialog').getByRole('button',{name:'カード',exact:true}).click();
  await page.getByRole('button',{name:'端末決済の確認へ',exact:true}).click();
  await expect(page.getByText('会計内訳は固定されています。',{exact:false})).toBeVisible();
  await expect(page.getByRole('button',{name:'会計を確定',exact:true})).toHaveCount(0);

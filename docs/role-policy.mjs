@@ -1,10 +1,13 @@
 import {archivedCashCommands} from './archived-cash.mjs';
-import { terminalCheckoutCommands } from './terminal-payments.mjs';
+import { openTerminalPlan, terminalCheckoutCommands } from './terminal-payments.mjs';
 export const roleLabels = Object.freeze({
   admin:'店舗管理者', manager:'マネージャー', staff:'スタッフ', cast:'キャスト', trainee:'体入',
 });
 
 const common = ['floor','orders','checkout','printing','customers'];
+const individualPaymentActions = ['payment-equal-split','individual-custom','individual-clear'];
+const paymentActions = ['checkout-method','checkout-cash-exact','checkout-split-methods','checkout-simple','checkout-return',
+  'add-payment','remove-payment',...individualPaymentActions];
 export const editableRoles = Object.freeze({
   manager:[...common,'inventory','reports','staffing'],
   staff:[...common,'inventory','reports'],
@@ -30,7 +33,7 @@ const groups = {
   checkout:{
     title:'会計の操作', detail:'会計確定、値引き、前受金、伝票取消',
     commands:['deposit','editDeposit','cancelDeposit','discount','settle','void','splitTicket','mergeTicket','partialSettleTicket',...terminalCheckoutCommands],
-    actions:['settle','auto-extension-checkout','deposit','edit-deposit','cancel-deposit','discount','void','ticket-split','ticket-merge','ticket-partial-settle','payment-add','payment-remove','payment-equal-split','individual-custom','individual-clear','terminal-attempt','terminal-result','terminal-abandon'],
+    actions:['settle','auto-extension-checkout','deposit','edit-deposit','cancel-deposit','discount','void','ticket-split','ticket-merge','ticket-partial-settle',...paymentActions,'terminal-attempt','terminal-result','terminal-abandon'],
   },
   printing:{
     title:'帳票の発行', detail:'確認伝票、レシート、領収書、延長見積書',
@@ -81,10 +84,10 @@ const permissions = {
   ticketNotes:{title:'伝票メモ',commands:['saveTicketNote'],actions:['ticket-note']},
   addOrders:{title:'注文・提供済みの登録',commands:['issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','order','serve','kitchenStage'],pages:['kitchen'],actions:['guest-orders','guest-issue','guest-revoke','guest-approve','guest-reject','guest-refresh','guest-copy','order','category','product','serve','kitchen-stage','order-line-stage','order-line-reset','order-draft-confirm','order-draft-discard']},
   editOrders:{title:'注文の訂正・取消',commands:['cancelLine','editTicketLine','setMenuSoldOut'],actions:['cancel-line','edit-ticket-line','order-line-edit','order-line-remove','menu-sold-out','menu-sold-out-change']},
-  takePayment:{title:'会計確定',commands:['settle','partialSettleTicket',...terminalCheckoutCommands],actions:['settle','ticket-partial-settle','auto-extension-checkout','payment-add','payment-remove','payment-equal-split','individual-custom','individual-clear','terminal-attempt','terminal-result','terminal-abandon']},
+  takePayment:{title:'会計確定',commands:['settle','partialSettleTicket',...terminalCheckoutCommands],actions:['settle','ticket-partial-settle','auto-extension-checkout',...paymentActions,'terminal-attempt','terminal-result','terminal-abandon']},
   deposits:{title:'前受金の登録・訂正',commands:['deposit','editDeposit','cancelDeposit'],actions:['deposit','edit-deposit','cancel-deposit']},
   discounts:{title:'値引きの登録・申請',commands:['discount'],actions:['discount']},
-  transferTickets:{title:'伝票の分割・統合',commands:['splitTicket','mergeTicket','partialSettleTicket'],actions:['ticket-split','ticket-merge','ticket-partial-settle']},
+  transferTickets:{title:'伝票の分割・統合と個別会計',commands:['splitTicket','mergeTicket','partialSettleTicket'],actions:['ticket-split','ticket-merge','ticket-partial-settle',...individualPaymentActions]},
   voidTickets:{title:'使用中の伝票取消',commands:['void'],actions:['void']},
   printing:groups.printing,
   customers:{...groups.customers,commands:['setTicketCustomer','setTicketCompanion','saveCustomer','recoverReceivable']},
@@ -178,6 +181,11 @@ function roleAllows(state, role, kind, value, profileId) {
 }
 
 export function roleAllowsCommand(state, role, command, profileId) {
+  if (['settle','beginTerminalPlan'].includes(command.type)&&command.individualCheckout
+    && !(['admin','manager'].includes(role)&&roleGroupAllowed(state,role,'transferTickets',profileId))) {
+    const plan=command.type==='settle'&&command.terminalPlanId&&state&&openTerminalPlan(state,command.ticketId);
+    if (!plan?.individualCheckout||plan.id!==command.terminalPlanId) return false;
+  }
   if ((command.type==='closeFloorBooking'||command.type==='saveFloorBooking'&&command.bookingId!==undefined)
     && !['admin','manager'].includes(role)) return false;
   if(archivedCashCommands.includes(command.type))return role==='admin'&&!profileId;
@@ -211,6 +219,7 @@ export function roleAllowsCommand(state, role, command, profileId) {
 }
 
 export function roleAllowsAction(state, role, action, profileId) {
+  if (individualPaymentActions.includes(action)&&!['admin','manager'].includes(role)) return false;
   if (['floor-booking-edit','floor-booking-close'].includes(action)&&!['admin','manager'].includes(role)) return false;
   if(['terminal-settings','terminal-reverse','menu-price-settings','menu-price-cancel','cast-rate-settings','cast-rate-cancel','cast-rate-history-more'].includes(action))return role==='admin';
   if(['customer-rank-settings','customer-cohort-csv','customer-insights-prev','customer-insights-next'].includes(action))return role==='admin';

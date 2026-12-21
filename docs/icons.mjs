@@ -38,6 +38,7 @@ const paths = {
   printer: '<path d="M6 8V3h12v5m-12 9H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2m-12-3h12v7H6v-7Zm11-3h2"/>',
   spark: '<path d="M12 2c.7 5.8 4 9.1 10 10-6 .9-9.3 4.2-10 10-.7-5.8-4-9.1-10-10 6-.9 9.3-4.2 10-10Z"/>',
   card: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18m-14 5h3"/>',
+  qr: '<path d="M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h3v3h-3zm7 0v4m-7 3h4m3 0h.01"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
 };
 export function icon(name, size = 20) {

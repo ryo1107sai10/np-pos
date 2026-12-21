@@ -18,7 +18,7 @@ test('demo split preview, independent ticket and equal payment rows',async({page
   await expect(page.getByRole('button',{name:/A-02 利用中/})).toBeVisible();
   await page.getByRole('button',{name:/A-01 利用中/}).click();
   await page.getByRole('button',{name:'会計へ進む',exact:true}).click();
-  await page.getByRole('button',{name:'均等割を支払行に入力',exact:true}).click();
+  await page.locator('#dialog .np-checkout-extra > summary').click();await page.getByRole('button',{name:'均等割を支払行に入力',exact:true}).click();
   await expect(page.locator('[name=paymentAmount]')).toHaveCount(2);
   await expect(page.locator('[name=paymentAmount]').first()).toHaveValue('6600');
   await expect(page.locator('[name=paymentAmount]').last()).toHaveValue('6600');

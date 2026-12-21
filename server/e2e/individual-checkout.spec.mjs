@@ -6,7 +6,7 @@ test('mobile individual checkout validates each payer, supports custom shares an
  await page.getByRole('button',{name:/A-03 空席/}).click();
  await page.locator('[name=guests]').fill('2');await page.getByRole('button',{name:'来店を確定',exact:true}).click();
  await page.getByRole('button',{name:'会計へ進む',exact:true}).click();
- await page.getByRole('button',{name:'均等割を支払行に入力',exact:true}).click();
+ await page.locator('#dialog .np-checkout-extra > summary').click();await page.getByRole('button',{name:'均等割を支払行に入力',exact:true}).click();
  await expect(page.locator('[name=paymentPerson]')).toHaveCount(2);
  await expect(page.locator('[name=paymentPerson]').nth(0)).toHaveValue('0');await expect(page.locator('[name=paymentPerson]').nth(1)).toHaveValue('1');
  await expect(page.getByText('全員の負担額と支払割当が一致しました。',{exact:true})).toBeVisible();

@@ -4,7 +4,7 @@ const methods={cash:'現金',card:'カード',qr:'QR決済'};
 export function renderIndividualCheckoutControls(ticket,due,draft,{yen,button}){
   if(ticket.guests<2||due<=0)return '';
   if(ticket.guests>individualCheckoutLimit)return '<p class="field-help">個別支払の割当は最大10名までです。11名以上の伝票は通常会計または既存の伝票分割をご利用ください。</p>';
-  if(!draft)return `<div class="ops-actions">${button('個別負担額を設定','individual-custom',{tone:'quiet'})}</div><p class="field-help">均等割または個別負担額を設定すると、各人の支払内訳を会計記録に保存します。</p>`;
+  if(!draft)return `<div class="ops-actions">${button('個別負担額を設定','individual-custom',{tone:'secondary'})}</div>`;
   return `<section class="individual-checkout-panel" aria-label="個別支払の負担額"><h3>個別支払の負担額（${draft.mode==='equal'?'均等割':'指定額'}）</h3><p class="form-copy">前受金充当後・決済加算前の負担額を設定し、支払行ごとにお客様を選びます。1円単位の差額も一致させ、全員分をまとめて会計確定します。</p>
     ${draft.shares.map((amount,index)=>`<label class="field"><span>${person(index)}の負担額（円）</span><input type="number" name="individualShare" min="0" max="1000000000" step="1" inputmode="numeric" value="${Number.isSafeInteger(amount)?amount:''}" required ${draft.mode==='equal'?'readonly':''}></label>`).join('')}
     <div class="ops-actions">${draft.mode==='equal'?button('個別負担額を編集','individual-custom',{tone:'quiet'}):''}${button('通常会計へ戻す（支払行を初期化）','individual-clear',{tone:'quiet'})}</div><div data-individual-preview aria-live="polite"></div></section>`;

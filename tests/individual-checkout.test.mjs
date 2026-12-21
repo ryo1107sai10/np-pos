@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {apply,createDemo,quote,summary,getSettlementPaymentFees,previewPartialRefund} from '../docs/engine.mjs';
 import {individualEqualShares,normalizeIndividualCheckout,individualReceiptBreakdown,validIndividualCheckoutSnapshot,isCurrentIndividualCheckout} from '../docs/individual-checkout.mjs';
 import {openTerminalPlan,currentAttempt,terminalPlanReady,validTerminalPaymentSnapshot} from '../docs/terminal-payments.mjs';
+import {roleAllowsAction} from '../docs/role-policy.mjs';
 import {validateSnapshot,verifyCommand} from '../server/policy.mjs';
 import {readDemoBackup,writeDemoBackup} from '../docs/demo-backup.mjs';
 
@@ -56,6 +57,23 @@ test('partial refunds preserve original attribution rather than assigning recipi
  assert.deepEqual(s.tickets[0].individualCheckout,old);assert.equal(isCurrentIndividualCheckout(s.tickets[0]),false);assert.ok(validateSnapshot(s));
 });
 
+test('recording individual shares requires the split permission while ordinary tender combinations remain available',()=>{
+ const state=fixture(2),due=quote(state,state.tickets[0].id).remaining,shares=individualEqualShares(due,2);
+ const payments=[{method:'cash',amount:shares[0]},{method:'qr',amount:shares[1]}];
+ const command=settlement(state,payments,{mode:'equal',shares,assignments:[0,1]});
+ const staff={id:'staff',label:'スタッフ',role:'staff'};
+ const profileId='role-aabbccdd-1234-4abc-8abc-123456abcdef';
+ state.rolePolicy={custom:{[profileId]:{label:'レジ担当',base:'manager',allowed:['takePayment']}}};
+ assert.throws(()=>verifyCommand('staff',command,state),{code:'forbidden'});
+ assert.throws(()=>apply(state,command,at,staff),/店舗設定/);
+ assert.throws(()=>verifyCommand('manager',command,state,profileId),{code:'forbidden'});
+ assert.equal(roleAllowsAction(state,'manager','payment-equal-split',profileId),false);
+ verifyCommand('staff',settlement(state,payments,undefined),state);
+ state.rolePolicy.custom[profileId].allowed.push('transferTickets');
+ verifyCommand('manager',command,state,profileId);
+ assert.equal(roleAllowsAction(state,'manager','payment-equal-split',profileId),true);
+});
+
 test('manual terminal workflow freezes exact payer assignment and disallows changing allocation after confirmation',()=>{
  let s=fixture(2),ticketId=s.tickets[0].id,due=quote(s,ticketId).remaining;
  s=step(s,{type:'saveTerminalPaymentControl',enabled:true,reason:'端末照合開始'});
@@ -68,7 +86,10 @@ test('manual terminal workflow freezes exact payer assignment and disallows chan
  const swapped={mode:'custom',shares:shares.slice().reverse(),assignments:[1,0]};assert.ok(normalizeIndividualCheckout(swapped,payments,due,2));
  assert.throws(()=>step(s,settlement(s,payments,swapped,{terminalPlanId:p.id}),30),/個別支払の割当/);
  assert.throws(()=>step(s,settlement(s,payments,undefined,{terminalPlanId:p.id}),30),/個別支払の割当/);
- s=step(s,settlement(s,payments,allocation,{terminalPlanId:p.id}),30);
+ const staff={id:'staff',label:'スタッフ',role:'staff'};
+ const confirmed=settlement(s,payments,allocation,{terminalPlanId:p.id});
+ verifyCommand(staff.role,confirmed,s);
+ s=apply(s,confirmed,at+30,staff);
  assert.ok(validTerminalPaymentSnapshot(s,{quote,fees:getSettlementPaymentFees}));assert.ok(validateSnapshot(s));
  const tampered=structuredClone(s);tampered.terminalPaymentPlans[0].individualCheckout=swapped;assert.equal(validTerminalPaymentSnapshot(tampered,{quote,fees:getSettlementPaymentFees}),false);
 });

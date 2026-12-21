@@ -5,7 +5,7 @@ test('mobile individual payment receipt prints an exact payer amount, paper widt
  await page.addInitScript(()=>{window.__printedReceipts=[];window.print=()=>{window.__printedReceipts.push(document.querySelector('#print-output')?.innerHTML);window.dispatchEvent(new Event('afterprint'));};});
  await page.setViewportSize({width:390,height:844});await page.goto('/#floor');
  await page.getByRole('button',{name:/A-03 空席/}).click();await page.locator('[name=guests]').fill('2');await page.getByRole('button',{name:'来店を確定',exact:true}).click();
- await page.getByRole('button',{name:'会計へ進む',exact:true}).click();await page.getByRole('button',{name:'均等割を支払行に入力',exact:true}).click();
+ await page.getByRole('button',{name:'会計へ進む',exact:true}).click();await page.locator('#dialog .np-checkout-extra > summary').click();await page.getByRole('button',{name:'均等割を支払行に入力',exact:true}).click();
  const amount=Number(await page.locator('[name=individualShare]').first().inputValue());
  await page.getByRole('button',{name:'会計を確定',exact:true}).click();await expect(page.getByRole('dialog')).not.toBeVisible();
  const receipt=async(index)=>{await page.getByRole('button',{name:'会計内訳',exact:true}).click();await page.getByRole('button',{name:`お客様 ${index} の個別支払受領書`,exact:true}).click();};

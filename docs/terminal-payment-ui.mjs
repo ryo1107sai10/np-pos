@@ -2,14 +2,11 @@ import { currentAttempt,terminalPaymentEnabled,terminalPlanReady,terminalPlanAba
 const statusNames={pending:'端末の結果確認中',confirmed:'決済成功確認済み',failed:'決済失敗（受取なし）',reversed:'外部取消確認済み'};
 export function renderTerminalPlan(plan,{escape,yen,button,isAdmin}){
   const pending=plan.attempts.some(row=>row.status==='pending');
-  const cash=plan.rows.filter(row=>row.payment.method==='cash').reduce((n,row)=>n+row.payment.amount,0);
   return `<section class="lr-panel"><h3>端末決済の結果確認</h3><p class="ops-highlight">会計内訳は固定されています。NP POSから決済端末への送信・返金は行いません。結果が不明な支払いは再試行せず端末明細を照合してください。</p>
     ${plan.rows.map((row,index)=>{const attempt=currentAttempt(plan,index),method=row.payment.method==='card'?'カード':row.payment.method==='qr'?'QR決済':'現金';
       return `<article class="np-cloud-card"><div><strong>${plan.individualCheckout?`お客様 ${plan.individualCheckout.assignments[index]+1} · `:''}${escape(row.metadata.brandName??method)}</strong><p>会計充当 ${yen(row.payment.amount)}${row.fee?` + 加算 ${yen(row.fee)}`:''}</p><div class="result-bar"><span>${method==='現金'?'受領予定額':'端末に入力する決済額'}</span><strong>${yen(row.payment.amount+row.fee)}</strong></div></div>
       ${method==='現金'?'<p class="field-help">現金は会計確定時に記帳します。</p>':`<p class="field-help">${escape(statusNames[attempt?.status]??'未処理')}${attempt?.reference?` · 参照番号 ${escape(attempt.reference)}`:''}</p><div class="ops-actions">${(!attempt||['failed','reversed'].includes(attempt.status))?button('端末処理前に記録','terminal-attempt',{id:index,tone:'secondary',disabled:pending}):''}${attempt?.status==='pending'?button('端末結果を照合','terminal-result',{id:attempt.id,tone:'primary'}):''}${attempt?.status==='confirmed'&&isAdmin?button('外部取消を照合','terminal-reverse',{id:attempt.id,tone:'quiet',disabled:pending}):''}</div>`}</article>`;
     }).join('')}
-    <div class="result-bar"><span>会計時の決済額（加算込み・前受除く）</span><strong>${yen(plan.due+plan.fee)}</strong></div>
-    ${terminalPlanReady(plan)&&cash>0?`<label class="field"><span>現金のお預かり額（任意）</span><input type="number" name="cashReceived" min="${cash}" inputmode="numeric" step="1" placeholder="${cash}"></label>`:''}
     ${terminalPlanReady(plan)?'<p class="notice">全端末取引の成功確認済みです。現金受取がある場合は受領を確認して会計を確定できます。</p>':'<p class="field-help">全端末決済の成功確認後に会計を確定できます。</p>'}
     ${terminalPlanAbandonable(plan)?button('端末確認を解除','terminal-abandon',{tone:'quiet'}):'<p class="field-help">確認中・成功済みの取引がある間、確認の解除・伝票変更・取消はできません。</p>'}</section>`;
 }

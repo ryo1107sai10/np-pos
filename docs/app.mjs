@@ -18,6 +18,7 @@ import {stocktakeBasis,stocktakeApprovalEnabled,stocktakeEntries,stocktakeReques
 import {renderStocktakeApprovals} from './stocktake-approval-ui.mjs';
 import {individualCheckoutLimit,individualEqualShares,normalizeIndividualCheckout} from './individual-checkout.mjs';
 import {renderIndividualCheckoutControls,renderPersonSelector,readIndividualShares,individualDraftRequest,renderIndividualPreview,renderIndividualReceipt} from './individual-checkout-ui.mjs';
+import {renderCheckoutTotal,renderCheckoutMethodPicker,renderCheckoutCash} from './checkout-ui.mjs';
 import {terminalPaymentEnabled,openTerminalPlan,getTerminalPlan,terminalPlanReady,planPayments} from './terminal-payments.mjs';
 import {renderTerminalPlan,renderTerminalResult,renderTerminalSettings,renderTerminalReceipt} from './terminal-payment-ui.mjs';
 import {refundApprovalEnabled,refundApprovalEntry,approvalStatus,refundApprovalLabel} from './refund-approval.mjs';
@@ -652,7 +653,7 @@ function demoActor() {
 
 const offlineWorkspaceActions = new Set([
   'dismiss','navigate','open-workspace-menu','close-workspace-menu','floor-view','layout-view-area','table','filter','hide-detail','open','seat','order',
-  'move','extend','settle','depart','serve','receipt','payment-equal-split','individual-custom','individual-clear','category','product','order-line-stage','order-line-edit',
+  'move','extend','settle','depart','serve','receipt','payment-equal-split','individual-custom','individual-clear','checkout-method','checkout-cash-exact','checkout-split-methods','checkout-simple','checkout-return','category','product','order-line-stage','order-line-edit',
   'order-line-remove','order-line-reset','order-draft-confirm','order-draft-discard','add-payment','remove-payment','cloud-sync-review','cloud-sync-retry',
   'cloud-sync-discard','cloud-sync-close','visit-end-focus','close','open-ticket','seat-guest-primary','seat-guest-remove',
   'rotation-board','rotation-ticket','rotation-change','rotation-transfer',
@@ -664,6 +665,7 @@ const scopedCloudActions=new Set(['cloud-open','cloud-refresh','cloud-select-sto
 const scopedActionCommand=Object.freeze({
   open:'open',seat:'seat',move:'move',order:'order',category:'order',product:'order','order-line-stage':'order','order-line-edit':'order','order-line-remove':'order','order-line-reset':'order','order-draft-confirm':'order','order-draft-discard':'order',
   extend:'extend','extend-overdue':'extendOverdue',deposit:'deposit',settle:'settle','payment-equal-split':'settle','individual-custom':'settle','individual-clear':'settle','add-payment':'settle','remove-payment':'settle',
+  'checkout-method':'settle','checkout-cash-exact':'settle','checkout-split-methods':'settle','checkout-simple':'settle','checkout-return':'settle',
   depart:'depart',close:'close','auto-extension-pause':'pauseVisitAutoExtension','auto-extension-checkout':'pauseVisitAutoExtension','auto-extension-resume':'resumeVisitAutoExtension','table-auto-extension':'setTableAutoExtension','ticket-note':'saveTicketNote',serve:'serve','kitchen-stage':'kitchenStage',
   'record-cash':'recordCashMovement','edit-cash-movement':'editCashMovement','void-cash-movement':'voidCashMovement','print-document':'issuePrintDocument','print-history-result':'recordPrintResult',
   'edit-ticket-line':'editTicketLine','cancel-line':'cancelLine','cancel-ticket-extension':'cancelTicketExtension','ticket-end':'adjustTicketEnd','ticket-set-time':'adjustTicketEnd','ticket-guests':'adjustTicketGuests',
@@ -1086,7 +1088,7 @@ function renderFloorCastDuty(people) {
     ${people.length ? escape(people.map(({name}) => name).join('、')) : '勤務条件を満たすキャストがいません。'}</span>`;
 }
 
-function totalRows(q, { settlement = false, large = false } = {}) {
+function totalRows(q, { settlement = false, large = false, balanceLabel='未収額' } = {}) {
   const tax = q.priceMode === 'serviceInclusive' ? 'うち消費税（サービス料に含む）' : q.priceMode === 'inclusive' ? 'うち消費税' : '消費税';
   const taxLabel = q.cardFee ? `${tax}（加算前）` : q.taxBreakdown.length === 1 ? `${tax}（${q.taxBreakdown[0].rate / 100}%）` : tax;
   const settlementFee = (q.cardFee ?? 0) - (q.depositFee ?? 0);
@@ -1102,7 +1104,7 @@ function totalRows(q, { settlement = false, large = false } = {}) {
     <div class="total"><dt>${settlement ? '合計' : '合計（税込）'}</dt><dd class="money">${yen(q.total)}</dd></div>
     ${q.deposit ? `<div><dt>${q.depositFee ? '受領済みの前受金' : '前受金'}</dt><dd class="money">−${yen(q.deposit)}</dd></div>` : ''}
     ${settlement && q.paid ? `<div><dt>会計時のお支払い</dt><dd class="money">${yen(q.paid)}</dd></div>` : ''}
-    ${(!settlement && (large || q.deposit)) ? `<div class="balance"><dt>未収額</dt><dd class="money">${yen(q.remaining)}</dd></div>` : ''}
+    ${(!settlement && (large || q.deposit)) ? `<div class="balance"><dt>${balanceLabel}</dt><dd class="money">${yen(q.remaining)}</dd></div>` : ''}
   </dl>`;
 }
 
@@ -2396,6 +2398,7 @@ async function commit(command, message, after, {fromFloor = false} = {}) {
     committing = false;
     if (submit?.isConnected) {
       if (['settled-ticket-payment','archive-tender-correct'].includes(modal?.type)) refreshPaymentCorrection();
+      else if(activeModal?.type==='settle')updatePaymentNote();
       else if (hasTicketCustomerEditor()) syncTicketCustomerSubmit();
       else if(activeModal?.type==='order')updateOrderDraftBanner();
       else submit.disabled = false;
@@ -3937,7 +3940,8 @@ function paintDialog(layoutFileInput) {
     case 'ticket-partial-settle': {
       const mode=modal.type==='ticket-partial-settle'?'partial':modal.type==='ticket-split'?'split':'merge';
       const result=renderTicketTransfer(state,ticket,mode,{escape,yen,label,reason:operationReason({title:'操作理由'})});
-      present(mode==='partial'?'同卓先行会計':mode==='split'?'伝票を分割':'伝票を統合',headline+result.body,result.available?(mode==='partial'?'先行会計・退店を確定':mode==='split'?'分割を確定':'統合を確定'):null,{style:'modal-wide individual-checkout-dialog'});
+      present(mode==='partial'?'同卓先行会計':mode==='split'?'伝票を分割':'伝票を統合',headline+result.body+checkoutReturnButton(),
+        result.available?(mode==='partial'?'先行会計・退店を確定':mode==='split'?'分割を確定':'統合を確定'):null,{style:'modal-wide individual-checkout-dialog'});
       refreshTicketTransfer();
       return;
     }
@@ -4024,7 +4028,7 @@ function paintDialog(layoutFileInput) {
     case 'discount':
       present('値引きを設定',headline + renderDiscountForm({ticket,subtotal:getTicketDiscountableSubtotal(q),priceMode:q.priceMode,
         limit:getManagerDiscountLimit(state),role:currentRole(),reasonCodes:discountReasonCodes,
-        defaultPersonalMode:getCalculationSettings(state).personalSalesDiscountMode},{escape,yen}),
+        defaultPersonalMode:getCalculationSettings(state).personalSalesDiscountMode},{escape,yen}) + checkoutReturnButton(),
       currentRole() === 'manager' ? '値引きを保存・申請' : '値引きを確定',{style:'ops-modal'});
       return;
     case 'discount-review':
@@ -4053,17 +4057,41 @@ function paintDialog(layoutFileInput) {
     }
     case 'terminal-abandon':
       present('端末決済の確認を解除','<p class="form-copy">確認中・成功済みの外部取引がない場合のみ解除できます。未確定の会計内訳を編集可能にします。</p>'+operationReason({title:'解除理由'}),'確認を解除する');return;
-    case 'settle':
-      { const plan=openTerminalPlan(state,id);if(plan){present('お会計・端末決済確認',headline+renderTerminalPlan(plan,{escape,yen,button,isAdmin:currentRole()==='admin'}),terminalPlanReady(plan)?'会計を確定':null,{style:'individual-checkout-dialog'});return;} }
-      present('お会計',`${headline}${isVisitAutoExtensionPaused(ticket) ? renderVisitAutoExtensionPaused({icon}) : ''}${totalRows(q,{large:true})}${terminalPaymentEnabled(state)?'<p class="ops-highlight">カード・QRを選ぶ場合は、端末の処理を開始する前に会計内訳を確定し、成功結果を照合します。</p>':''}${renderEqualSplitHint(q.remaining,ticket.guests,{yen,button})}${renderIndividualCheckoutControls(ticket,q.remaining,modal.individualCheckout,{yen,button})}${q.remaining > 0 ? `<p class="form-copy payment-copy">${getCardFeeSettings(state).enabled || getCardFeeSettings(state).brands?.some(({enabled})=>enabled)
-        ? '加算前の支払額を入力します。外部端末には表示された決済額を入力してください。'
-        : 'カード・QRは、外部端末で受け取った金額を記録します。'}</p><div id="payment-rows">${modal.payments.map(renderPayment).join('')}</div>${button('支払方法を追加','add-payment',{glyph:'plus',tone:'quiet'})}
-        <div id="payment-note" class="result-bar" aria-live="polite"></div><div id="cash-tender" hidden>
-          ${label('現金のお預かり額（任意）',`<input name="cashReceived" type="number" min="1" max="${cashEntryMaximum}" step="1" inputmode="numeric" placeholder="お客様から受け取った現金" aria-describedby="cash-tender-change" disabled>`)}
-          <div id="cash-tender-change" class="result-bar" aria-live="polite"><span>お釣り</span><strong>—</strong></div>
-        </div><div id="card-fee-preview" class="card-fee-preview" aria-live="polite" hidden></div>` : `<p class="form-copy payment-copy">前受金で全額を充当しました。会計を確定できます。</p>`}`,'会計を確定',{style:'individual-checkout-dialog'});
-      if (q.remaining > 0) updatePaymentNote();
+    case 'settle': {
+      if(ticket?.status!=='open'||ticket.discountRequest){
+        present('お会計','<p class="form-copy">伝票が更新されました。会計を開き直してください。</p>',null,{style:'np-checkout-dialog'});return;
+      }
+      const context=`<span class="np-checkout-context">${escape(titles(ticket))} · ${ticket.guests}名${customerName?` · ${escape(customerName)}`:''}</span>`;
+      const plan=openTerminalPlan(state,id);
+      if(plan){
+        const ready=terminalPlanReady(plan);
+        present('お会計・端末決済確認',renderCheckoutTotal({due:plan.due,fee:plan.fee,deposit:q.deposit,context},yen)
+          +(ready&&getCashPaymentAmount(planPayments(plan))>0?renderCheckoutCash(modal.cashReceived,{escape,button}):'')
+          +renderTerminalPlan(plan,{escape,yen,button,isAdmin:currentRole()==='admin'}),
+        ready?'会計を確定':null,{style:'individual-checkout-dialog np-checkout-dialog'});
+        updatePaymentNote();
+        return;
+      }
+      const split=modal.splitPayments||modal.individualCheckout;
+      const paymentRows=q.remaining>0?`${split?`<section class="np-checkout-split" aria-label="支払内訳">
+        ${modal.individualCheckout?renderIndividualCheckoutControls(ticket,q.remaining,modal.individualCheckout,{yen,button}):''}
+        <div id="payment-rows">${modal.payments.map((entry,index)=>renderPayment(entry,index)).join('')}</div>
+        <div class="ops-actions">${button('支払方法を追加','add-payment',{glyph:'plus',tone:'secondary'})}
+          ${modal.individualCheckout?'':button('支払いを1件に戻す','checkout-simple',{tone:'quiet'})}</div></section>`
+        :renderCheckoutMethodPicker(modal.payments[0].method,{button})
+          +`<div id="payment-rows">${renderPayment(modal.payments[0],0,true)}</div>`}
+        ${renderCheckoutCash(modal.cashReceived,{escape,button})}
+        <div id="payment-note" class="result-bar" aria-live="polite" hidden></div>
+        <div id="card-fee-preview" class="card-fee-preview" aria-live="polite" hidden></div>
+        <p class="np-checkout-helper" data-checkout-terminal-note hidden></p>`
+        :'<p class="np-checkout-helper">追加のお支払いはありません。会計を確定できます。</p>';
+      present('お会計',renderCheckoutTotal({due:q.remaining,deposit:q.deposit,context},yen)+paymentRows
+        +`<details class="np-checkout-details"><summary>金額の内訳${icon('chevron-down',16)}</summary>${totalRows(q,{large:true,balanceLabel:'今回のお支払い額（加算前）'})}</details>`
+        +(isVisitAutoExtensionPaused(ticket)?renderVisitAutoExtensionPaused({icon}):'')+renderCheckoutOther(ticket,q),
+      '会計を確定',{style:'individual-checkout-dialog np-checkout-dialog'});
+      updatePaymentNote();
       return;
+    }
     case 'depart':
       present('退店を確定',`${headline}<p class="form-copy">${escape(titles(ticket))}を空席に戻します。確定済みの伝票は営業レポートから確認できます。</p>`,'退店・卓を解放');
       return;
@@ -5251,8 +5279,30 @@ function renderCalculationSettings() {
       ${operationReason({title:'計算設定の変更・予約理由'})}<section class="payroll-edit-section"><h3>適用日と変更履歴</h3><p class="field-help">初期値は記録開始時の設定です。過去の伝票はそれぞれ保存した元の計算条件を使います。予約を変更するには同じ適用日で新たに設定を保存します。</p>${cloudState.liveScope?.omittedFields?.includes('settings.rule-history')?'<p class="notice">適用中の版のみ表示しています。過去と予約は料金・歩合設定の個別閲覧で確認できます。</p>':''}${historyRows||'<p class="field-help">まだ適用日付きの記録がありません。</p>'}</section>`;
 }
 
-function renderPayment(entry,index) {
-  return `<div class="payment-row">${label('支払方法',methodSelect('paymentMethod',entry.method))}${label('金額（円）',`<input type="number" name="paymentAmount" min="0" step="1" value="${entry.amount}" inputmode="numeric" required>`)}${modal.payments.length>1 ? `<button type="button" class="icon-btn" aria-label="支払い行を削除" data-action="remove-payment" data-id="${index}">${icon('x',16)}</button>` : ''}${renderPersonSelector(modal.individualCheckout,entry)}<div class="payment-brand-fields" data-payment-brand-fields>${renderPaymentBrandFields(entry)}</div></div>`;
+function checkoutReturnButton(){
+  return modal.checkoutReturn?button('お会計に戻る','checkout-return',{id:modal.ticketId,tone:'quiet'}):'';
+}
+
+function renderCheckoutOther(ticket,q){
+  const ticketActions=(ticket.coupon?'':button('値引き','discount',{id:ticket.id,tone:'secondary'}))
+    +button('伝票分割','ticket-split',{id:ticket.id,tone:'secondary'})
+    +(ticket.guests>1?button('同卓先行会計','ticket-partial-settle',{id:ticket.id,tone:'secondary'}):'');
+  const mixed=!modal.splitPayments&&!modal.individualCheckout&&q.remaining>0
+    ? button('複数の方法で支払う','checkout-split-methods',{tone:'secondary'}):'';
+  const individual=!modal.individualCheckout&&permittedAction('payment-equal-split')&&q.remaining>0
+    ? renderEqualSplitHint(q.remaining,ticket.guests,{yen,button})+renderIndividualCheckoutControls(ticket,q.remaining,null,{yen,button}):'';
+  return ticketActions||mixed||individual?`<details class="np-checkout-extra"><summary>その他${icon('chevron-down',16)}</summary><div>
+    ${ticketActions||mixed?`<div class="ops-actions">${ticketActions}${mixed}</div>`:''}${individual}</div></details>`:'';
+}
+
+function renderPayment(entry,index,simple=false) {
+  const fields=`<div class="payment-brand-fields" data-payment-brand-fields>${renderPaymentBrandFields(entry)}</div>`;
+  if(simple)return `<div class="payment-row np-checkout-one-payment">
+    <input type="hidden" name="paymentMethod" value="${escape(entry.method)}"><input type="hidden" name="paymentAmount" value="${entry.amount}">${fields}</div>`;
+  return `<div class="payment-row">${label('支払方法',methodSelect('paymentMethod',entry.method))}
+    ${label('会計に充当する額（円）',`<input type="number" name="paymentAmount" min="0" step="1" value="${entry.amount}" inputmode="numeric" required>`)}
+    ${modal.payments.length>1?button('','remove-payment',{id:index,glyph:'x',cls:'icon-btn',data:'aria-label="支払い行を削除"'}):''}
+    ${renderPersonSelector(modal.individualCheckout,entry)}${fields}</div>`;
 }
 
 function currentPayments() {
@@ -5343,63 +5393,88 @@ function updateSettledContentsPreview(form) {
   } catch (error) { modal.previewSettledTotal = null; display.textContent = error.message; }
 }
 
+function updateCheckoutCash(amount){
+  const panel=dialog.querySelector('#cash-tender');
+  if(!panel)return true;
+  const input=panel.querySelector('[name=cashReceived]'),output=panel.querySelector('#cash-tender-change');
+  panel.hidden=amount<=0;
+  input.disabled=panel.hidden;
+  if(panel.hidden){input.value='';return true;}
+  panel.dataset.cashAmount=String(amount);
+  const exact=panel.querySelector('[data-action=checkout-cash-exact]');
+  if(exact)exact.disabled=amount>cashEntryMaximum;
+  panel.querySelector('[data-checkout-cash-due]').textContent=yen(amount);
+  input.placeholder=String(amount);
+  const empty=input.value===''&&!input.validity.badInput;
+  const received=empty?amount:input.valueAsNumber;
+  const valid=Number.isSafeInteger(received)&&received>0&&(empty||received<=cashEntryMaximum);
+  const shortage=valid&&received<amount;
+  output.querySelector('span').textContent=shortage?'現金の不足額':'お釣り';
+  output.querySelector('strong').textContent=valid?yen(Math.abs(received-amount)):'—';
+  output.classList.toggle('result-warn',shortage||!valid);
+  return empty||valid&&!shortage;
+}
+
 function updatePaymentNote() {
-  const note = dialog.querySelector('#payment-note');
-  if (!note) return;
-  const payments = currentPayments();
+  if(modal?.type!=='settle')return;
   const checkoutButton=dialog.querySelector('#submit-dialog');
-  if(checkoutButton&&terminalPaymentEnabled(state))checkoutButton.textContent=payments.some(row=>['card','qr'].includes(row.method)&&row.amount>0)?'端末決済の確認へ':'会計を確定';
-  const left = quote(state,modal.ticketId).remaining - payments.reduce((sum,entry)=>sum+entry.amount,0);
-  note.innerHTML = left === 0 ? `<span>${icon('check',16)}支払額が一致しています</span><strong>差額 ${yen(0)}</strong>` : `<span>${left>0?'未充当の金額':'超過した金額'}</span><strong>${yen(Math.abs(left))}</strong>`;
-  note.classList.toggle('result-warn',left!==0);
-  const cashPanel = dialog.querySelector('#cash-tender');
-  const cashReceived = cashPanel.querySelector('[name=cashReceived]');
-  const cashChange = cashPanel.querySelector('#cash-tender-change');
-  const cashApplied = getCashPaymentAmount(payments);
-  cashPanel.hidden = cashApplied <= 0;
-  cashReceived.disabled = cashPanel.hidden;
-  if (cashPanel.hidden) cashReceived.value = '';
-  const received = cashReceived.valueAsNumber;
-  const difference = received - cashApplied;
-  const validTender = cashReceived.validity.valid && Number.isFinite(difference);
-  cashChange.querySelector('span').textContent = validTender && difference < 0 ? '現金の不足額' : 'お釣り';
-  cashChange.querySelector('strong').textContent = validTender ? yen(Math.abs(difference)) : '—';
-  cashChange.classList.toggle('result-warn', validTender && difference < 0);
-  const cardPreview = dialog.querySelector('#card-fee-preview');
-  let breakdown;
-  try {
-    breakdown = getSettlementPaymentFees(state,payments);
-  } catch (error) {
-    if (cardPreview) {
-      cardPreview.hidden = false;
-      cardPreview.textContent = error.message;
-    }
-    if(modal.individualCheckout&&checkoutButton)checkoutButton.disabled=true;
+  if(!checkoutButton)return;
+  const plan=openTerminalPlan(state,modal.ticketId);
+  const note=dialog.querySelector('#payment-note');
+  if(!note){
+    const validCash=plan?updateCheckoutCash(getCashPaymentAmount(planPayments(plan))):true;
+    checkoutButton.disabled=committing||!validCash;
     return;
   }
-  const {metadata,fees,total:fee} = breakdown;
-  if (cardPreview) {
-    cardPreview.hidden = fee <= 0;
-    const isBranded = metadata.some(({brandId},index)=>brandId && fees[index] > 0);
-    const externalPayments = payments.filter(({method,amount})=>['card','qr'].includes(method) && amount > 0);
-    cardPreview.innerHTML = fee > 0 ? `<dl><div><dt>${isBranded ? '決済加算（税込）' : 'カード会計加算（税込）'}</dt><dd>${yen(fee)}</dd></div>
-      ${payments.map(({method,amount},index)=>['card','qr'].includes(method) && amount > 0
-        ? `<div><dt>${escape(metadata[index].brandName || tenderMethods[method])}端末の決済額${externalPayments.length > 1 ? `（${index + 1}行目）` : ''}</dt>
-        <dd${method === 'card' ? ' data-card-charge' : ''}>${yen(amount + fees[index])}</dd></div>` : '').join('')}
-      <div><dt>会計合計（税込）</dt><dd>${yen(quote(state,modal.ticketId).total + fee)}</dd></div></dl>` : '';
+  const payments=currentPayments(),due=quote(state,modal.ticketId).remaining;
+  const left=due-payments.reduce((sum,entry)=>sum+entry.amount,0);
+  const cashApplied=getCashPaymentAmount(payments);
+  const external=payments.filter(row=>['card','qr'].includes(row.method)&&row.amount>0);
+  const useTerminal=terminalPaymentEnabled(state)&&external.length>0;
+  checkoutButton.textContent=useTerminal?'端末決済の確認へ':'会計を確定';
+  const validCash=updateCheckoutCash(useTerminal?0:cashApplied);
+  note.hidden=left===0;
+  note.innerHTML=left===0?'':`<span>${left>0?'未充当の金額':'超過した金額'}</span><strong>${yen(Math.abs(left))}</strong>`;
+  note.classList.toggle('result-warn',left!==0);
+  const terminalNote=dialog.querySelector('[data-checkout-terminal-note]');
+  terminalNote.hidden=external.length===0;
+  terminalNote.textContent=useTerminal?'外部端末を操作する前に、決済結果の確認へ進みます。':'外部端末での決済を確認してから会計を確定してください。';
+  for(const control of dialog.querySelectorAll('[data-action=checkout-method]')){
+    control.setAttribute('aria-pressed',String(control.dataset.id===payments[0]?.method));
   }
+  const cardPreview=dialog.querySelector('#card-fee-preview');
+  const total=dialog.querySelector('[data-checkout-total]'),feeLabel=dialog.querySelector('[data-checkout-fee]');
+  let breakdown;
+  try{breakdown=getSettlementPaymentFees(state,payments);}
+  catch(error){
+    cardPreview.hidden=false;
+    cardPreview.textContent=error.message;
+    total.textContent=yen(due);
+    feeLabel.hidden=true;
+    checkoutButton.disabled=true;
+    return;
+  }
+  const {metadata,fees,total:fee}=breakdown;
+  const totalLabel=yen(due+fee);
+  if(total.textContent!==totalLabel)total.textContent=totalLabel;
+  feeLabel.hidden=fee<=0;
+  feeLabel.textContent=`決済加算 ${yen(fee)} 込み`;
+  cardPreview.hidden=fee<=0&&!(external.length&&payments.length>1);
+  cardPreview.innerHTML=cardPreview.hidden?'':`<dl>${payments.map(({method,amount},index)=>['card','qr'].includes(method)&&amount>0
+    ? `<div><dt>${escape(metadata[index].brandName||tenderMethods[method])}端末の決済額${external.length>1?`（${index+1}行目）`:''}</dt>
+      <dd${method==='card'?' data-card-charge':''}>${yen(amount+fees[index])}</dd></div>`:'').join('')}</dl>`;
   const individualPreview=dialog.querySelector('[data-individual-preview]');
+  let validIndividual=true;
   if(individualPreview&&modal.individualCheckout){
-    const positive=payments.filter(row=>row.amount>0),request=individualDraftRequest(dialog,modal.individualCheckout,positive),ticket=state.tickets.find(row=>row.id===modal.ticketId);
-    const due=quote(state,modal.ticketId).remaining;
+    const positive=payments.filter(row=>row.amount>0);
+    const request=individualDraftRequest(dialog,modal.individualCheckout,positive);
+    const ticket=state.tickets.find(row=>row.id===modal.ticketId);
     const positiveFees=fees.filter((_,index)=>payments[index].amount>0);
     individualPreview.innerHTML=renderIndividualPreview(request,positive,due,ticket.guests,positiveFees,{escape,yen});
-    if(checkoutButton){
-      try{normalizeIndividualCheckout(request,positive,due,ticket.guests);checkoutButton.disabled=false;}
-      catch{checkoutButton.disabled=true;}
-    }
+    try{normalizeIndividualCheckout(request,positive,due,ticket.guests);}catch{validIndividual=false;}
   }
-
+  const invalidRows=Boolean(dialog.querySelector('#payment-rows input:invalid'));
+  checkoutButton.disabled=committing||left!==0||!validCash||!validIndividual||invalidRows;
 }
 
 function reviseProduct() {
@@ -5474,10 +5549,13 @@ async function confirmDraftBeforeCheckout(ticketId){
   if(!orderDraftStore.discard(scope,visit)){toast('端末の下書きの保存状態を確認できません。先に注文画面で下書きを確認してください。',{error:true});return false;}
   return true;
 }
-async function openSettlement(ticketId) {
+async function openSettlement(ticketId,method='cash') {
   const storeId=cloudState.store?.id;
-  if(!await confirmDraftBeforeCheckout(ticketId)||isDeviceLocked()||cloudState.store?.id!==storeId||!state.tickets.some(row=>row.id===ticketId&&row.status==='open'))return;
-  openDialog('settle',{ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]});
+  const entry=dialog.open?modal:null;
+  if(!permittedAction('settle')||!await confirmDraftBeforeCheckout(ticketId)||!permittedAction('settle')||cloudState.store?.id!==storeId
+    ||(entry?modal!==entry||!dialog.open:dialog.open)
+    ||!state.tickets.some(row=>row.id===ticketId&&row.status==='open'&&!row.discountRequest))return;
+  openDialog('settle',{ticketId,payments:[{method,amount:quote(state,ticketId).remaining}]});
 }
 
 async function commitTerminalPayment(command,message,ticketId){
@@ -5529,22 +5607,23 @@ async function changeVisitAutoExtension(ticketId, source) {
 
 function modalFromAction(target) {
   const {action,id} = target.dataset;
+  const checkoutReturn=modal?.type==='settle'&&modal.ticketId===id?{method:currentPayments()[0]?.method??'cash'}:null;
   if(cloudState.liveScope&&['customer-detail','customer-edit'].includes(action)){void openScopedCustomerDialog(action,id);return;}
   if (['customer-new','customer-import'].includes(action)) openDialog(action);
   if (['customer-detail','customer-edit','customer-merge','customer-link'].includes(action)) openDialog(action,{customerId:id});
   if (action === 'ticket-partial-settle') {
     const scope = JSON.stringify(activeOrderDraftScope());
-    const menu = modal?.type === 'ticket-more' && modal.ticketId === id ? modal : null;
+    const menu = ['ticket-more','settle'].includes(modal?.type)&&modal.ticketId===id?modal:null;
     void confirmDraftBeforeCheckout(id).then(ok=>{
       const sameEntry = menu ? dialog.open && modal===menu : !dialog.open;
       if (ok && sameEntry && !committing && !isDeviceLocked() && permittedAction(action) &&
           scope===JSON.stringify(activeOrderDraftScope()) && state.tickets.some(row=>row.id===id&&row.status==='open')) {
-        openDialog(action,{ticketId:id});
+        openDialog(action,{ticketId:id,checkoutReturn});
       }
     });
     return;
   }
-  if (['move','extend','deposit','discount','depart','receipt','seat-history','cancel-settlement','personal-sales-adjustment','ticket-split','ticket-merge'].includes(action)) openDialog(action,{ticketId:id});
+  if (['move','extend','deposit','discount','depart','receipt','seat-history','cancel-settlement','personal-sales-adjustment','ticket-split','ticket-merge'].includes(action)) openDialog(action,{ticketId:id,checkoutReturn});
   if (action === 'reopen-ticket') openDialog(action,{ticketId:id,cancellationId:target.dataset.cancellationId});
   if (action === 'extend-overdue' && state.bulkExtensionEnabled !== false && state.tickets.some((ticket) => ticket.id === id && ticket.status === 'open')) {
     openDialog(action,{ticketId:id});
@@ -6832,15 +6911,59 @@ function clickAction(target) {
     dialog.querySelector('#order-products .product')?.focus();
     return;
   }
-  if(['payment-equal-split','individual-custom','individual-clear'].includes(action)&&modal?.type==='settle'&&!openTerminalPlan(state,modal.ticketId)){
-    const ticket=state.tickets.find(row=>row.id===modal.ticketId),due=quote(state,ticket.id).remaining;
-    if(action==='individual-clear'){delete modal.individualCheckout;modal.payments=[{method:'cash',amount:due}];paintDialog();return;}
-    if(ticket.guests<2||ticket.guests>individualCheckoutLimit||due<=0)return;
-    if(action==='individual-custom'&&modal.individualCheckout){modal.payments=currentPayments();modal.individualCheckout={mode:'custom',shares:readIndividualShares(dialog,modal.individualCheckout)};}
-    else {const shares=individualEqualShares(due,ticket.guests);modal.individualCheckout={mode:action==='individual-custom'?'custom':'equal',shares};modal.payments=shares.map((amount,personIndex)=>({method:'cash',amount,personIndex})).filter(row=>row.amount>0);}
-    paintDialog();return;
+  if(action==='checkout-return'&&modal?.checkoutReturn){
+    void openSettlement(modal.ticketId,modal.checkoutReturn.method);return;
   }
-  if (action==='add-payment' || action==='remove-payment') {
+  if(action==='checkout-cash-exact'&&modal?.type==='settle'){
+    const panel=dialog.querySelector('#cash-tender');
+    if(!panel||panel.hidden)return;
+    const input=panel.querySelector('[name=cashReceived]');
+    const amount=Number(panel.dataset.cashAmount);
+    if(Number.isSafeInteger(amount)&&amount>0&&amount<=cashEntryMaximum)input.value=String(amount);
+    updatePaymentNote();return;
+  }
+  if(action==='checkout-method'&&modal?.type==='settle'&&!modal.splitPayments&&!modal.individualCheckout&&Object.hasOwn(tenderMethods,id)){
+    const row=dialog.querySelector('.np-checkout-one-payment');
+    if(!row||row.querySelector('[name=paymentMethod]').value===id)return;
+    const payment={method:id,amount:quote(state,modal.ticketId).remaining};
+    modal.payments=[payment];
+    row.outerHTML=renderPayment(payment,0,true);
+    updatePaymentNote();return;
+  }
+  if(['checkout-split-methods','checkout-simple','payment-equal-split','individual-custom','individual-clear'].includes(action)
+    &&modal?.type==='settle'&&!openTerminalPlan(state,modal.ticketId)){
+    const ticket=state.tickets.find(row=>row.id===modal.ticketId&&row.status==='open');
+    if(!ticket)return;
+    const due=quote(state,ticket.id).remaining;
+    if(due<=0)return;
+    modal.payments=currentPayments();
+    modal.cashReceived=dialog.querySelector('[name=cashReceived]')?.value;
+    if(action==='checkout-split-methods'){
+      const method=modal.payments[0]?.method==='cash'?'card':'cash';
+      modal.splitPayments=true;
+      modal.payments.push({method,amount:0});
+    }else if(action==='checkout-simple'||action==='individual-clear'){
+      modal.splitPayments=false;
+      delete modal.individualCheckout;
+      delete modal.cashReceived;
+      modal.payments=[{method:action==='individual-clear'?'cash':modal.payments[0]?.method??'cash',amount:due}];
+    }else{
+      if(ticket.guests<2||ticket.guests>individualCheckoutLimit)return;
+      modal.splitPayments=true;
+      if(action==='individual-custom'&&modal.individualCheckout)modal.individualCheckout={mode:'custom',shares:readIndividualShares(dialog,modal.individualCheckout)};
+      else{
+        const shares=individualEqualShares(due,ticket.guests);
+        modal.individualCheckout={mode:action==='individual-custom'?'custom':'equal',shares};
+        modal.payments=shares.map((amount,personIndex)=>({method:'cash',amount,personIndex})).filter(row=>row.amount>0);
+        delete modal.cashReceived;
+      }
+    }
+    paintDialog();
+    dialog.querySelector(modal.individualCheckout?.mode==='custom'?'[name=individualShare]'
+      :modal.splitPayments?'[name=paymentAmount]':'[data-action=checkout-method][aria-pressed=true]')?.focus();
+    return;
+  }
+  if (['add-payment','remove-payment'].includes(action)&&modal?.type==='settle'&&modal.splitPayments&&!openTerminalPlan(state,modal.ticketId)) {
     modal.payments=currentPayments();
     if (action==='add-payment') {
       if (modal.payments.length>=10) {showError('一度に登録できる支払行は10件までです。');return;}
@@ -6852,8 +6975,8 @@ function clickAction(target) {
         const assigned=personIndex>=0?modal.payments.filter(row=>row.personIndex===personIndex).reduce((sum,row)=>sum+row.amount,0):0;
         modal.payments.push({method,amount:Math.max(0,personIndex>=0?Math.min(rest,shares[personIndex]-assigned):0),...(personIndex>=0&&{personIndex})});
       }else modal.payments.push({method,amount:Math.max(0,rest)});
-    } else modal.payments.splice(Number(id),1);
-    dialog.querySelector('#payment-rows').innerHTML=modal.payments.map(renderPayment).join('');
+    } else if(modal.payments.length>1&&Number.isInteger(Number(id))&&Number(id)>=0&&Number(id)<modal.payments.length)modal.payments.splice(Number(id),1);
+    dialog.querySelector('#payment-rows').innerHTML=modal.payments.map((entry,index)=>renderPayment(entry,index)).join('');
     updatePaymentNote();
     if (action==='add-payment') dialog.querySelector('.payment-row:last-child [name=paymentAmount]')?.focus();
     return;
@@ -7484,10 +7607,16 @@ function submitDialog(form) {
         allowOrderLineDiscount:data.has('allowOrderLineDiscount')}},'適用開始日と計算設定を保存しました。');
       break;
     }
-    case 'discount':
+    case 'discount': {
+      const checkout=modal.checkoutReturn,storeId=cloudState.store?.id;
       commit({type:'discount',ticketId:id,mode:value('discountMode'),value:numeric('discountValue'),
-        reasonCode:value('reasonCode'),reason:value('reason'),personalSalesMode:value('personalSalesMode')},'値引きの入力を保存しました。');
+        reasonCode:value('reasonCode'),reason:value('reason'),personalSalesMode:value('personalSalesMode')},'値引きの入力を保存しました。')
+        .then(next=>{
+          if(checkout&&next&&!dialog.open&&storeId===cloudState.store?.id
+            &&next.tickets.some(row=>row.id===id&&!row.discountRequest))void openSettlement(id,checkout.method);
+        });
       break;
+    }
     case 'personal-sales-adjustment':
       commit({type:'adjustPersonalSales',ticketId:id,castId:value('personalSalesCast'),
         amount:numeric('personalSalesAmount') * (value('personalSalesDirection') === 'subtract' ? -1 : 1),reason:value('reason')},
@@ -7587,6 +7716,7 @@ function submitDialog(form) {
     case 'terminal-abandon':
       void commit({type:'abandonTerminalPlan',planId:modal.planId,reason:value('reason')},'決済確認を解除しました。');break;
     case 'settle': {
+      if(!permittedAction('settle')||!state.tickets.some(row=>row.id===id&&row.status==='open'&&!row.discountRequest))break;
       const plan=openTerminalPlan(state,id),draftPayments=plan?planPayments(plan):currentPayments().filter(({amount}) => amount > 0);
       const payments=draftPayments.map(({personIndex,...payment})=>payment),individual=plan?plan.individualCheckout:normalizeIndividualCheckout(individualDraftRequest(dialog,modal.individualCheckout,draftPayments),payments,quote(state,id).remaining,state.tickets.find(row=>row.id===id).guests);
       if(!plan&&terminalPaymentEnabled(state)&&payments.some(row=>['card','qr'].includes(row.method))){
