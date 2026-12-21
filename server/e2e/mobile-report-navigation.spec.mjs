@@ -86,12 +86,13 @@ test('daily report shows sales, cash movement and both register balances before 
   await expect(overview).toContainText('¥800');
   await expect(overview).toContainText('¥300');
   await expect(overview).toContainText(yen(expected));
-  await overview.getByRole('button',{name:'閉店処理',exact:true}).click();
-  await modal.getByRole('button',{name:'レジ金確認へ進む',exact:true}).click();
+  await overview.getByRole('button',{name:'レジ締めを開く',exact:true}).click();
+  await page.getByRole('button',{name:'実残高を入力する',exact:true}).click();
   await modal.locator('[name=actualCash]').fill(String(expected-100));
   await modal.locator('[name=reason]').fill('現金差額を確認');
   await modal.getByRole('button',{name:'閉店を確定',exact:true}).click();
   await expect(modal).not.toBeVisible();
+  await page.getByRole('navigation',{name:'下部メニュー'}).getByRole('button',{name:'日報',exact:true}).click();
   await expect(overview).toContainText('締め済み');
   await expect(overview).toContainText(yen(expected-100));
   await expect(overview).toContainText('¥100');

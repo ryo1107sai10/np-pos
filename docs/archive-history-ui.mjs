@@ -1,3 +1,4 @@
+import {renderRegisterHistoryRow} from './register-workspace.mjs';
 import {renderArchivedCashPanel} from './archived-cash-ui.mjs';
 const statuses={paid:'会計済み',departed:'退店済み',void:'伝票取消',cancelled:'会計取消（履歴）'};
 const clock=new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -46,7 +47,8 @@ function renderLedger(modal,{escape,yen,button,icon,registerCorrection,cashCorre
   const page=result?`<p class="form-hint" role="status">ページ ${(ledger.trail?.length??0)+1} ／ 保存版 ${escape(result.revision)}</p>`:'';
   const back=button(modal.periodLedger?'期間集計へ戻る':'伝票概要へ','archive-ledger-back',{tone:'quiet'});
   const reload=modal.failed&&!modal.periodLedger?button('履歴を再取得','archive-ledger-reload',{tone:'primary'}):'';
-  const register=registerCorrection&&!modal.failed?`<section class="panel"><h3>締め時のレジ残高</h3><dl class="lr-money-list"><div><dt>理論残高</dt><dd>${money(registerCorrection.expectedCash)}</dd></div><div><dt>実残高</dt><dd>${money(registerCorrection.actualCash)}</dd></div><div><dt>差額</dt><dd>${money(registerCorrection.discrepancy)}</dd></div></dl><div class="actions">${button('実残高を訂正','archive-register-correct',{id:registerCorrection.date,tone:'quiet'})}</div></section>`:'';
+  const register=registerCorrection&&!modal.failed?`<div><h3>締め時のレジ残高</h3>
+    ${renderRegisterHistoryRow(registerCorrection,{escape,yen,button,icon,canCorrect:true},{archived:true})}</div>`:'';
   if(modal.cashOnly){
     return `<p class="form-copy">営業日 ${escape(ledger.date)}</p>${failed}${register}
       ${modal.failed?'':renderArchivedCashPanel(cashCorrection,modal,{escape,yen,button,icon})||'<p class="notice">この営業日の入出金明細を取得できません。</p>'}${reload}`;
