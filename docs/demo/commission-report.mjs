@@ -1,8 +1,10 @@
 import { encodeCsv, encodeTsv } from './csv-file.mjs';
-import { getTicketCommissionDetails } from './engine.mjs';
+import { commissionDetailsForTicket } from './engine.mjs';
 import { getReportPeriod } from './report-period.mjs';
 
 const time = new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const searchKey = value => value.normalize('NFKC').toLocaleLowerCase('ja')
+  .replace(/[ァ-ヶ]/gu,character=>String.fromCharCode(character.charCodeAt(0)-0x60));
 
 function addTotals(target, entries) {
   for (const {castId,sales,amount,points} of entries ?? []) {
@@ -26,7 +28,7 @@ export function getCommissionReport(state, filters = {}, castId = '') {
     for (const ticket of day.tickets) {
       const isPending = ticket.status === 'open' && !day.closed;
       if (!isPending && ticket.status !== 'paid' && ticket.status !== 'departed') continue;
-      for (const entry of getTicketCommissionDetails(day.state,ticket.id)) {
+      for (const entry of commissionDetailsForTicket(ticket)) {
         details.push({date:day.date,ticket,entry,isPending,
           at:isPending ? entry.createdAt ?? ticket.createdAt : ticket.settledAt});
       }
@@ -35,18 +37,27 @@ export function getCommissionReport(state, filters = {}, castId = '') {
   details.sort((a,b) => b.date.localeCompare(a.date) || (b.at ?? 0) - (a.at ?? 0));
   const names = new Map([...(state.archivedCast ?? []), ...state.cast].map(({id,name}) => [id,name]));
   const recordedNames = new Map();
+  const words = searchKey(filters.query ?? '').trim().split(/\s+/u).filter(Boolean);
+  const matches = value => {
+    const key=searchKey(value);
+    return words.every(word=>key.includes(word));
+  };
+  const matchingHistory = new Set();
   for (const {entry} of details) {
     if (entry.castName && !recordedNames.has(entry.castId)) recordedNames.set(entry.castId,entry.castName);
+    if (words.length && entry.castName && !matchingHistory.has(entry.castId) && matches(entry.castName)) matchingHistory.add(entry.castId);
   }
   const name = (id) => (includesOpenDay ? names.get(id) : recordedNames.get(id)) ?? names.get(id) ?? recordedNames.get(id) ?? id;
   const activeCast = includesOpenDay ? state.cast.filter((person) => person.enabled !== false).map(({id}) => id) : [];
   const castIds = new Set([...activeCast, ...earned.keys(), ...pending.keys(), ...details.map(({entry}) => entry.castId)]);
-  const selected = castIds.has(castId) ? castId : '';
-  const roster = [...castIds].map((id) => ({id,name:name(id),final:earned.get(id),estimate:pending.get(id)}));
-  return {period,roster,earned:[...earned.values()],pending:[...pending.values()],selected,includesOpenDay,
+  const matchingIds = words.length ? new Set([...castIds].filter(id=>matchingHistory.has(id)||matches(names.get(id)??name(id)))) : castIds;
+  const selected = matchingIds.has(castId) ? castId : '';
+  const roster = [...matchingIds].map((id) => ({id,name:name(id),final:earned.get(id),estimate:pending.get(id)}));
+  return {period,roster,earned:[...matchingIds].flatMap(id=>earned.has(id)?[earned.get(id)]:[]),
+    pending:[...matchingIds].flatMap(id=>pending.has(id)?[pending.get(id)]:[]),selected,includesOpenDay,
     hasMissingDetails:period.days.some(({legacy}) => legacy),
     selectedName:selected ? name(selected) : '',
-    details:details.filter(({entry}) => !selected || entry.castId === selected)
+    details:details.filter(({entry}) => selected ? entry.castId === selected : matchingIds.has(entry.castId))
       .map((row) => ({...row,name:row.entry.castName ?? name(row.entry.castId)}))};
 }
 

@@ -282,32 +282,19 @@
   }
   /* reports.css */
   :where(html[data-theme="dark"]) .lr-view { --lr-border: var(--line); --lr-divider: var(--line-soft); --lr-muted: var(--muted); --lr-iris: var(--accent); --lr-teal: var(--green); --lr-surface: var(--panel); color: #eef3ff; }
-  :where(html[data-theme="dark"]) .lr-spotlight, :where(html[data-theme="dark"]) .lr-commission-companion, :where(html[data-theme="dark"]) .lr-stat, :where(html[data-theme="dark"]) .lr-panel { background: var(--lr-surface); box-shadow: 0 5px 17px #060c1808, inset 0 1px 0 #b6caf518; }
-  :where(html[data-theme="dark"]) .lr-spotlight { border-color: #5f5189; background: linear-gradient(115deg, #29243d 0%, #29243d 46%, #1e304a 100%); }
-  :where(html[data-theme="dark"]) .lr-spotlight-cap { color: #d5c9ff; }
-  :where(html[data-theme="dark"]) .lr-spotlight-symbol, :where(html[data-theme="dark"]) .lr-stat-icon { border-color: #5f5189; color: var(--lr-iris); background: linear-gradient(145deg, #202b40, #29243d); box-shadow: inset 0 1px 0 #b6caf518, 0 2px 5px #060c1808; }
-  :where(html[data-theme="dark"]) .lr-spotlight-value { color: #eef3ff; }
-  :where(html[data-theme="dark"]) .lr-spotlight-note { color: var(--lr-muted); }
-  :where(html[data-theme="dark"]) .lr-spotlight-note .icon { color: var(--lr-teal); }
-  :where(html[data-theme="dark"]) .lr-commission-secondary span, :where(html[data-theme="dark"]) .lr-share-legend { color: var(--lr-muted); }
-  :where(html[data-theme="dark"]) .lr-commission-secondary > div:first-child strong { color: var(--lr-iris); }
-  :where(html[data-theme="dark"]) .lr-share-legend > span::before { background: var(--lr-teal); }
-  :where(html[data-theme="dark"]) .lr-share-legend > span:last-child::before { background: var(--lr-iris); }
-  :where(html[data-theme="dark"]) .lr-share-track { background: #1e304a; }
-  :where(html[data-theme="dark"]) .lr-share-track > span:first-child { background: #278775; }
-  :where(html[data-theme="dark"]) .lr-share-track > span:last-child { background: #7a65d5; }
+  :where(html[data-theme="dark"]) .lr-stat, :where(html[data-theme="dark"]) .lr-panel { background: var(--lr-surface); box-shadow: 0 5px 17px #060c1808, inset 0 1px 0 #b6caf518; }
+  :where(html[data-theme="dark"]) .lr-stat-icon { border-color: #5f5189; color: var(--lr-iris); background: linear-gradient(145deg, #202b40, #29243d); box-shadow: inset 0 1px 0 #b6caf518, 0 2px 5px #060c1808; }
   :where(html[data-theme="dark"]) .lr-stat-accent { border-color: #5f5189; background: linear-gradient(115deg, #29243d, #202b40 83%); }
   :where(html[data-theme="dark"]) .lr-stat-warning .lr-stat-icon { background: #3a2e20; border-color: #795d3d; color: #ffd69d; }
   :where(html[data-theme="dark"]) .lr-stat-label { color: var(--lr-muted); }
   :where(html[data-theme="dark"]) .lr-stat small { color: var(--lr-muted); }
   :where(html[data-theme="dark"]) .lr-muted { color: var(--lr-muted); }
-  :where(html[data-theme="dark"]) .lr-day-picker, :where(html[data-theme="dark"]) .lr-commission-filter { background: var(--lr-surface); }
+  :where(html[data-theme="dark"]) .lr-day-picker { background: var(--lr-surface); }
   :where(html[data-theme="dark"]) .lr-day-picker label .icon { color: var(--lr-iris); }
   :where(html[data-theme="dark"]) .lr-day-picker select { color: #b5d4ff; background: #1e304a; }
   :where(html[data-theme="dark"]) .lr-count { border-color: #405e87; color: var(--lr-muted); background: #1e304a; }
   :where(html[data-theme="dark"]) .lr-table th { color: var(--lr-muted); background: #1e304a; }
   :where(html[data-theme="dark"]) .lr-table tbody tr:hover, :where(html[data-theme="dark"]) .lr-table tbody tr:focus-within { background: #1e304a; }
-  :where(html[data-theme="dark"]) .lr-cast-filter[aria-pressed="true"] { color: var(--lr-iris); background: #29243d; }
   :where(html[data-theme="dark"]) .lr-avatar, :where(html[data-theme="dark"]) .lr-day-icon { border-color: #5f5189; background: #29243d; color: #d5c9ff; }
   :where(html[data-theme="dark"]) .lr-table tr:nth-child(3n+2) .lr-avatar { background: #402738; border-color: #5f5189; color: #d5c9ff; }
   :where(html[data-theme="dark"]) .lr-table tr:nth-child(3n+3) .lr-avatar { background: #18372f; border-color: #3a6e60; color: #a0e5cb; }
@@ -358,6 +345,12 @@
   :where(html[data-theme="dark"]) .lr-period-note a { color: var(--lr-iris); }
   :where(html[data-theme="dark"]) .lr-period-error { color: #ffd69d; }
   :where(html[data-theme="dark"]) .lr-period-caption { color: var(--lr-muted); }
+  :where(html[data-theme="dark"]) .np-commission-roster > header > span, :where(html[data-theme="dark"]) .np-commission-card-main > header > span, :where(html[data-theme="dark"]) .np-commission-card dt, :where(html[data-theme="dark"]) .np-commission-empty { color: var(--np-subtle,var(--lr-muted)); }
+  :where(html[data-theme="dark"]) .np-commission-card, :where(html[data-theme="dark"]) .np-commission-options { background: var(--np-surface,var(--lr-surface)); color: var(--np-ink,var(--text)); }
+  :where(html[data-theme="dark"]) .np-commission-card.is-expanded { border-color: var(--np-brand-line,var(--lr-border)); }
+  :where(html[data-theme="dark"]) .np-commission-card dl > div { background: var(--np-raised,var(--lr-surface)); }
+  :where(html[data-theme="dark"]) .np-commission-card dl > div:nth-child(2) { background: var(--np-brand-soft,var(--lr-surface)); color: var(--np-brand,var(--lr-iris)); }
+  :where(html[data-theme="dark"]) .np-commission-options > summary > span { color: var(--np-subtle,var(--lr-muted)); }
   /* workspace-extra.css */
   :where(html[data-theme="dark"]) .analytics-metrics span, :where(html[data-theme="dark"]) .analytics-metrics small { color: var(--muted); }
   :where(html[data-theme="dark"]) .analytics-metrics strong { color: var(--text); }

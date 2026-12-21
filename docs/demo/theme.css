@@ -48,7 +48,6 @@
   :where(html[data-theme="dark"]) .seat-price,
   :where(html[data-theme="dark"]) .detail-title h3,
   :where(html[data-theme="dark"]) .totals .total dd,
-  :where(html[data-theme="dark"]) .lr-spotlight-value { color: var(--text); }
   :where(html[data-theme="dark"]) .seat-area,
   :where(html[data-theme="dark"]) .seat-guests,
   :where(html[data-theme="dark"]) .metric-hint,
