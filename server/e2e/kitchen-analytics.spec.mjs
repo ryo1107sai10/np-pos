@@ -2,18 +2,20 @@ import {test,expect} from '@playwright/test';
 test.beforeEach(async({page})=>{
   await page.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:8120/')?route.continue():route.abort());
 });
-test('kitchen progresses first order through prep and ready; persists on reload',async({page})=>{
-  await page.goto('/#kitchen');await expect(page.getByRole('heading',{name:'厨房・提供管理',exact:true})).toBeVisible();
-  const queued=page.locator('.kitchen-column').filter({has:page.getByRole('heading',{name:/^受付/})});
-  const first=queued.getByRole('button',{name:'準備開始'}).first();await expect(first).toBeVisible();
-  const name=await first.locator('xpath=ancestor::article').getByRole('heading').innerText();
-  await first.click();await page.getByRole('button',{name:'確定する',exact:true}).click();
-  const preparing=page.locator('.kitchen-column').filter({has:page.getByRole('heading',{name:/^準備中/})});
-  const card=preparing.locator('article').filter({has:page.getByRole('heading',{name,exact:true})});await expect(card).toBeVisible();
-  await card.getByRole('button',{name:'準備完了'}).click();await page.getByRole('button',{name:'確定する',exact:true}).click();
-  const ready=page.locator('.kitchen-column').filter({has:page.getByRole('heading',{name:/^提供待ち/})});
-  await expect(ready.getByRole('heading',{name,exact:true})).toBeVisible();
-  await page.reload();await expect(ready.getByRole('heading',{name,exact:true})).toBeVisible();
+test('kitchen advances an order directly and persists its ready status after reload',async({page})=>{
+  await page.goto('/#kitchen');
+  await expect(page.getByRole('heading',{name:'厨房・提供管理',exact:true})).toBeVisible();
+  const active=page.getByRole('region',{name:'未提供の注文'});
+  const first=active.getByRole('button',{name:'調理開始',exact:true}).first();
+  const cardId=await first.locator('xpath=ancestor::article').getAttribute('data-kitchen-line');
+  const card=active.locator(`[data-kitchen-line="${cardId}"]`);
+  await first.click();
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  await expect(card.getByText('調理中',{exact:true})).toBeVisible();
+  await card.getByRole('button',{name:'調理完了',exact:true}).click();
+  await expect(card.getByText('提供待ち',{exact:true})).toBeVisible();
+  await page.reload();
+  await expect(card.getByText('提供待ち',{exact:true})).toBeVisible();
 });
 test('management analysis renders hour and table sections and admin-only customer aggregate',async({page})=>{
   await page.goto('/#analytics');await expect(page.getByRole('heading',{name:'経営分析',exact:true})).toBeVisible();

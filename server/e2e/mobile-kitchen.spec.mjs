@@ -1,0 +1,75 @@
+import {test,expect} from '@playwright/test';
+import {apply,createDemo} from '../../docs/engine.mjs';
+
+test('mobile kitchen searches the live queue and restricts corrections while staff can serve',async({page,baseURL})=>{
+  await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());
+  await page.setViewportSize({width:320,height:780});
+  const now=Date.now();
+  let state=apply(createDemo('closed',now),{type:'open',openingCash:20000},now);
+  for(const [tableId,menuId] of [['a1','highball'],['a2','nuts'],['a3','beer']]){
+    state=apply(state,{type:'seat',tableIds:[tableId],guests:2,setId:'set60'},now);
+    state=apply(state,{type:'order',ticketId:state.tickets.at(-1).id,items:[{menuId,quantity:1}]},now);
+  }
+  const ids=state.tickets.map(ticket=>[ticket.id,ticket.lines.at(-1).id]);
+  await page.addInitScript(data=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',data);},JSON.stringify(state));
+  const saved=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')));
+  const latestLine=async index=>(await saved()).tickets.find(row=>row.id===ids[index][0]).lines.find(row=>row.id===ids[index][1]);
+  await page.goto('/#kitchen');
+  const pending=page.getByRole('region',{name:'未提供の注文',exact:true});
+  const search=page.getByRole('searchbox',{name:'卓名や商品名で検索'});
+  const modal=page.locator('#dialog');
+  const press=(scope,name)=>scope.getByRole('button',{name,exact:true}).click();
+  const card=index=>pending.locator(`[data-kitchen-line="${ids[index][1]}"]`);
+  await expect(pending.locator('[data-kitchen-line]')).toHaveCount(3);
+  await search.fill('Ａ－０１ ﾊｲﾎﾞｰﾙ');
+  await expect(search).toBeFocused();
+  await expect(pending.locator('[data-kitchen-line]')).toHaveCount(1);
+  await expect(card(0)).toBeVisible();
+  await press(card(0),'調理開始');
+  await expect(card(0)).toContainText('調理中');
+  await expect(modal).not.toBeVisible();
+  await press(pending,'調理中');
+  await expect(card(0)).toBeVisible();
+  await press(card(0),'提供済みにする');
+  await expect(card(0)).toHaveCount(0);
+  await expect(page.locator('[data-work-options="kitchen-history"]')).toContainText('ハイボール');
+  expect((await latestLine(0)).providedAt).toBeGreaterThan(0);
+  await expect(modal).not.toBeVisible();
+
+  await press(pending,'すべて');
+  await search.fill('ナッツ');
+  await card(1).locator('summary').click();
+  await press(card(1),'明細を訂正');
+  await modal.locator('[name=quantity]').fill('2');
+  await modal.locator('[name=reason]').fill('注文数を確認');
+  await press(modal,'注文の訂正を保存');
+  await expect(card(1)).toContainText('×2');
+  expect((await latestLine(1)).quantity).toBe(2);
+  await press(card(1),'調理開始');
+  await expect(card(1)).toContainText('調理中');
+  const beforeCancellation=(await saved()).stock;
+  const options=card(1).locator('details');
+  if(!(await options.evaluate(el=>el.open)))await options.locator('summary').click();
+  await press(card(1),'明細を取り消す');
+  await modal.locator('[name=reason]').fill('調理開始後の取消');
+  await expect(modal.locator('[name=returnStock]')).toBeDisabled();
+  await press(modal,'注文を取り消す');
+  await expect(card(1)).toHaveCount(0);
+  expect((await latestLine(1)).cancelledAt).toBeGreaterThan(0);
+  expect((await saved()).stock).toEqual(beforeCancellation);
+
+  await press(page,'メニューを開く');
+  await press(page.locator('#workspace-menu'),'サンプル操作');
+  await press(modal,'スタッフで試す');
+  await search.fill('A-03');
+  await expect(card(2)).toBeVisible();
+  await card(2).locator('summary').click();
+  await expect(card(2).getByRole('button',{name:/明細を(訂正|取り消す)/})).toHaveCount(0);
+  await press(card(2),'提供済みにする');
+  await expect(card(2)).toHaveCount(0);
+  expect((await latestLine(2)).providedAt).toBeGreaterThan(0);
+  await page.reload();
+  await search.fill('A-03');
+  await expect(page.locator('[data-work-options="kitchen-history"]')).toContainText('瓶ビール');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});

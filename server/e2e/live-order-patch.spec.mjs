@@ -89,6 +89,40 @@ function currentDayFacts(current){
  const c=current.day.status==='open'?{...summary(current),openingCash:current.day.openingCash,actualCash:null,discrepancy:null}:current.closedDays.find(row=>row.date===current.day.date);
  return {date:current.day.date,status:current.day.status,sales:c.sales,guests:c.guests,tickets:c.tickets,cash:c.payments.cash,card:c.payments.card,qr:c.payments.qr,cashIn:c.cashIn,cashOut:c.cashOut,expenses:c.expenses,openingCash:c.openingCash,expectedCash:c.expectedCash,actualCash:c.actualCash,discrepancy:c.discrepancy,cashMovementCount:c.cashMovements?.length??null};
 }
+test('mobile scoped kitchen sends a direct stage update at the current revision',async({page,baseURL})=>{
+ let current=createDemo('live',Date.now()),revision=25;
+ const historyRevision=14,commands=[];
+ const ticket=current.tickets.find(row=>row.status==='open'&&row.tableIds.includes('a1'));
+ const line=ticket.lines.find(row=>row.menuId==='castDrink');
+ const response=()=>({role:'admin',revision,historyRevision,
+   state:{...current,closedDays:[],tickets:current.tickets.filter(row=>['open','paid'].includes(row.status)).map(row=>{
+     if(row.id===ticket.id)return row;
+     const {total,remaining}=quote(current,row.id);
+     return {...row,npTargetStub:true,npFloorQuote:{total,remaining},lines:[],payments:[],deposits:[]};
+   })},
+   liveScope:{commands:['kitchenStage'],closedDates:[],openingCashHints:[],
+     omittedFields:['closedDays','tickets.completed-history','tickets.active-details'],streamedArchiveMode:true}});
+ await mockCloud(page,baseURL,{state:response,commands:body=>{
+   commands.push(body);
+   current=apply(current,body.command,Date.now(),actor);
+   revision++;
+   return response();
+ }});
+ await page.setViewportSize({width:390,height:844});
+ await page.goto('/#kitchen');
+ const board=page.getByRole('region',{name:'未提供の注文',exact:true});
+ const card=board.locator(`[data-kitchen-line="${line.id}"]`);
+ await expect(board.getByRole('button',{name:'ホールで卓を確認',exact:true})).toBeVisible();
+ await card.getByRole('button',{name:'調理開始',exact:true}).click();
+ await expect(card.getByText('調理中',{exact:true})).toBeVisible();
+ await card.getByRole('button',{name:'提供済みにする',exact:true}).click();
+ await expect(card).toHaveCount(0);
+ expect(commands).toHaveLength(2);
+ expect(commands.map(({expectedRevision,historyRevision,liveScope,command})=>({expectedRevision,historyRevision,liveScope,command}))).toEqual(
+   ['preparing','served'].map((stage,index)=>({expectedRevision:25+index,historyRevision,liveScope:true,
+     command:{type:'kitchenStage',ticketId:ticket.id,lineId:line.id,stage}})));
+});
+
 for(const viewport of [{width:1280,height:900},{width:390,height:844}])test(`scoped current-day report, cash, print and inventory at ${viewport.width}px`,async({page,baseURL})=>{
  let current=createDemo('closed',Date.now()),revision=80;const commands=[],at=Date.now();const step=command=>{current=apply(current,command,at,actor);};step({type:'open',date:businessDate(at),openingCash:20000});step({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});const ticketId=current.tickets.at(-1).id;step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(current,ticketId).remaining}]});step({type:'depart',ticketId});
  const initialExpected=summary(current).expectedCash,number=current.tickets.find(row=>row.id===ticketId).number;

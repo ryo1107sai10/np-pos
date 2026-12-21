@@ -47,8 +47,8 @@ import {buildAdvancedAnalyticsCsv} from './advanced-analytics.mjs';
 import {procurementDialog,readProcurementForm,renderPurchaseLine,updatePurchaseLineDefault} from './procurement-ui.mjs';
 import { renderTicketTransfer, readTicketTransferAction, renderTicketTransferPreview, renderEqualSplitHint } from './ticket-transfer-ui.mjs';
 import { previewTicketTransfer } from './engine.mjs';
-import {renderKitchenBoard} from './kitchen-ui.mjs';
-import {kitchenStages,stockReusable} from './kitchen.mjs';
+import {renderKitchenBoard,kitchenFilters,kitchenListLimit} from './kitchen-ui.mjs';
+import {canAdvanceKitchenLine,stockReusable} from './kitchen.mjs';
 import { renderSecurityAudit } from './security-audit-ui.mjs';
 import { bookingForTable, getFloorBooking, isActiveBooking } from './floor-queue.mjs';
 import { bookingTimeLabel,renderFloorBookingClose,renderFloorBookingEditor,renderFloorQueue,renderFloorQueueResults } from './floor-queue-ui.mjs';
@@ -173,7 +173,7 @@ const pages = {
   'customer-insights':{title:'顧客分析・ランク',icon:'chart',group:'分析・レポート',roles:['admin'],help:'記録上の来店日数・売上で自動ランクを判定し、継続来店や売上寄与を分析します。'},
   profit:{title:'月次損益',icon:'trend',group:'分析・レポート',roles:['admin'],help:'経費・人件費・原価を含む月次損益と損益分岐点を確認できます。'},
   'operational-alerts':{title:'営業確認・異常候補',icon:'alert',group:'分析・レポート',roles:['admin'],help:'会計・値引き・現金差額の確認候補と対応履歴を確認できます。'},
-  kitchen:{title:'厨房・提供管理',icon:'box',group:'営業',roles:['admin','manager','staff'],help:'注文の受付・準備・提供状況を管理します。'},
+  kitchen:{title:'厨房・提供管理',icon:'box',group:'営業',roles:['admin','manager','staff']},
   'product-sales': { title: '商品別売上', icon: 'box', group:'分析・レポート', help: '商品ごとの販売数量と売上を確認できます。' },
   payroll: { title: '給与・支給明細', icon: 'wallet', group:'スタッフ管理', roles:['admin'], help: '出勤、手当・控除、支給明細を管理できます。' },
   'staff-payroll': {title:'従業員の給与・時給',icon:'wallet',group:'スタッフ管理',roles:['admin','manager'],help:'勤務者の給与、確定明細、時給履歴'},
@@ -247,6 +247,10 @@ let shiftDate = '';
 let shiftMode = 'week';
 let shiftSearch = '';
 let storeSettingSearch = '';
+let kitchenSearch = '';
+let kitchenFilter = 'all';
+let kitchenLimits = {};
+let kitchenPendingLine = null;
 let shiftRequestsOnly = false;
 let shiftListPage = 0;
 let reportExportError = '';
@@ -592,7 +596,7 @@ function canOpenPage(key) {
     if(!['admin','manager','staff'].includes(role))return false;
     if(key==='floor')return true;
     if(key==='tickets')return role!=='staff'&&Boolean(cloudState.liveScope.todayReport)&&roleAllowsPage(state,role,key,currentProfileId());
-    if(key==='kitchen')return roleGroupAllowed(state,role,'orders')&&roleAllowsPage(state,role,key);
+    if(key==='kitchen')return roleGroupAllowed(state,role,'orders')&&roleAllowsPage(state,role,key,currentProfileId());
     if(key==='stock')return roleGroupAllowed(state,role,'inventory')&&roleAllowsPage(state,role,key);
     if(key==='payroll')return !cloudState.liveScope.omittedFields?.includes('work-schedule.history')&&!cloudState.liveScope.omittedFields?.includes('attendance.history')&&!cloudState.liveScope.omittedFields?.includes('payroll.records.history')&&role==='admin'&&scopedCastPayrollAvailable(cloudState.liveScope)&&roleAllowsPage(state,role,key);
     if(key==='attendance')return !cloudState.liveScope.omittedFields?.includes('attendance.history')&&role==='admin'&&scopedStaffPayrollAvailable(cloudState.liveScope)&&roleAllowsPage(state,role,key);
@@ -711,6 +715,7 @@ async function openRefundApproval(action,approvalId,decision){
 function approvalPage(){page='refund-approvals';history.replaceState(null,'','#refund-approvals');window.scrollTo(0,0);}
 function permittedAction(action) {
   if (isDeviceLocked()) return false;
+  if (['kitchen-filter','kitchen-more'].includes(action)) return page==='kitchen'&&canOpenPage(page);
   if (['floor-queue-today','floor-queue-retry'].includes(action)) return modal?.type==='floor-queue'&&permittedAction('floor-queue');
   if (['shift-today','shift-period','shift-navigate','shift-requests','shift-page'].includes(action)) return page==='shifts'&&canOpenPage(page);
   if (['floor-more','ticket-more','line-more'].includes(action)) return page === 'floor' && hasWorkspace() && !cloudState.historyReadOnly;
@@ -949,7 +954,7 @@ function renderTop() {
     cashReportInterval.mode === 'day' && (!cashReportInterval.date || cashReportInterval.date === state.day.date));
   const date = prettyDate.format(new Date(`${state.day.date}T12:00:00+09:00`));
   return `<div class="workspace-top"><div class="workspace-top-leading">${renderWorkspaceMenuTrigger()}<div class="open-meta"><span class="workspace-store">${icon('store',15)}<span class="store-label">${escape(cloudState.store?.name ?? '銀座店')}</span><span class="mobile-wordmark"><img src="np-pos.svg" width="20" height="20" alt="">NP POS</span></span><span class="meta-sep"></span><span class="business-date">${icon('calendar',15)}<span>${date} 営業日</span></span></div></div><div class="workspace-time"><span class="live ${isOpen ? '' : 'closed'}"><span class="dot"></span>${isOpen ? '営業中' : '営業時間外'}</span><span class="meta-sep"></span><time id="workspace-time">${dateTime.format(Date.now())}</time><span>JST</span></div></div>
-    <header class="page-head"><div><h1>${pages[page].title}</h1>${pages[page].help?`<p>${pages[page].help}</p>`:''}</div>${['reports','tickets','stock','customers','attendance','payroll','staff-payroll','staff-payroll-own','shifts','settings'].includes(page) ? '' : `<div class="actions">
+    <header class="page-head"><div><h1>${pages[page].title}</h1>${pages[page].help?`<p>${pages[page].help}</p>`:''}</div>${['reports','tickets','stock','customers','attendance','payroll','staff-payroll','staff-payroll-own','shifts','settings','kitchen'].includes(page) ? '' : `<div class="actions">
     ${page === 'floor' ? renderFloorActions(isOpen) : ''}
     ${isOpen && activeCashReport ? button('閉店処理','close',{glyph:'checkout'}) : ''}
     ${page==='commission'?button('期間別歩合','commission-campaigns',{glyph:'settings'}):''}
@@ -1576,7 +1581,7 @@ function render({ preserveFocus = false } = {}) {
   const focusId = focused?.dataset.id;
   const focusProduct=focused?.dataset.product;
   const focusDock=Boolean(focused?.closest('.detail-dock'));
-  const searchFocus = ['customerSearch','stockSearch','shiftSearch','storeSettingSearch'].includes(focused?.name)
+  const searchFocus = ['customerSearch','stockSearch','shiftSearch','storeSettingSearch','kitchenSearch'].includes(focused?.name)
     ? { name:focused.name, start:focused.selectionStart, end:focused.selectionEnd } : null;
   const now=Date.now();
   const floorLookup=page==='floor'?createFloorLookup(state,now):null;
@@ -1591,7 +1596,7 @@ function render({ preserveFocus = false } = {}) {
   const scopeBanner=cloudState.liveScope?`<section class="panel" aria-label="営業限定モード"><h3>営業限定モード（履歴は分割取得）</h3><p>営業に必要な最新データを取得しています。対応操作はオンラインで確定できます。締め済み履歴は保持されています。${cloudState.liveScope.omittedFields?.includes('masters.active-extra')?' 有効マスターの追加詳細はID別に取得します。':''}${cloudState.liveScope.omittedFields?.includes('settings.legacy-details')?' 共通設定の旧拡張項目は個別閲覧から確認できます。':''}${cloudState.liveScope.omittedFields?.includes('settings.rule-history')?' 料金・歩合は適用中の設定だけを取得します。以前の版と予約の取消は、料金・歩合設定の個別閲覧をご利用ください。':''}${cloudState.liveScope.omittedFields?.includes('movements')?' 入出庫履歴も独立台帳に保存し、必要なページだけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('cashMovements.history')?' 入出金履歴は営業日単位で取得しています。':''}${cloudState.liveScope.omittedFields?.includes('attendance.history')?' 勤怠は直近・未退勤・確認待ちのみ表示し、履歴の検索と訂正・対象月の給与試算は業務台帳の個別閲覧から行います。':''}${cloudState.liveScope.omittedFields?.includes('masters.archived-details')?' 退役マスターの詳細は対象IDごとに取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.active-details')?' 利用中の卓一覧は要約表示し、選択した伝票の明細だけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.completed-history')?' 退店済み伝票は全件取得せず、売上・決済・レジ残高を独立集計しています。管理者は業務台帳の「本日完了伝票一覧」から明細を選択できます。':''}${cloudState.liveScope.omittedFields?.includes('tickets.closed-cache')?' 締め済みの大容量伝票を別保存しています。履歴から個別に確認でき、開店すると通常営業を再開できます。閉店伝票の一括取得が必要な変更は制限しています。':''}${cloudState.liveScope.omittedFields?.includes('work-schedule.history')?' 日別勤務集計と過去・将来のシフトは業務台帳で対象日を指定して取得できます。':''}${cloudState.liveScope.omittedFields?.includes('payroll.records.history')?' 給与履歴は全件取得せず、締め済み履歴の「業務台帳の個別閲覧」から対象者・月の閲覧と下書き・確定ができます。一部の履歴全量を必要とする操作は制限されます。':''}</p>
     ${cloudState.status==='synced'?'<p class="form-hint">端末PINを設定すると、通信断の際に通常注文を送信待ちとして保持できます。</p>':`<p class="notice" role="status">表示は最後に取得した保存版です。${cloudState.scopedOfflineReady&&navigator.onLine===false?'通常注文のみ送信待ちに保存できます。売上・在庫・会計の確定は再接続後です。':'同期が完了するまで営業操作はできません。'}</p>`}
     ${cloudState.coldOffline?'':`<div class="actions">${page==='floor'&&canOpenPage('reports')?button('本営業日の日報','navigate',{id:'reports',glyph:'chart',tone:'primary'}):''}${button('締め済み履歴を分割表示','archive-open',{glyph:'history'})}${page==='floor'?button('締め済み期間集計','archive-open-period',{glyph:'calendar',tone:'primary'}):''}${currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.liveScope?.omittedFields?.includes('payroll.records.history')?button('日付指定の給与集計','archive-payroll-range-open',{glyph:'calendar'}):''}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'})}</div>`}</section>`:'';
-  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + (['reports','tickets','stock','customers','shifts','settings'].includes(page) ? '' : scopeBanner) + offlineRestartNotice();
+  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + (['reports','tickets','stock','customers','shifts','settings','kitchen'].includes(page) ? '' : scopeBanner) + offlineRestartNotice();
   let floorNotices = [];
   let visitEndNotices = [];
   const historyUI = page === 'tickets' && hasWorkspace() ? ticketHistoryUI() : null;
@@ -1642,7 +1647,18 @@ function render({ preserveFocus = false } = {}) {
     else if(page==='customer-insights')view=renderCustomerInsights(state,customerInsightView,{escape,yen,button,role:currentRole()});
     else if(page==='profit')view=renderProfitAnalysis(state,profitMonth||state.day.date.slice(0,7),{escape,yen,button});
     else if(page==='operational-alerts')view=renderOperationalAlerts(state,{escape,button});
-    else if (page === 'kitchen') view=renderKitchenBoard(state,{escape,button,canEdit:permittedAction('kitchen-stage'),now});
+    else if (page === 'kitchen') {
+      const tickets=new Map(state.tickets.map(ticket=>[ticket.id,ticket]));
+      const running=state.day.status==='open';
+      const canManage=running&&['edit-ticket-line','cancel-line'].some(permittedAction);
+      view=renderKitchenBoard(state,{escape,icon,button,canEdit:running&&permittedAction('kitchen-stage'),now,
+        query:kitchenSearch,filter:kitchenFilter,limits:kitchenLimits,busy:kitchenPendingLine,openOptions:openWorkOptions,
+        lineActions:row=>{
+          const ticket=canManage?tickets.get(row.ticketId):null;
+          const line=ticket?.status==='open'?ticket.lines.find(item=>item.id===row.lineId):null;
+          return line?ticketLineActions(ticket,line):'';
+        }});
+    }
     else if (page === 'tickets') view = renderTicketHistory(state,historyUI);
     else if (page === 'settings') {
       const entries=storeSettingEntries({hasTables:state.tables.length>0,cloud:Boolean(cloudState.store)},permittedAction);
@@ -1690,7 +1706,7 @@ function render({ preserveFocus = false } = {}) {
       if (page === 'analytics' || filters.valid) view += renderLaborHighlights(state,filters,{escape,icon,yen,report:laborReport});
     }
     const practice = demoPractice ? renderPracticeProgress(getPracticeStatus(state),{button,escape,icon}) : '';
-    content = renderTop() + banner + practice + renderOperationsNav() + view + (['tickets','stock','customers','shifts','settings'].includes(page) ? scopeBanner : '');
+    content = renderTop() + banner + practice + renderOperationsNav() + view + (['tickets','stock','customers','shifts','settings','kitchen'].includes(page) ? scopeBanner : '');
   }
   app.innerHTML = `<div class="shell">${renderSide()}<main class="workspace" id="workspace" data-page="${escape(page)}" tabindex="-1">${content}</main></div>`;
   fitDetailViewport();
@@ -2318,31 +2334,32 @@ function showError(message) {
   box.scrollIntoView({ block: 'nearest' });
 }
 
-async function commit(command, message, after, {fromFloor = false} = {}) {
+async function commit(command, message, after, {fromWorkspace = null} = {}) {
   if (committing || isDeviceLocked()) return;
   committing = true;
   const activeModal = modal;
   const storeId = cloudState.store?.id;
-  const revision = fromFloor ? cloudState.revision : activeModal?.revision;
-  const floorDate = state.day.date;
+  const revision = fromWorkspace ? cloudState.revision : activeModal?.revision;
+  const workspaceDate = state.day.date;
   const role = currentRole();
-  const staysActive = () => !isDeviceLocked() && (fromFloor
-    ? !dialog.open && page === 'floor' && cloudState.store?.id === storeId
-      && currentRole() === role && state.day.date === floorDate
+  const profileId = currentProfileId();
+  const staysActive = () => !isDeviceLocked() && (fromWorkspace
+    ? !dialog.open && page === fromWorkspace && cloudState.store?.id === storeId
+      && currentRole() === role && currentProfileId() === profileId && state.day.date === workspaceDate
     : dialog.open && modal === activeModal);
-  const submit = fromFloor ? null : dialog.querySelector('#submit-dialog');
+  const submit = fromWorkspace ? null : dialog.querySelector('#submit-dialog');
   if (submit) submit.disabled = true;
   if(activeModal?.type==='order')updateOrderDraftBanner();
   const finish = (next, queued = false) => {
     if(command.type==='order'&&activeModal?.type==='order'&&!(queued&&activeModal.orderDraftProtected))finishOrderDraft(activeModal);
     if (!staysActive()) return;
-    if (!fromFloor) {
+    if (!fromWorkspace) {
       if (!queued) after?.(next);
       dialog.close();
     }
     if (!queued && demoPractice) mobileDetails = false;
     render();
-    if (fromFloor && !queued) after?.(next);
+    if (fromWorkspace && !queued) after?.(next);
     if (queued) toast(cloudState.pendingVolatile ? '送信待ちです。同期待ちの間はこの画面を開いてください。'
       : '送信待ちを端末に保存しました。接続が回復すると同期します。');
     else if (message) toast(message);
@@ -2350,7 +2367,7 @@ async function commit(command, message, after, {fromFloor = false} = {}) {
   };
   try {
     if (storeId) {
-      if (!fromFloor && activeModal.storeId !== storeId) throw new Error('店舗を開き直してから操作してください。');
+      if (!fromWorkspace && activeModal.storeId !== storeId) throw new Error('店舗を開き直してから操作してください。');
       const onEnqueued=command.type==='order'&&activeModal?.type==='order'?operationId=>markOrderDraftQueued(activeModal,operationId):undefined;
       if(onEnqueued)await protectOrderSubmission(activeModal);
       const result = await cloud.submit(command,revision,onEnqueued?{onEnqueued,operationId:activeModal.orderDraftOperationId}:undefined);
@@ -2363,11 +2380,11 @@ async function commit(command, message, after, {fromFloor = false} = {}) {
       const freshImport = command.type === 'importStoreConfiguration' && activeModal?.fresh;
       if (activeModal?.autoExtended) throw new Error('自動延長が反映されました。画面を開き直してご確認ください。');
       if (activeModal?.stale || (latest && (freshImport || latest !== JSON.stringify(state)))) {
-        if (fromFloor) {
+        if (fromWorkspace) {
           state = loadState();
           syncFloorSelection();
           render();
-          throw new Error('別のタブで伝票が更新されました。ホールの最新状態を確認してください。');
+          throw new Error('別のタブで伝票が更新されました。最新の表示を確認してください。');
         }
         activeModal.stale = true;
         pendingStorage = true;
@@ -2380,7 +2397,7 @@ async function commit(command, message, after, {fromFloor = false} = {}) {
         saveState(reconciled);
         if (activeModal) activeModal.autoExtended = true;
         render();
-        throw new Error(fromFloor ? '自動延長が反映されました。最新の伝票をご確認ください。'
+        throw new Error(fromWorkspace ? '自動延長が反映されました。最新の伝票をご確認ください。'
           : '自動延長が反映されました。画面を開き直してご確認ください。');
       }
       const next = apply(source,command,now,demoActor());
@@ -2394,7 +2411,7 @@ async function commit(command, message, after, {fromFloor = false} = {}) {
   } catch (error) {
     if(command.type==='order'&&activeModal?.type==='order')await recoverOrderDraftAfterFailure(activeModal,error);
     if (staysActive()) {
-      if (fromFloor) toast(error.message,{error:true});
+      if (fromWorkspace) toast(error.message,{error:true});
       else showError(error.message);
     }
   } finally {
@@ -3624,10 +3641,6 @@ function paintDialog(layoutFileInput) {
     case 'security-audit':
       present('権限変更履歴',renderSecurityAudit(modal,{escape,button}),null,{style:'ops-modal'}); return;
     case 'review-operational-alert': {const alert=getOperationalAlerts(state).alerts.find(row=>row.id===modal.alertId);present('確認した内容を記録',`<p class="form-copy">${escape(alert?.title??'確認候補')} · ${escape(alert?.detail??'')}</p>${operationReason({title:'確認結果・対応内容'})}`,'確認を記録');return;}
-    case 'kitchen-stage': {
-      const line=state.tickets.find(ticket=>ticket.id===modal.ticketId)?.lines.find(line=>line.id===modal.lineId);
-      present('厨房の状態を変更',`<p class="form-copy">${escape(line?.name??'商品')} ×${escape(line?.quantity??'')} を「${escape(kitchenStages[modal.stage]??'')}」に変更します。</p>`, '確定する'); return;
-    }
     case 'audit-log':
       present(modal.registerAuditDate ? 'レジ締めの操作履歴' : modal.ticketAuditId ? '伝票の操作履歴' : '監査ログ',
         (modal.registerAuditDate ? `<p class="form-copy">営業日 ${escape(modal.registerAuditDate)}</p>` : '')
@@ -5713,7 +5726,7 @@ async function changeVisitAutoExtension(ticketId, source) {
           (resume ?? table ?? app.querySelector('#workspace'))?.focus({preventScroll:true});
           if (checkout) toast('値引きの承認後に会計できます。',{error:true});
         }
-      },{fromFloor:true});
+      },{fromWorkspace:'floor'});
   } finally {
     pendingVisitAutoExtensionTicket = null;
     render({preserveFocus:true});
@@ -5850,12 +5863,48 @@ async function reviewGuestAction(command,message){
   const result=await commit(command,message);
   if(result&&!isDeviceLocked()&&cloudState.store?.id===storeId)openDialog('guest-orders',{ticketId:command.ticketId,guestLink:previous.guestLink,guestLinkSession:previous.guestLinkSession});
 }
+async function recordKitchenStage(target){
+  if(dialog.open||committing||kitchenPendingLine||state.day.status!=='open')return;
+  const {ticket:ticketId,id:lineId,stage}=target.dataset;
+  const ticket=state.tickets.find(row=>row.id===ticketId&&['open','paid'].includes(row.status));
+  const line=ticket?.lines.find(row=>row.id===lineId);
+  if(!canAdvanceKitchenLine(line,stage))return;
+  const restoreFocus=document.activeElement===target;
+  const messages={preparing:'調理開始を記録しました。',ready:'提供待ちを記録しました。',served:'提供済みを記録しました。'};
+  kitchenPendingLine=lineId;
+  target.disabled=true;
+  target.closest('[data-kitchen-line]')?.setAttribute('aria-busy','true');
+  try{
+    await commit({type:'kitchenStage',ticketId,lineId,stage},messages[stage],undefined,{fromWorkspace:'kitchen'});
+  }finally{
+    kitchenPendingLine=null;
+    if(page==='kitchen'&&!isDeviceLocked()){
+      render({preserveFocus:true});
+      if(restoreFocus&&document.activeElement===document.body){
+        const card=[...app.querySelectorAll('[data-kitchen-line]')].find(node=>node.dataset.kitchenLine===lineId);
+        const next=card?.querySelector('.np-kitchen-actions > [data-action="kitchen-stage"]:not(:disabled)');
+        (next?.getClientRects().length?next:app.querySelector('[name=kitchenSearch]'))?.focus({preventScroll:true});
+      }
+    }
+  }
+}
 function clickAction(target) {
   const {action,id} = target.dataset;
   if (!permittedAction(action)) return;
   if(action==='floor-more'){openDialog(action);return;}
   if(action==='ticket-more'){openDialog(action,{ticketId:id,tableId:selected});return;}
   if(action==='line-more'){openDialog(action,{ticketId:target.dataset.ticket,lineId:id});return;}
+  if(action==='kitchen-filter'){
+    if(!Object.hasOwn(kitchenFilters,id)||id===kitchenFilter)return;
+    kitchenFilter=id;
+    delete kitchenLimits.active;
+    render({preserveFocus:true});return;
+  }
+  if(action==='kitchen-more'){
+    if(!['active','review','history'].includes(id))return;
+    kitchenLimits[id]=(kitchenLimits[id]??kitchenListLimit)+kitchenListLimit;
+    render({preserveFocus:true});return;
+  }
   if(action==='active-record-open'){openActiveLineView(id);return;}
   if(action==='active-record-next'||action==='active-record-prev'){
     const active=modal;if(!activeLineViewCurrent(active)||active.loading||!active.result)return;
@@ -6051,11 +6100,7 @@ function clickAction(target) {
   if(action.startsWith('procurement')) {openDialog(action,{procurementId:id,receiptId:target.dataset.receipt});return;}
 
   if(action==='review-operational-alert'&&page==='operational-alerts'){if(getOperationalAlerts(state).alerts.some(row=>row.id===id&&!row.review))openDialog('review-operational-alert',{alertId:id});return;}
-  if(action==='kitchen-stage'&&page==='kitchen'){
-    const ticket=state.tickets.find(row=>row.id===target.dataset.ticket);
-    if(!ticket||!ticket.lines.some(line=>line.id===id))return;
-    openDialog('kitchen-stage',{ticketId:ticket.id,lineId:id,stage:target.dataset.stage});return;
-  }
+  if(action==='kitchen-stage'&&page==='kitchen'){void recordKitchenStage(target);return;}
   if (action === 'rotation-board' && page === 'floor' && state.day.status === 'open') {
     openDialog(action);
     return;
@@ -7558,8 +7603,6 @@ function submitDialog(form) {
     }
     case 'review-operational-alert':
       commit({type:'reviewOperationalAlert',alertId:modal.alertId,reason:value('reason')},'確認結果を記録しました。');break;
-    case 'kitchen-stage':
-      commit({type:'kitchenStage',ticketId:modal.ticketId,lineId:modal.lineId,stage:modal.stage},'提供状況を更新しました。');break;
     case 'open':
       commit({type:'open',date:value('date'),openingCash:numeric('openingCash')},'開店しました。空席から来店を登録できます。');
       break;
@@ -8068,6 +8111,7 @@ function updateWorkspaceSearch(event) {
   }
   if (name === 'customerSearch' && customersQuery !== value) {customersQuery = value;customerListPage=0;}
   else if (page==='settings' && name==='storeSettingSearch' && storeSettingSearch!==value) storeSettingSearch=value;
+  else if (page==='kitchen' && name==='kitchenSearch' && kitchenSearch!==value) {kitchenSearch=value;kitchenLimits={};}
   else if (page === 'shifts' && name === 'shiftSearch' && shiftSearch !== value) {shiftSearch=value;shiftListPage=0;}
   else if (page === 'stock' && name === 'stockSearch' && (stockSearch !== value || stockBarcodeExact)) {
     stockSearch = value;stockBarcodeExact=false;scopedReportPages.stock=0;
@@ -8627,6 +8671,7 @@ setInterval(()=> {
     const clock=document.querySelector('#workspace-time');
     if (clock) clock.textContent=minute;
     lastMinute=minute;
+    if(page==='kitchen'&&hasWorkspace()&&!dialog.open&&!kitchenPendingLine)render({preserveFocus:true});
   }
   if (page==='floor' && hasWorkspace()) {
     const autoNotices = cloudState.coldOffline ? [] : getAutoExtensionNotices(state,now);
