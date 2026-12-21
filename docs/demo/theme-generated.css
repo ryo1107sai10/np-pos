@@ -500,6 +500,15 @@
   :where(html[data-theme="dark"]) .store-editor-advanced-body { border-top-color: #405e87; }
   :where(html[data-theme="dark"]) .store-editor-image { border-color: #405e87; }
   :where(html[data-theme="dark"]) .menu-image-preview { background: #1e304a; }
+  :where(html[data-theme="dark"]) .np-settings-search-field { background: var(--np-surface,var(--panel)); color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) label.np-settings-search .np-settings-search-field input[type=search] { box-shadow: none; background: transparent; }
+  :where(html[data-theme="dark"]) .np-setting-link { color: var(--np-ink,var(--text)); border-color: transparent; background: transparent; }
+  :where(html[data-theme="dark"]) .np-setting-link:hover { background: var(--np-raised,var(--panel)); }
+  :where(html[data-theme="dark"]) .np-setting-icon { background: var(--np-brand-soft,var(--panel)); color: var(--np-brand,var(--accent)); }
+  :where(html[data-theme="dark"]) .np-setting-label small, :where(html[data-theme="dark"]) .np-setting-link > .icon, :where(html[data-theme="dark"]) .np-setting-result-count, :where(html[data-theme="dark"]) .np-setting-empty { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-setting-frequent .np-setting-link, :where(html[data-theme="dark"]) .np-setting-section { background: var(--np-surface,var(--panel)); }
+  :where(html[data-theme="dark"]) .np-setting-frequent .np-setting-link:hover { border-color: var(--np-brand,var(--accent)); }
+  :where(html[data-theme="dark"]) .np-setting-section > summary { color: var(--np-ink,var(--text)); }
   /* cloud-ui.css */
   :where(html[data-theme="dark"]) .np-cloud-banner, :where(html[data-theme="dark"]) .np-cloud-card { border-color: #405e87; background: #202b40; box-shadow: 0 4px 14px #060c180b; }
   :where(html[data-theme="dark"]) .np-cloud-banner { background: linear-gradient(105deg,#29243d,#202b40 72%); }
