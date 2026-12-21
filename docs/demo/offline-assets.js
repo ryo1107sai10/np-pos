@@ -1,6 +1,6 @@
 // Isolated public demo assets.
 self.npPosStatic = {
-  revision: '70b2a2555aaf74eaf2e6',
+  revision: '761092af720f9c9b6c61',
   assets: [
     ["accessibility.css","sha256-SGLarOD/nZRjmyNE6lP1q4FsGjGo/mOJYfyvj55aAFI="],
     ["accounting-csv.mjs","sha256-2opI/96GwbkBldOwAlF2pXsFuTqYDYkgbbDkkfsS7mU="],
@@ -25,7 +25,7 @@ self.npPosStatic = {
     ["cash-accounts.mjs","sha256-rNag4DCMGSDULUjII0N9QoMfhT71YNwlxp20pNpMBUA="],
     ["cash-ledger.mjs","sha256-JrAeI/mClIvAl84gVuiuDLZ6kP9V1BaUfqTF9mVaQaI="],
     ["cash-report.mjs","sha256-VkMW/PRgmpIRF2VzvrBZe5w+f7C6ggjzGUrLBN9n8mo="],
-    ["cash-workspace.mjs","sha256-6rvgp5RiSW8WaL65PN4PIx9FSqJ58f6unhExs7uzYzg="],
+    ["cash-workspace.mjs","sha256-wweWR/etRH6YKPDsGDz1MypkG3a3QPkaDKqPVbhIon0="],
     ["cast-duty.mjs","sha256-QYQDSwZYI/3AvekIU/SC96+EyOXhS4wcE+Z6L13OKCM="],
     ["cast-performance.mjs","sha256-AIWmgMUMlbF3F02IM/uZoTRfE3/BNoK+/ASDmLkyBUc="],
     ["cast-rate-history.mjs","sha256-QClviT3NqKi1Pu9M9ubM3WYZU2SdlSTNdlZeREnR0D8="],
