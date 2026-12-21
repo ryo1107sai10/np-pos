@@ -276,12 +276,46 @@
   .workspace-menu { border: 1px solid var(--np-stroke); border-radius: 15px; background: var(--np-glass); color: var(--np-ink); box-shadow: var(--np-float); backdrop-filter: blur(18px); }
   .workspace-menu-head { border-color: var(--np-divider); }
   .workspace-menu-head h2 { color: var(--np-ink); }
-  .workspace-menu-search { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; padding: 4px 13px 8px; }
+  .workspace-menu-search { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; padding: 12px 13px 8px; }
   .workspace-menu-search label { width: 100%; }
   .workspace-menu-search input { width: 100%; min-height: 44px; border: 1px solid var(--np-stroke); background: var(--np-surface); color: var(--np-ink); border-radius: 9px; padding: 9px 12px; font-size: 13px; }
   .workspace-menu-search input::placeholder { color: var(--np-subtle); }
   .workspace-search-count,.workspace-menu-empty { color: var(--np-subtle); font-size: 12px; }
   .workspace-menu-empty { padding: 16px 10px; text-align: center; }
+  .workspace-menu-nav { padding-top: 2px; }
+  .workspace-menu-nav details { margin-top: 6px; }
+  .workspace-menu-nav summary, .report-options > summary {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    min-height: 44px; padding: 8px 12px; color: var(--np-ink); background: var(--np-surface);
+    border: 1px solid var(--np-stroke); border-radius: 9px; font-size: 13px; font-weight: 700; cursor: pointer;
+  }
+  .workspace-menu-nav summary::-webkit-details-marker, .report-options > summary::-webkit-details-marker { display: none; }
+  .workspace-menu-nav details[open] > summary .icon, .report-options[open] > summary .icon { transform: rotate(180deg); }
+  .workspace-menu-nav details > ul { margin-top: 4px; }
+  .workspace-menu-demo { margin-bottom: 9px; border-radius: 9px; background: var(--np-brand-soft); border: 1px solid var(--np-brand-line); }
+  .mobile-primary-nav { display: none; }
+  .report-overview { margin-bottom: 12px; }
+  .report-overview-date { margin-bottom: 7px; color: var(--np-subtle); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .report-overview-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); gap: 8px; }
+  .report-overview-card {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 14px;
+    border: 1px solid var(--np-stroke); border-radius: 12px; background: var(--np-surface); color: var(--np-ink);
+  }
+  .report-overview-sales { background: var(--np-brand-soft); border-color: var(--np-brand-line); }
+  .report-overview-card h2 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 14px; }
+  .report-overview-card h2 .icon { color: var(--np-brand); }
+  .report-overview-sales > strong { font-size: clamp(24px,4vw,36px); line-height: 1.1; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
+  .report-overview-card p, .report-overview-card dt, .report-close-status { color: var(--np-subtle); font-size: 12px; }
+  .report-overview-card dl { display: grid; align-content: start; width: 100%; gap: 4px; margin: 0; }
+  .report-overview-card dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .report-overview-card dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .report-overview-card .btn { min-height: 44px; margin-top: auto; }
+  .report-overview-card .btn-quiet { padding-inline: 0; }
+  .report-options { margin-bottom: 12px; }
+  .report-options > summary span { margin-left: auto; color: var(--np-subtle); font-size: 11px; font-weight: 500; }
+  .report-options-body { display: grid; gap: 8px; margin-top: 6px; }
+  .report-options-body > .ops-tools { margin: 0; }
+  .report-filter-active { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; color: var(--np-subtle); font-size: 12px; }
   .workspace-menu-nav ul { background: var(--np-surface); border-color: var(--np-stroke); border-radius: 9px; }
   .workspace-menu-item { border-radius: 7px; }
   .workspace-menu-item[aria-current="page"], .workspace-menu-item:hover { color: var(--np-brand); background: var(--np-brand-soft); border-color: var(--np-brand-line); }
@@ -328,6 +362,21 @@
   @media (max-width: 610px) {
     .shell { padding-top: 0; }
     .sidebar { height: auto; top: auto; background: var(--np-glass); border-radius: 14px; backdrop-filter: blur(16px) saturate(120%); }
+    .sidebar .side-nav, .sidebar .side-bottom, #workspace-menu-toggle { display: none; }
+    .mobile-primary-nav { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 3px; width: 100%; }
+    .mobile-primary-nav .nav-link {
+      align-content: center; justify-items: center; gap: 3px; min-height: 50px; padding: 3px;
+      border-radius: 9px; color: var(--np-subtle);
+    }
+    .mobile-primary-nav .nav-link span { display: block; width: auto; height: auto; font-size: 11px; }
+    .mobile-primary-nav .nav-link[aria-current="page"], .mobile-primary-nav .nav-link[aria-expanded="true"] {
+      color: var(--np-brand); background: var(--np-brand-soft); border-color: var(--np-brand-line); box-shadow: none;
+    }
+    .mobile-primary-nav .nav-link[aria-current="page"]::after { display: none; }
+    .mobile-primary-nav .nav-link[aria-current="page"] .icon { color: inherit; }
+    .report-overview-grid { grid-template-columns: 1fr; }
+    .report-overview-card { padding: 10px 12px; gap: 6px; }
+    .report-overview-card .btn { align-self: stretch; justify-content: center; }
     .workspace { padding-top: max(8px,env(safe-area-inset-top)); }
     .workspace-top { margin-bottom: 12px; gap: 6px; padding: 2px 6px; }
     .workspace-top-leading { flex: 1 1 auto; min-width: 0; gap: 8px; }
@@ -343,6 +392,7 @@
     .page-head p { font-size: 11px; margin-top: 3px; }
     .workspace[data-page="floor"] .page-head { display: grid; grid-template-columns: minmax(0,1fr); }
     .workspace[data-page="floor"] .page-head p { display: none; }
+    .workspace[data-page="reports"] .page-head { align-items: flex-start; }
     .workspace[data-page="floor"] .page-head .actions {
       display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px;
     }

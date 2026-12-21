@@ -7,7 +7,7 @@ for(const width of [1440,390])test(`personal cast commission scheduling, inherit
   const at=Date.now(),s=apply(createDemo('closed',at),{type:'open',openingCash:20000},at),future=businessDate(at+86400000);
   await page.addInitScript(value=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',value);},JSON.stringify(s));
   const errors=[];page.on('pageerror',error=>errors.push(error.message));await page.goto('/#floor');
-  const modal=page.locator('#dialog'),edit=async()=>{await page.locator('#workspace-menu-toggle').click();await page.locator('[data-action=cast-rate-settings]').click();await modal.locator('[name=rateScheduleCast]').selectOption('cast1');};
+  const modal=page.locator('#dialog'),edit=async()=>{await page.getByRole('button',{name:'メニューを開く',exact:true}).click();await page.locator('#workspace-menu summary').filter({hasText:/^店舗設定$/}).click();await page.locator('[data-action=cast-rate-settings]').click();await modal.locator('[name=rateScheduleCast]').selectOption('cast1');};
   await edit();await modal.locator('[name=rateScheduleDate]').fill(future);await modal.locator('[name=rateSchedule-fixed]').fill('0');
   await modal.locator('[name=rateSchedule-rate]').fill('12.34');await modal.locator('[name=rateSchedule-points]').fill('');
   await modal.locator('[name=reason]').fill('翌日からの個人歩合変更');await modal.getByRole('button',{name:'個人歩合の適用日を保存',exact:true}).click();await expect(modal).not.toBeVisible();

@@ -12,7 +12,7 @@ function fixture(){
  return {state,date};
 }
 async function openRange(page,date){
- await page.locator('#workspace-menu-toggle').click();await page.locator('[data-action=archive-accounting-open]').click();
+ await page.getByRole('button',{name:'メニューを開く',exact:true}).click();await page.locator('#workspace-menu summary').filter({hasText:/^分析・レポート$/}).click();await page.locator('[data-action=archive-accounting-open]').click();
  const modal=page.locator('#dialog');await modal.locator('[name=archiveAccountingStart]').fill(date);await modal.locator('[name=archiveAccountingEnd]').fill(date);return modal;
 }
 test('mobile demo reconciles closed-day freee journal and cash export, excludes open days and clears stale format',async({page,baseURL})=>{

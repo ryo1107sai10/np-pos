@@ -17,7 +17,7 @@ test('admin demo issues, applies, releases and redeems one-time coupon',async({p
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
 });
 test('daily report downloads a genuine native Excel workbook from the selected period',async({page})=>{
- await local(page);await page.goto('/#reports');await expect(page.getByRole('button',{name:'日報・レジ締めExcel',exact:true})).toBeEnabled();
+ await local(page);await page.goto('/#reports');await page.locator('[data-report-options] summary').click();await expect(page.getByRole('button',{name:'日報・レジ締めExcel',exact:true})).toBeEnabled();
  const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'日報・レジ締めExcel',exact:true}).click()]);
  expect(download.suggestedFilename()).toMatch(/\.xlsx$/);const bytes=await readFile(await download.path());expect(bytes.readUInt32LE(0)).toBe(0x04034b50);expect(bytes.includes(Buffer.from('xl/worksheets/sheet2.xml'))).toBe(true);
 });

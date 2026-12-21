@@ -43,7 +43,7 @@ test('mobile large-store admin selects a prior month, checks server evidence, fi
   return route.continue();
  });
  await page.goto('/#floor');await expect(page.getByRole('heading',{name:'営業限定モード（履歴は分割取得）'})).toBeVisible();
- await page.locator('#workspace-menu-toggle').click();await page.locator('#workspace-menu [data-id=payroll]').click();
+ await page.getByRole('button',{name:'メニューを開く',exact:true}).click();await page.locator('#workspace-menu summary').filter({hasText:/^スタッフ管理$/}).click();await page.locator('#workspace-menu [data-id=payroll]').click();
  await expect(page.getByText('分割営業モードのキャスト給与です。',{exact:false})).toBeVisible();
  await page.locator('[data-payroll-month]').fill(month);await page.locator('[data-payroll-cast]').selectOption(castId);
  const modal=page.locator('#dialog');
@@ -69,6 +69,6 @@ test('mobile large-store admin selects a prior month, checks server evidence, fi
  expect(commands.map(row=>row.type)).toEqual(['savePayrollRate','savePayrollDraft','finalizePayroll','savePayrollRate']);expect(readRequests).toHaveLength(2);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
  role='manager';await page.reload();await expect(page.getByRole('heading',{name:'営業限定モード（履歴は分割取得）'})).toBeVisible();
- await page.locator('#workspace-menu-toggle').click();await expect(page.locator('#workspace-menu [data-id=payroll]')).toHaveCount(0);
+ await page.getByRole('button',{name:'メニューを開く',exact:true}).click();await expect(page.locator('#workspace-menu [data-id=payroll]')).toHaveCount(0);
  expect(errors).toEqual([]);
 });

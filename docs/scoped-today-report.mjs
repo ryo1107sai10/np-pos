@@ -1,4 +1,5 @@
 import {encodeCsv} from './csv-file.mjs';
+import {renderReportOptions,renderReportOverview} from './reports.mjs';
 import {cashMovementCategoryLabel,cashMovementKinds,getCashMovements,totalCashMovements} from './cash-ledger.mjs';
 
 const salesFields=[['sales','確定売上'],['tickets','会計済み組数'],['guests','会計済み人数']];
@@ -87,7 +88,9 @@ export function renderScopedTodayReport(page,state,scope,revision,api){
     ...voided.map(row=>({key:row.id,number:row.number,at:row.departedAt??row.createdAt,reason:'未会計伝票の取消',label:'未会計取消',action:report.status==='open'?button('伝票を再オープン','reopen-ticket',{id:row.id,tone:'quiet'}):''}))];
   const cancelledMax=Math.max(0,Math.ceil(cancellations.length/30)-1),cancelledIndex=Math.max(0,Math.min(cancelledMax,api.cancelledPage??0));
   const cancelledPanel=scope.role==='admin'?panel('本営業日の取消・返金済み伝票',cancellations.length?table(['伝票番号','時刻','区分','理由','操作'],cancellations.slice(cancelledIndex*30,(cancelledIndex+1)*30).map(row=>[escape(row.number),escape(time(row.at)),escape(row.label),escape(row.reason),row.action||'—']),api)+(cancelledMax?`<div class="actions"><span>${cancelledIndex+1} / ${cancelledMax+1}ページ</span>${cancelledIndex?button('前の取消30件','scope-cancelled-page',{id:cancelledIndex-1}):''}${cancelledIndex<cancelledMax?button('次の取消30件','scope-cancelled-page',{id:cancelledIndex+1}):''}</div>`:''):'<p class="notice">本営業日の取消記録はありません。</p>'):'';
-  return `<div class="lr-view">${today}${panel('売上・来店',values(salesFields,report,api))}${staff?'':`<div class="lr-split">${panel('決済方法別の受取額',values(receiptFields,report,api)+'<p class="form-hint">保存された受取額（前受金を含む）です。返金後売上とは別の金額です。</p>')}${register}</div>${cash}`}${panel('本営業日の会計履歴',history)}${cancelledPanel}</div>`;
+  const overview = renderReportOverview(report,{...api,canViewCash:!staff});
+  return `${overview}${api.reportContext ?? ''}${renderReportOptions(today+(api.reportExtras ?? ''),{...api,scoped:true})}
+  <div class="lr-view">${staff?'':`<div class="lr-split">${panel('決済方法別の受取額',values(receiptFields,report,api)+'<p class="form-hint">保存された受取額（前受金を含む）です。返金後売上とは別の金額です。</p>')}${register}</div>${cash}`}${panel('本営業日の会計履歴',history)}${cancelledPanel}</div>`;
 }
 
 // Quantities and reorder thresholds are live master values. The scoped view

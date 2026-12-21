@@ -7,7 +7,7 @@ import { businessDate, getTicketTableLabels } from './engine.mjs';
 import { getCommissionReport } from './commission-report.mjs';
 import { operationBusinessDate, registerCutoff } from './register-config.mjs';
 import { getInventoryCostSummary, purchaseCancellationBlocker } from './inventory-operations.mjs';
-import { getReportPeriod } from './report-period.mjs';
+import { getReportDay, getReportPeriod } from './report-period.mjs';
 import { barcodeScannerAvailable } from './barcode-scanner.mjs';
 
 const formatDay = new Intl.DateTimeFormat('ja-JP', {
@@ -279,6 +279,35 @@ function registerAuditButton(date, api) {
     data-id="${api.escape(date)}">締めの操作履歴</button>` : '';
 }
 
+export function renderReportOverview(today, {escape, icon, yen, button, canViewCash = true, canOpenCash = false}) {
+  const money = (value) => Number.isFinite(value) ? yen(value) : '—';
+  const open = today.status === 'open';
+  const average = today.guests > 0 && Number.isFinite(today.sales) ? Math.round(today.sales / today.guests) : null;
+  const cash = canViewCash ? `<section class="report-overview-card"><h2>${icon('cash',18)}入出金</h2>
+    <dl><div><dt>入金</dt><dd>${money(today.cashIn)}</dd></div><div><dt>出金（経費含む）</dt><dd>${money(today.cashOut)}</dd></div></dl>
+    ${canOpenCash ? button('入出金管理','navigate',{id:'cash',glyph:'chevron-right',tone:'quiet'}) : ''}</section>
+    <section class="report-overview-card"><h2>${icon('wallet',18)}レジ締め</h2>
+    <dl><div><dt>理論残高</dt><dd>${money(today.expectedCash)}</dd></div>
+    ${open ? '' : `<div><dt>実残高</dt><dd>${money(today.actualCash)}</dd></div>
+    <div><dt>差額</dt><dd>${today.discrepancy == null ? '—' : signedYen(today.discrepancy,yen,true)}</dd></div>`}</dl>
+    ${open ? button?.('閉店処理','close',{glyph:'checkout',tone:'primary'}) ?? '' : `<span class="report-close-status">${today.actualCash == null ? '締め記録なし' : '締め済み'}</span>`}</section>` : '';
+  return `<section class="report-overview" aria-label="本営業日のサマリー">
+    <div class="report-overview-date">営業日 <time datetime="${escape(today.date)}">${escape(today.date)}</time></div>
+    <div class="report-overview-grid">
+      <section class="report-overview-card report-overview-sales"><h2>${icon('chart',18)}今日の売上</h2>
+        <strong>${money(today.sales)}</strong>
+        <p><span>確定売上</span> · 会計済み ${today.tickets ?? '—'}組 / ${today.guests ?? '—'}名</p>
+        ${average == null ? '' : `<dl><div><dt>客単価</dt><dd>${yen(average)}</dd></div></dl>`}</section>
+      ${cash}
+    </div></section>`;
+}
+
+export function renderReportOptions(content, api) {
+  return `<details class="report-options" data-report-options${api.reportOptionsOpen ? ' open' : ''}>
+    <summary>その他<span>${api.scoped ? '期間集計・CSV' : '期間指定・印刷・CSV'}</span>${api.icon('chevron-down',16)}</summary>
+    <div class="report-options-body">${content}</div></details>`;
+}
+
 function describeClosing(period, current, api) {
   const {icon, yen, escape} = api;
   const close = period.closed;
@@ -476,11 +505,11 @@ function renderDaily(state, api, period, current, controls) {
   const guests = asNumber(current.guests);
   return `<div class="lr-view">
     ${controls}
-    <div class="lr-stats lr-stats-daily">
+    ${print || period.date !== state.day.date ? `<div class="lr-stats lr-stats-daily">
     ${stat(api, 'chart', '確定売上', yen(asNumber(current.sales)), 'accent')}
     ${stat(api, 'ticket', '会計済みの組数', `${asNumber(current.tickets)}<small> 組</small>`)}
     ${stat(api, 'users', '会計済みの客数', `${guests}<small> 名</small>`)}
-    ${stat(api, 'wallet', '客単価', guests ? yen(Math.round(asNumber(current.sales) / guests)) : '—')}</div>
+    ${stat(api, 'wallet', '客単価', guests ? yen(Math.round(asNumber(current.sales) / guests)) : '—')}</div>` : ''}
     ${describeClosing(period, current, api)}
     ${!print&&api.canCorrectRegister===true&&period.closed?renderCloseEvidence(period.closed,state,api):''}
     ${tenderBreakdown(current, api)}
@@ -625,7 +654,15 @@ export function renderReport(page, state, api) {
   const currentMonth = state.day.date.slice(0,7);
   const interval = {mode:'day',month:currentMonth,start:`${currentMonth}-01`,end:state.day.date,...api.reportInterval};
   const period = getReportPeriod(state,{...interval,date:api.reportDate});
-  const controls = renderReportControls(state,interval,period,api);
   const day = period.mode === 'day' ? period.days[0] : null;
-  return day ? renderDaily(state, api, day, day.current, controls) : renderMultipleDays(period, api, controls);
+  const today = period.days.find(({date}) => date === state.day.date) ?? getReportDay(state);
+  const overview = today ? renderReportOverview({...today.current,date:today.date,status:state.day.status,
+    actualCash:today.closed?.actualCash,discrepancy:today.closed?.discrepancy}, api) : '';
+  const controls = renderReportOptions(renderReportControls(state,interval,period,api) + (api.reportExtras ?? ''), api);
+  const filterActive = period.mode !== 'day' || period.start !== state.day.date;
+  const filterNotice = filterActive ? `<div class="report-filter-active"><span>${period.valid
+    ? `表示中の営業日 ${api.escape(period.start)}${period.end === period.start ? '' : ` 〜 ${api.escape(period.end)}`}`
+    : '集計期間を確認してください'}</span>${api.button?.('本営業日へ戻る','report-day',{id:state.day.date,tone:'quiet'}) ?? ''}</div>` : '';
+  const details = day ? renderDaily(state, api, day, day.current, '') : renderMultipleDays(period, api, '');
+  return overview + controls + filterNotice + details;
 }

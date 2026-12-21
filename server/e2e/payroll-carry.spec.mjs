@@ -2,7 +2,8 @@ import {test,expect} from '@playwright/test';
 test('previous-month refund adjustment is visible and finalized in the next demo payroll while original stays frozen',async({page,baseURL})=>{
  await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());
  await page.setViewportSize({width:390,height:844});await page.goto('/#floor');
- await page.getByRole('button',{name:'サンプル操作',exact:true}).click();await page.getByRole('button',{name:'確定給与の繰越調整を試す'}).click();
+ await page.getByRole('button',{name:'メニューを開く',exact:true}).click();
+ await page.getByRole('dialog',{name:'メニュー',exact:true}).getByRole('button',{name:'サンプル操作',exact:true}).click();await page.getByRole('button',{name:'確定給与の繰越調整を試す'}).click();
  await expect(page.getByRole('heading',{name:'前月会計訂正の繰越明細'})).toBeVisible();
  await expect(page.locator('.payroll-total')).toContainText('¥2,600');
  const before=await page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')));const oldRecord=before.payroll.records.find(r=>r.month===before.payrollCorrections[0].sourceMonth&&r.status==='final');expect(oldRecord.snapshot.net).toBe(3400);
@@ -15,7 +16,8 @@ test('previous-month refund adjustment is visible and finalized in the next demo
 test('advanced payroll sample shows frozen source actuals and next-month deduction on a smartphone',async({page,baseURL})=>{
  await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());
  await page.setViewportSize({width:390,height:844});await page.goto('/#floor');
- await page.getByRole('button',{name:'サンプル操作',exact:true}).click();await page.getByRole('button',{name:'実績・計算式連動の給与訂正を試す'}).click();
+ await page.getByRole('button',{name:'メニューを開く',exact:true}).click();
+ await page.getByRole('dialog',{name:'メニュー',exact:true}).getByRole('button',{name:'サンプル操作',exact:true}).click();await page.getByRole('button',{name:'実績・計算式連動の給与訂正を試す'}).click();
  await expect(page.locator('.payroll-total')).toContainText('¥2,150');
  await page.getByText('元月実績の訂正内訳',{exact:true}).click();
  await expect(page.getByText('キャストドリンク ／ 数量',{exact:true})).toBeVisible();

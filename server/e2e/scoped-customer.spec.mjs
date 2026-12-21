@@ -32,7 +32,7 @@ for(const typed of [false,true])test(`mobile V${typed?14:4} customer master page
   return route.continue();
  });
  await page.setViewportSize({width:390,height:844});await page.goto('/#floor');
- await expect(page.getByText('顧客分割テスト店',{exact:true}).first()).toBeVisible();
+ await expect(page.getByRole('region',{name:'クラウド店舗'})).toContainText('顧客分割テスト店');
  // Initial scope selection intentionally closes a menu opened before sync.
  await page.getByRole('button',{name:'ホールのその他',exact:true}).click();
  await page.locator('#dialog').getByRole('button',{name:'顧客管理',exact:true}).click();

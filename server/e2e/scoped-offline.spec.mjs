@@ -36,7 +36,7 @@ for(const streamedArchiveMode of [false,true])test(`PIN-protected split store ${
  await page.setViewportSize({width:390,height:844});await page.goto('/#floor');
  await expect(page.getByRole('region',{name:'クラウド店舗'})).toContainText('分割オフライン試験店');
  await page.getByRole('button',{name:'メニューを開く'}).click();
- await page.getByRole('button',{name:'この端末の画面ロック',exact:true}).click();
+ await page.locator('#workspace-menu summary').filter({hasText:/^アカウント$/}).click();await page.getByRole('button',{name:'この端末の画面ロック',exact:true}).click();
  await page.locator('[name=deviceLockEnabled]').selectOption('on');await page.locator('[name=deviceNewPin]').fill(pin);await page.locator('[name=deviceConfirmPin]').fill(pin);
  await page.locator('#submit-dialog').click();await expect(page.locator('#dialog')).not.toBeVisible();
  // Observe the actual persisted encrypted record before closing the tab.

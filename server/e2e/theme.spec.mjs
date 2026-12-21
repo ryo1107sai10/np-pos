@@ -22,7 +22,7 @@ test('device theme controls persist, follow system and preserve dark text contra
   const root=page.locator('html');
   await expect(root).toHaveAttribute('data-theme','light');
   const initial=await page.evaluate(()=>localStorage.getItem('np-pos.demo.v1'));
-  await page.locator('#workspace-menu-toggle').click();
+  await page.getByRole('button',{name:'メニューを開く',exact:true}).click();
   await page.locator('.np-theme-options label').filter({has:page.locator('[name=np-theme][value=dark]')}).click({timeout:5000});
   await expect(root).toHaveAttribute('data-theme','dark');
   await expect(page.locator('[name=np-theme][value=dark]')).toBeChecked();
@@ -42,7 +42,7 @@ test('device theme controls persist, follow system and preserve dark text contra
   expect(await ratio(page,'.lr-panel-head h2','.lr-panel')).toBeGreaterThan(4.5);
   await page.setViewportSize({width:390,height:844});
   await page.goto('/#floor');
-  await page.locator('#workspace-menu-toggle').click();
+  await page.getByRole('button',{name:'メニューを開く',exact:true}).click();
   await expect(page.locator('.np-theme-switch')).toBeVisible();
   await page.locator('.np-theme-options label').filter({has:page.locator('[name=np-theme][value=light]')}).click({timeout:5000});
   await expect(root).toHaveAttribute('data-theme','light');

@@ -20,13 +20,13 @@ test('PIN-protected order draft survives actual tab closure, and an uncertain su
   return route.continue();
  });
  await page.goto('/#floor');await expect(page.getByText('保護下書きテスト店',{exact:true}).first()).toBeVisible();
- await page.getByRole('button',{name:'メニューを開く'}).click();await page.getByRole('button',{name:'この端末の画面ロック',exact:true}).click();
+ await page.getByRole('button',{name:'メニューを開く'}).click();await page.locator('#workspace-menu summary').filter({hasText:/^アカウント$/}).click();await page.getByRole('button',{name:'この端末の画面ロック',exact:true}).click();
  await page.locator('[name=deviceLockEnabled]').selectOption('on');await page.locator('[name=deviceNewPin]').fill(pin);await page.locator('[name=deviceConfirmPin]').fill(pin);await page.locator('#submit-dialog').click();await expect(page.getByRole('dialog')).not.toBeVisible();
  await openOrder(page);await page.getByRole('button',{name:'ドリンク',exact:true}).click();await page.locator('button.product[data-id=highball]').click();await page.locator('[name=quantity]').fill('3');
  await expect(page.locator('#order-draft-status')).toContainText('PINで暗号化した端末内');await expect.poll(async()=>{const rows=await vaultRows(page);return rows.some(row=>row.status==='active'&&row.hasCipher);}).toBeTruthy();
  expect(await page.evaluate(()=>sessionStorage.getItem('np-pos.order-drafts.cloud.v1'))).toBeNull();expect((await vaultRows(page))[0].plainKeys).not.toContain('data');expect(operations).toHaveLength(0);
  await closeDraft(page);
- await page.getByRole('button',{name:'メニューを開く'}).click();await page.getByRole('button',{name:'この端末の画面ロック',exact:true}).click();
+ await page.getByRole('button',{name:'メニューを開く'}).click();await page.locator('#workspace-menu summary').filter({hasText:/^アカウント$/}).click();await page.getByRole('button',{name:'この端末の画面ロック',exact:true}).click();
  await page.locator('[name=deviceCurrentPin]').fill(pin);await page.locator('[name=deviceNewPin]').fill('623801');await page.locator('[name=deviceConfirmPin]').fill('623801');await page.locator('#submit-dialog').click();await expect(page.locator('.form-error')).toContainText('PINの変更・解除前');await page.getByRole('button',{name:'閉じる',exact:true}).click();
  await page.close();let reopened=await context.newPage();await reopened.goto('/#floor');await unlock(reopened);await openOrder(reopened);await expect(reopened.locator('[name=quantity]')).toHaveValue('3');await expect(reopened.getByRole('button',{name:'注文を確定',exact:true})).toBeDisabled();
  await reopened.getByRole('button',{name:'下書き内容を確認済み'}).click();await reopened.getByRole('button',{name:'注文を確定',exact:true}).click();await expect(reopened.locator('#order-draft-status')).toContainText('この控えは再送できません');await expect.poll(async()=>{const rows=await vaultRows(reopened);return rows.some(row=>row.status==='intent'&&row.hasCipher);}).toBeTruthy();

@@ -29,7 +29,7 @@ test('mobile large-store admin registers internal staff, records wage and attend
   return route.continue();
  });
  await page.goto('/#floor');await expect(page.getByRole('heading',{name:'営業限定モード（履歴は分割取得）'})).toBeVisible();
- await page.locator('#workspace-menu-toggle').click();await page.locator('#workspace-menu [data-id=staff-payroll]').click();
+ await page.getByRole('button',{name:'メニューを開く',exact:true}).click();await page.locator('#workspace-menu summary').filter({hasText:/^スタッフ管理$/}).click();await page.locator('#workspace-menu [data-id=staff-payroll]').click();
  await expect(page.getByText('分割営業モードの従業員専用給与です。',{exact:false})).toBeVisible();
  const modal=page.locator('#dialog');
  const click=name=>page.getByRole('button',{name,exact:true}).click();
@@ -59,6 +59,6 @@ test('mobile large-store admin registers internal staff, records wage and attend
  // The manager workspace with the real read projection cannot enter either
  // new admin-only scope page or open the staff payroll action.
  role='manager';await page.reload();await expect(page.getByRole('heading',{name:'営業限定モード（履歴は分割取得）'})).toBeVisible();
- await page.locator('#workspace-menu-toggle').click();await expect(page.locator('#workspace-menu [data-id=staff-payroll]')).toHaveCount(0);await expect(page.locator('#workspace-menu [data-id=attendance]')).toHaveCount(0);
+ await page.getByRole('button',{name:'メニューを開く',exact:true}).click();await expect(page.locator('#workspace-menu [data-id=staff-payroll]')).toHaveCount(0);await expect(page.locator('#workspace-menu [data-id=attendance]')).toHaveCount(0);
  expect(errors).toEqual([]);
 });

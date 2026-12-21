@@ -10,8 +10,8 @@ test('mobile admin demo can date-filter combined payroll reference and export CS
   await page.addInitScript(saved=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',saved);},JSON.stringify(state));
   await page.goto('/#floor');
   const stored=await page.evaluate(()=>localStorage.getItem('np-pos.demo.v1'));
-  await page.locator('#workspace-menu-toggle').click();
-  await page.locator('[data-action=archive-payroll-range-open]').click();
+  await page.getByRole('button',{name:'メニューを開く',exact:true}).click();
+  await page.locator('#workspace-menu summary').filter({hasText:/^スタッフ管理$/}).click();await page.locator('[data-action=archive-payroll-range-open]').click();
   const modal=page.locator('#dialog');
   await modal.locator('[name=archivePayrollStart]').fill('2026-11-01');
   await modal.locator('[name=archivePayrollEnd]').fill('2026-11-30');

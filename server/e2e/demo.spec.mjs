@@ -31,6 +31,6 @@ test('mobile floor fits viewport and exposes workspace menu',async({page})=>{
   await expect(page.getByRole('heading',{name:'ホール',exact:true})).toBeVisible();
   const dimensions=await page.evaluate(()=>({width:innerWidth,documentWidth:document.documentElement.scrollWidth}));
   expect(dimensions.documentWidth).toBeLessThanOrEqual(dimensions.width+1);
-  await page.locator('#workspace-menu-toggle').click();
+  await page.getByRole('button',{name:'メニューを開く',exact:true}).click();
   await expect(page.locator('#workspace-menu')).toBeVisible();
 });

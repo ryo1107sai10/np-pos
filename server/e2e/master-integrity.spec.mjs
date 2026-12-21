@@ -42,12 +42,12 @@ test('V16 scoped cloud smartphone permits role edits while common extension deta
   }
   return route.continue();
  });
- await page.setViewportSize({width:390,height:844});await page.goto('/#floor');await expect(page.getByText('設定分割テスト店',{exact:true}).first()).toBeVisible();await expect(page.getByText(/共通設定の旧拡張項目は個別閲覧/)).toBeVisible();
+ await page.setViewportSize({width:390,height:844});await page.goto('/#floor');await expect(page.getByRole('region',{name:'クラウド店舗'})).toContainText('設定分割テスト店');await expect(page.getByText(/共通設定の旧拡張項目は個別閲覧/)).toBeVisible();
  await page.getByRole('button',{name:'締め済み履歴を分割表示'}).click();const modal=page.locator('#dialog');await modal.getByRole('button',{name:'保存方式の事前確認'}).click();
  const settings=modal.getByRole('region',{name:'共通店舗設定の個別閲覧'});await expect(settings).toBeVisible();expect(reads).toHaveLength(0);
  await settings.locator('[name=storeConfigSection]').selectOption('controls');await settings.locator('[name=storeConfigField]').fill('legacyMemo');await settings.getByRole('button',{name:'店舗設定を検索'}).click();await expect(settings.locator('pre')).toContainText('個別取得する店舗拡張情報');expect(reads[0]).toMatchObject({section:'controls',field:'legacyMemo',revision:'30'});
  await modal.getByRole('button',{name:'閉じる',exact:true}).click();
- await page.locator('#workspace-menu-toggle').click();await page.locator('[data-action=role-policy]').click();
+ await page.getByRole('button',{name:'メニューを開く',exact:true}).click();await page.locator('#workspace-menu summary').filter({hasText:/^店舗設定$/}).click();await page.locator('[data-action=role-policy]').click();
  await modal.locator('[name=roleName-manager]').fill('変更した役職');await modal.getByRole('button',{name:'権限を保存',exact:true}).click();await expect(modal).not.toBeVisible();
  expect(writes[0]).toMatchObject({type:'saveRolePolicy',policy:{manager:{label:'変更した役職'}}});expect(canonical.controls.legacyMemo.note).toBe('個別取得する店舗拡張情報');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
 });
