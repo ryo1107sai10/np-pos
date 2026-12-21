@@ -381,23 +381,6 @@
   .inventory-item-details .btn { min-height: 44px; }
   .inventory-workspace .inventory-options { margin: 0; }
   .inventory-pagination { justify-content: center; padding: 9px; border-top: 1px solid var(--np-divider); }
-  .report-overview { margin-bottom: 12px; }
-  .report-overview-date { margin-bottom: 7px; color: var(--np-subtle); font-size: 12px; font-variant-numeric: tabular-nums; }
-  .report-overview-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); gap: 8px; }
-  .report-overview-card {
-    display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 14px;
-    border: 1px solid var(--np-stroke); border-radius: 12px; background: var(--np-surface); color: var(--np-ink);
-  }
-  .report-overview-sales { background: var(--np-brand-soft); border-color: var(--np-brand-line); }
-  .report-overview-card h2 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 14px; }
-  .report-overview-card h2 .icon { color: var(--np-brand); }
-  .report-overview-sales > strong { font-size: clamp(24px,4vw,36px); line-height: 1.1; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
-  .report-overview-card p, .report-overview-card dt, .report-close-status { color: var(--np-subtle); font-size: 12px; }
-  .report-overview-card dl { display: grid; align-content: start; width: 100%; gap: 4px; margin: 0; }
-  .report-overview-card dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-  .report-overview-card dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .report-overview-card .btn { min-height: 44px; margin-top: auto; }
-  .report-overview-card .btn-quiet { padding-inline: 0; }
   .report-options { margin-bottom: 12px; }
   .report-options > summary span { margin-left: auto; color: var(--np-subtle); font-size: 11px; font-weight: 500; }
   .report-options-body { display: grid; gap: 8px; margin-top: 6px; }
