@@ -307,7 +307,6 @@
   :where(html[data-theme="dark"]) .lr-count { border-color: #405e87; color: var(--lr-muted); background: #1e304a; }
   :where(html[data-theme="dark"]) .lr-table th { color: var(--lr-muted); background: #1e304a; }
   :where(html[data-theme="dark"]) .lr-table tbody tr:hover, :where(html[data-theme="dark"]) .lr-table tbody tr:focus-within { background: #1e304a; }
-  :where(html[data-theme="dark"]) .lr-stock-filter[aria-pressed="true"] { border-color: #5f5189; background: #29243d; color: #d5c9ff; }
   :where(html[data-theme="dark"]) .lr-cast-filter[aria-pressed="true"] { color: var(--lr-iris); background: #29243d; }
   :where(html[data-theme="dark"]) .lr-avatar, :where(html[data-theme="dark"]) .lr-day-icon { border-color: #5f5189; background: #29243d; color: #d5c9ff; }
   :where(html[data-theme="dark"]) .lr-table tr:nth-child(3n+2) .lr-avatar { background: #402738; border-color: #5f5189; color: #d5c9ff; }

@@ -5,7 +5,11 @@ test('mobile demo supplier, purchase approval and partial receipt are usable and
   await page.setViewportSize({width:390,height:844});
   await page.goto('/#stock');
   await expect(page.getByRole('heading',{name:'在庫',exact:true})).toBeVisible();
-  const overview=()=>page.getByRole('button',{name:'発注・仕入先',exact:true}).click();
+  const overview=async()=>{
+    const options=page.locator('[data-stock-options]');
+    if(!await options.evaluate(el=>el.open))await options.locator('summary').first().click();
+    await page.getByRole('button',{name:'発注・仕入先',exact:true}).click();
+  };
   const detail=async()=>{await overview();await page.getByRole('button',{name:'詳細',exact:true}).click();};
   await overview();await page.getByRole('button',{name:'仕入先を追加',exact:true}).click();
   await page.getByLabel('仕入先名').fill('合成仕入会社');await page.locator('[name=reason]').fill('テスト登録');
