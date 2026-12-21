@@ -131,7 +131,7 @@ test('older current closures archive still-resident receipts when reopening and 
   assert.match(html, /キャストドリンク[\s\S]*?凛/);
   delete next.closedDays[0].ticketSnapshots;
   assert.match(report('reports', next, {reportDate: date}), /16,368[\s\S]*集計の保存がある営業日/);
-  assert.match(report('commission', next, {reportDate: date}), /300[\s\S]*保存済み歩合/);
+  assert.match(report('commission', next, {reportDate: date}), /保存済み歩合[\s\S]*¥300/);
 });
 
 test('the detail of a legacy settled ticket uses its stored totals when recalculation differs', () => {
@@ -166,6 +166,10 @@ test('period commission reports add preserved daily totals and export open and c
   assert.match(csv,/2026-11-17,見込み,[^\n]*キャストドリンク,凛,1500,300,1/);
   assert.match(buildCommissionCsv(model,'summary'),/2026-11-16,2026-11-17,凛,3000,600,300,2/);
   assert.doesNotMatch(csv,/本指名|結衣/);
+  const searched = getCommissionReport(state,{...filters,query:'　凛　'});
+  assert.deepEqual(searched.roster.map(row=>row.id),['cast2']);
+  assert.equal(searched.details.length,model.details.length);
+  assert.doesNotMatch(buildCommissionCsv(searched,'summary'),/結衣/);
   assert.equal(getCommissionReport(state,{mode:'month',month:'2026-11'}).period.days.length,2);
   const print = report('commission',state,{commissionPeriod:filters,commissionCast:'cast2',print:true,storeName:'銀座店'});
   assert.match(print,/銀座店 ／ 営業日 2026-11-16 〜 2026-11-17 ／ 凛/);

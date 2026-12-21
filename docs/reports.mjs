@@ -72,35 +72,10 @@ function ticketLink(ticket, {escape, icon}) {
   return `<button class="lr-link" type="button" data-action="open-ticket" data-id="${escape(ticket.id)}">${escape(ticket.number || ticket.id)}${icon('chevron-right', 14)}</button>`;
 }
 
-function commissionOverview(api, earned, pending) {
-  const {yen, icon} = api;
-  const earnedAmount = total(earned, 'amount');
-  const pendingAmount = total(pending, 'amount');
-  return `<section class="lr-commission-overview" aria-label="歩合の集計">
-    <div class="lr-spotlight">
-      <div class="lr-spotlight-cap"><span>確定歩合</span><span class="lr-spotlight-symbol" aria-hidden="true">${icon('wallet', 20)}</span></div>
-      <strong class="lr-spotlight-value">${yen(earnedAmount)}</strong>
-      <span class="lr-spotlight-note">${icon('check', 14)}会計済みの伝票から集計</span>
-    </div>
-    <div class="lr-commission-companion">
-      <div class="lr-commission-secondary">
-        <div><span>見込み歩合</span><strong>${yen(pendingAmount)}</strong></div>
-        <div><span>個人売上の合計</span><strong>${yen(total(earned, 'sales'))}</strong></div>
-      </div>
-      <div class="lr-share">
-        <div class="lr-share-track" role="img" aria-label="歩合の内訳。確定 ${yen(earnedAmount)}、見込み ${yen(pendingAmount)}">
-          <span style="flex-grow:${Math.max(earnedAmount, 0)}"></span><span style="flex-grow:${Math.max(pendingAmount, 0)}"></span>
-        </div>
-        <div class="lr-share-legend"><span>確定</span><span>見込み</span></div>
-      </div>
-    </div>
-  </section>`;
-}
-
-function dayPicker(state, date, {escape, icon}, commission = false) {
+function dayPicker(state, date, {escape, icon}) {
   const past = state.closedDays.filter((entry) => entry.date !== state.day.date);
   return `<div class="lr-day-picker"><label for="report-day">${icon('calendar', 17)}営業日</label>
-    <select id="report-day" ${commission ? 'data-commission-field="date"' : 'data-report-date'}>
+    <select id="report-day" data-report-date>
       <option value=""${date === state.day.date ? ' selected' : ''}>${escape(state.day.date)}（最新）</option>
       ${past.map((entry) => `<option value="${escape(entry.date)}"${date === entry.date ? ' selected' : ''}>${escape(entry.date)}</option>`).join('')}
     </select></div>`;
@@ -111,73 +86,118 @@ function receiptLink(ticket, date, {escape, icon}) {
     aria-label="会計内容 No. ${escape(ticket.number || ticket.id)}">${escape(ticket.number || ticket.id)}${icon('chevron-right', 14)}</button>`;
 }
 
-function commissionControls(state, filters, report, api) {
+export const commissionPageSize = 12;
+
+function commissionDisclosure(id, label, body, {icon,openOptions}, note = '') {
+  return `<details class="np-commission-options" data-work-options="${id}"${openOptions?.has(id)?' open':''}>
+    <summary>${label}${note ? `<span>${note}</span>` : ''}${icon('chevron-down',15)}</summary>
+    <div class="np-commission-options-body">${body}</div></details>`;
+}
+
+function commissionControls(state, filters, report, api, periodLabel) {
   const {escape,icon} = api;
   const {period,details,roster} = report;
   const month = state.day.date.slice(0,7);
-  const dateInput = (key,label,type,defaultValue) => `<label class="lr-period-field"><span>${label}</span>
+  const field = (key,label,type,defaultValue) => `<label class="lr-period-field"><span>${label}</span>
     <input type="${type}" data-commission-field="${key}" value="${escape(filters[key] ?? defaultValue)}"></label>`;
-  const periodFields = period.mode === 'day' ? dayPicker(state,period.start,api,true) : period.mode === 'month'
-    ? dateInput('month','対象月','month',month)
-    : dateInput('start','開始日','date',`${month}-01`) + dateInput('end','終了日','date',state.day.date);
-  const outputButton = (id,label,glyph,enabled) => `<button type="button" class="btn btn-secondary" data-action="commission-export" data-id="${id}"${enabled ? '' : ' disabled'}>${icon(glyph,16)}${label}</button>`;
-  return `<section class="lr-period-tools" aria-label="歩合の集計期間と出力"><div class="lr-period-controls">
-    <div class="lr-period-modes" role="group" aria-label="歩合の集計期間">${[['day','日別'],['month','月別'],['range','任意期間']].map(([id,label]) =>
-      `<button type="button" data-action="commission-period" data-id="${id}" aria-pressed="${period.mode === id}">${label}</button>`).join('')}</div>
-    <div class="lr-period-dates">${periodFields}</div></div><div class="lr-period-exports">
-    ${outputButton('summary','成績CSV','download',roster.length)}
-    ${outputButton('details','明細CSV','download',details.length)}
-    ${outputButton('summary-tsv','成績TSV','download',roster.length)}
-    ${outputButton('details-tsv','明細TSV','download',details.length)}
-    ${outputButton('print','A4で印刷','printer',roster.length)}</div></section>`;
+  const fields = period.mode === 'day' ? field('date','営業日','date',period.start) : period.mode === 'month'
+    ? field('month','対象月','month',month)
+    : field('start','開始日','date',`${month}-01`) + field('end','終了日','date',state.day.date);
+  const modes = `<div class="lr-period-modes" role="group" aria-label="歩合の集計期間">
+    ${[['day','日別'],['month','月別'],['range','任意期間']].map(([id,label])=>
+      `<button type="button" data-action="commission-period" data-id="${id}" aria-pressed="${period.mode===id}">${label}</button>`).join('')}</div>`;
+  const outputs = [
+    ['summary','成績CSV','download',roster.length],['details','明細CSV','download',details.length],
+    ['summary-tsv','成績TSV','download',roster.length],['details-tsv','明細TSV','download',details.length],
+    ['print','A4で印刷','printer',roster.length],
+  ].map(([id,label,glyph,enabled])=>`<button type="button" class="btn btn-secondary" data-action="commission-export"
+    data-id="${id}"${enabled?'':' disabled'}>${icon(glyph,16)}${label}</button>`).join('');
+  return {
+    period:commissionDisclosure('commission-period','集計期間',`${modes}<div class="lr-period-dates">${fields}</div>
+      <button type="button" class="btn btn-secondary" data-action="commission-today">今日に戻る</button>`,api,periodLabel),
+    export:commissionDisclosure('commission-output','出力・印刷',`<div class="lr-period-exports">${outputs}</div>`,api),
+  };
+}
+
+function commissionDetailPanels(report, api) {
+  const {period,details,includesOpenDay} = report;
+  const {yen,escape,print,canViewCommissionCost=true,commissionLimits={}} = api;
+  const groups = [
+    ['final','確定歩合の明細',false,'会計を確定した注文・指名の明細が表示されます。'],
+    ['pending','見込み歩合の明細',true,'会計前の注文・指名に割り当てられた歩合が表示されます。'],
+  ];
+  return groups.filter(([, ,pending])=>!pending||includesOpenDay).map(([key,title,pending,hint])=>{
+    const matching=details.filter(row=>row.isPending===pending);
+    const limit=commissionLimits[key]??commissionPageSize;
+    const rows=(print?matching:matching.slice(0,limit)).map(({date,ticket,entry,at,name})=>`<tr>
+      <td>${print ? escape(ticket.number ?? ticket.id) : pending ? ticketLink(ticket,api) : receiptLink(ticket,date,api)}</td>
+      <td><strong>${escape(entry.name)}</strong>${entry.campaignLabel ? `<span class="lr-row-note">歩合施策：${escape(entry.campaignLabel)}</span>` : ''}
+        ${entry.adjustmentReason ? `<span class="lr-row-note">${escape(entry.adjustmentReason)}</span>` : ''}
+        ${Number.isFinite(entry.quantity) ? `<span class="lr-row-note">担当数量 ${commissionQuantity.format(entry.quantity)}${canViewCommissionCost && entry.cost > 0 ? ` ／ 個人原価 ${yen(entry.cost)}` : ''}</span>` : ''}</td>
+      <td>${escape(name)}</td><td class="lr-muted">${period.mode==='day'?'':escape(date)+' '}${timeLabel(at)}</td>
+      <td class="lr-numeric">${print ? '' : '<span class="lr-mobile-label" aria-hidden="true">個人売上</span>'}${yen(entry.sales)}</td>
+      <td class="lr-numeric">${print ? '' : '<span class="lr-mobile-label" aria-hidden="true">歩合</span>'}<strong class="${pending?'lr-estimate':'lr-positive'}">${yen(entry.amount)}</strong>
+        <span class="lr-unit"> · ${number.format(entry.points)} pt</span></td></tr>`);
+    const list=rows.length?table(api,['伝票','注文明細','キャスト',period.mode!=='day'?'営業日・時刻':pending?'注文時刻':'会計時刻','個人売上','歩合'],
+      rows,print?'':'lr-payment-table lr-commission-detail'):empty(api,'ticket','該当する明細はありません',hint);
+    const more=!print&&matching.length>limit?`<button type="button" class="btn btn-secondary" data-action="commission-more" data-id="${key}">さらに表示</button>`:'';
+    return panel(title,list+more,panelCount(matching.length,'件'));
+  }).join('');
+}
+
+function commissionCard(row, report, api, detailPanels) {
+  const {yen,escape,icon}=api;
+  const {id,name,final={},estimate={}}=row;
+  const expanded=id===report.selected;
+  const value=(label,amount)=>`<div><dt>${label}</dt><dd>${yen(asNumber(amount))}</dd></div>`;
+  return `<article class="np-commission-card${expanded?' is-expanded':''}" data-commission-card="${escape(id)}">
+    <div class="np-commission-card-main"><header><h3>${escape(name)}</h3><span>確定 ${number.format(asNumber(final.points))} pt</span></header>
+    <dl>${value('確定個人売上',final.sales)}${value('確定歩合',final.amount)}
+       ${report.includesOpenDay?value('見込み個人売上',estimate.sales)+value('見込み歩合',estimate.amount):''}</dl>
+    <button type="button" class="btn btn-secondary" data-action="commission-cast" data-id="${escape(id)}"
+      aria-label="${escape(name)}の明細" aria-expanded="${expanded}">${expanded?'内訳を閉じる':'注文・指名の内訳'}${icon(expanded?'chevron-up':'chevron-down',15)}</button></div>
+    ${expanded?`<section class="np-commission-details" aria-label="${escape(name)}の明細">${detailPanels}</section>`:''}</article>`;
 }
 
 function renderCommission(state, api) {
-  const {yen,escape,print = false,canViewCommissionCost = true} = api;
+  const {yen,escape,icon,print=false,commissionSearch='',commissionLimits={},commissionManagement=''}=api;
   const filters = api.commissionPeriod ?? {mode:'day',date:api.reportDate};
-  const report = getCommissionReport(state,filters,api.commissionCast);
-  const {period,roster,earned,pending,details,selected,selectedName,includesOpenDay,hasMissingDetails} = report;
-  const {start,end} = period;
+  const report = getCommissionReport(state,{...filters,query:commissionSearch},api.commissionCast);
+  const {period,roster,earned,pending,selected,selectedName,hasMissingDetails}=report;
+  const {start,end}=period;
   const periodLabel = start === end ? escape(start) : `${escape(start)} 〜 ${escape(end)}`;
-  const controls = print ? `<header class="workspace-print-heading"><h1>歩合・成績</h1>
-    <p>${api.storeName ? `${escape(api.storeName)} ／ ` : ''}営業日 ${periodLabel}${selectedName ? ` ／ ${escape(selectedName)}` : ''}</p></header>`
-    : commissionControls(state,filters,report,api);
-  if (!period.valid || !period.days.length) return `<div class="lr-view">${controls}<p class="notice" role="status">${escape(period.error || 'この期間の営業データはありません。')}</p></div>`;
-  const castRows = roster.filter(({id}) => !print || !selected || id === selected).map(({id,name,final = {},estimate = {}}) => {
-    const castLabel = print ? escape(name) : `<button type="button" class="lr-person lr-link lr-cast-filter" data-action="commission-cast" data-id="${escape(id)}"
-      aria-label="${escape(name)}の明細" aria-pressed="${id === selected}"><span class="lr-avatar" aria-hidden="true">${escape(Array.from(name).at(0) ?? '')}</span>${escape(name)}</button>`;
-    return `<tr><td>${castLabel}</td>
-      <td class="lr-numeric">${yen(asNumber(final.sales))}</td><td class="lr-numeric"><strong class="${final.amount ? 'lr-positive' : 'lr-quiet-value'}">${yen(asNumber(final.amount))}</strong></td>
-      <td class="lr-numeric ${estimate.amount ? 'lr-estimate' : 'lr-quiet-value'}">${yen(asNumber(estimate.amount))}</td><td class="lr-numeric">${number.format(asNumber(final.points))}<span class="lr-unit"> pt</span></td></tr>`;
-  });
-  const detailSets = [
-    { name: '確定歩合の明細', pending: false, empty: '会計を確定すると、対象の注文明細がここに表示されます。' },
-    { name: '見込み歩合の明細', pending: true, empty: '未会計の注文にキャストを割り当てると、見込み歩合が表示されます。' },
-  ];
-  const detailPanels = detailSets.filter((set) => !set.pending || includesOpenDay).map((set) => {
-    const rows = details
-      .filter(({isPending}) => isPending === set.pending)
-      .map(({date,ticket,entry,at,name}) => `<tr><td>${print ? escape(ticket.number ?? ticket.id) : set.pending ? ticketLink(ticket, api) : receiptLink(ticket, date, api)}</td>
-        <td><strong>${escape(entry.name)}</strong>${entry.campaignLabel ? `<span class="lr-row-note">歩合施策：${escape(entry.campaignLabel)}</span>` : ''}${entry.adjustmentReason ? `<span class="lr-row-note">${escape(entry.adjustmentReason)}</span>` : ''}
-        ${Number.isFinite(entry.quantity) ? `<span class="lr-row-note">担当数量 ${commissionQuantity.format(entry.quantity)}${canViewCommissionCost && entry.cost > 0 ? ` ／ 個人原価 ${yen(entry.cost)}` : ''}</span>` : ''}</td><td>${escape(name)}</td>
-        <td class="lr-muted">${period.mode === 'day' ? '' : `${escape(date)} `}${timeLabel(at)}</td>
-        <td class="lr-numeric">${print ? '' : '<span class="lr-mobile-label" aria-hidden="true">個人売上</span>'}${yen(entry.sales)}</td>
-        <td class="lr-numeric">${print ? '' : '<span class="lr-mobile-label" aria-hidden="true">歩合</span>'}<strong class="${set.pending ? 'lr-estimate' : 'lr-positive'}">${yen(entry.amount)}</strong>
-        <span class="lr-unit"> · ${number.format(entry.points)} pt</span></td></tr>`);
-    return panel(set.name, rows.length ? table(api, ['伝票', '注文明細', 'キャスト', period.mode !== 'day' ? '営業日・時刻' : set.pending ? '注文時刻' : '会計時刻', '個人売上', '歩合'],
-      rows, print ? '' : 'lr-payment-table lr-commission-detail') : empty(api, 'ticket', '該当する明細はありません',
-      set.empty), panelCount(rows.length, '件'));
-  }).join('');
-  const selectedControl = !print && selected ? `<div class="lr-commission-filter"><strong>${escape(selectedName)}の明細</strong>
-    <button type="button" class="btn btn-secondary" data-action="commission-cast" data-id="">すべてのキャスト</button></div>` : '';
-  const overview = !print ? commissionOverview(api,earned,pending) : selected ? ''
-    : `<p>確定歩合 ${yen(total(earned,'amount'))} · 見込み歩合 ${yen(total(pending,'amount'))}</p>`;
-  return `<div class="lr-view lr-commission${print ? ' report-print' : ''}">${controls}${!print && period.mode !== 'day' ? `<p class="lr-period-caption">${periodLabel}</p>` : ''}${overview}
-    ${hasMissingDetails ? '<p class="notice">会計明細が保存されていない営業日を含みます。保存済み歩合はキャスト別成績で確認できます。</p>' : ''}
-    ${panel('キャスト別成績', castRows.length
-      ? table(api, ['キャスト', '個人売上', '確定歩合', '見込み歩合', '確定ポイント'], castRows, 'lr-commission-roster')
-      : empty(api, 'users', '該当する成績はありません', 'キャストの歩合が計上された営業日を選べます。'), panelCount(castRows.length, '名'))}
-    ${selectedControl}${detailPanels}</div>`;
+  const missing=hasMissingDetails?'<p class="notice">会計明細が保存されていない営業日を含みます。保存済み歩合はキャスト別成績で確認できます。</p>':'';
+  const status=!period.valid||!period.days.length?period.error||'この期間の営業データはありません。'
+    :!roster.length?commissionSearch.trim()?'該当するキャストはいません。':'この期間に歩合の対象となるキャストはいません。':'';
+  if (print) {
+    const castRows=roster.filter(({id})=>!selected||id===selected).map(({name,final={},estimate={}})=>`<tr><td>${escape(name)}</td>
+      <td>${yen(asNumber(final.sales))}</td><td>${yen(asNumber(final.amount))}</td><td>${yen(asNumber(estimate.amount))}</td>
+      <td>${number.format(asNumber(final.points))} pt</td></tr>`);
+    return `<div class="lr-view lr-commission report-print"><header class="workspace-print-heading"><h1>歩合・成績</h1>
+      <p>${api.storeName ? `${escape(api.storeName)} ／ ` : ''}営業日 ${periodLabel}${selectedName ? ` ／ ${escape(selectedName)}` : ''}</p></header>
+      ${status?`<p>${escape(status)}</p>`:`${selected?'':`<p>確定歩合 ${yen(total(earned,'amount'))} · 見込み歩合 ${yen(total(pending,'amount'))}</p>`}
+        ${missing}${panel('キャスト別成績',table(api,['キャスト','個人売上','確定歩合','見込み歩合','確定ポイント'],castRows))}
+        ${commissionDetailPanels(report,api)}`}</div>`;
+  }
+  const title=period.mode==='day' && start===operationBusinessDate(state) ? '今日のキャスト別成績' : 'キャスト別成績';
+  const limit=commissionLimits.roster??commissionPageSize;
+  const visibleRoster=[...roster].sort((a,b)=>Number(Boolean(b.final||b.estimate))-Number(Boolean(a.final||a.estimate))).slice(0,limit);
+  const controls=commissionControls(state,filters,report,api,periodLabel);
+  const management=commissionManagement?commissionDisclosure('commission-other','その他',commissionManagement,api):'';
+  const details=status?'':commissionDetailPanels(report,api);
+  return `<div class="lr-view lr-commission np-commission">
+    <section class="np-commission-roster" aria-label="${title}">
+      <header><h2>${title}</h2><span role="status">${number.format(roster.length)}名</span></header>
+      <label class="field np-commission-search"><span class="sr-only">キャスト名で検索</span>${icon('search',17)}
+        <input type="search" name="commissionSearch" maxlength="80" value="${escape(commissionSearch)}" autocomplete="off" placeholder="キャスト名で検索"></label>
+      <div class="np-commission-tools">${controls.period}${management}</div>${missing}
+      ${status ? `<p class="np-commission-empty" role="status">${escape(status)}</p>` :
+        `<div class="np-commission-grid">${visibleRoster.map(row=>commissionCard(row,report,api,details)).join('')}</div>
+        ${roster.length>limit?'<button type="button" class="btn btn-secondary" data-action="commission-more" data-id="roster">さらに表示</button>':''}`}
+    </section>
+    ${!selected&&details?commissionDisclosure('commission-details','全キャストの内訳',details,api):''}
+    ${controls.export}
+  </div>`;
 }
 
 function renderStock(state, api) {

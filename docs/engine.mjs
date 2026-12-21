@@ -524,7 +524,10 @@ function calculateQuote(ticket, frozenFee = null) {
 }
 
 export function getTicketCommissionDetails(state, ticketId) {
-  const ticket = findTicket(state, ticketId);
+  return commissionDetailsForTicket(findTicket(state, ticketId));
+}
+
+export function commissionDetailsForTicket(ticket) {
   const adjustments = personalSalesAdjustmentDetails(ticket);
   if (!ticket.settlement) return [...calculateQuote(ticket).commissionDetails, ...adjustments];
   if (ticket.settlement.commissionDetails) return [...structuredClone(ticket.settlement.commissionDetails), ...adjustments];

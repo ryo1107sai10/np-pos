@@ -129,9 +129,9 @@ export function renderDiscountForm({ticket, subtotal, limit, role, reasonCodes, 
     <p class="field-help" id="discount-preview" aria-live="polite">${role === 'manager' ? `小計の${limit / 100}%を超える場合は管理者の承認が必要です。` : `値引きは${subtotalLabel}に適用します。`}</p>`;
 }
 
-export function renderPersonalSalesAdjustment(ticket, people, commission, { escape, yen }) {
+export function renderPersonalSalesAdjustment(ticket, people, commission, { escape, yen, selectedCast }) {
   const byCast = new Map(commission.map(({ castId, sales }) => [castId, sales]));
-  const options = people.map(({ id, name }) => `<option value="${escape(id)}">${escape(name)} · ${yen(byCast.get(id) ?? 0)}</option>`).join('');
+  const options = people.map(({ id, name }) => `<option value="${escape(id)}"${id===selectedCast?' selected':''}>${escape(name)} · ${yen(byCast.get(id) ?? 0)}</option>`).join('');
   const rows = (ticket.personalSalesAdjustments ?? []).slice().reverse().map((row) =>
     `<li><span><strong>${escape(row.castName)}</strong><br><small>${escape(row.reason)} · ${escape(row.actor.label)} · ${timestamp.format(row.at)}</small></span>
       <strong class="money">${row.amount > 0 ? '+' : '−'}${yen(Math.abs(row.amount))}</strong></li>`).join('');

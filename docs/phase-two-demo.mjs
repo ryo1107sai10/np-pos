@@ -108,7 +108,7 @@ export function createCashDemo(now = Date.now()) {
   return state;
 }
 
-export function createPeriodReportDemo(now = Date.now()) {
+export function createPeriodReportDemo(now = Date.now(), {commission=false} = {}) {
   const minute = 60_000;
   const day = 86_400_000;
   let state = createDemo('closed',now);
@@ -124,6 +124,10 @@ export function createPeriodReportDemo(now = Date.now()) {
     step({type:'open',date,openingCash:20_000},opening);
     step({type:'seat',tableIds:['a1'],guests:index === 1 ? 3 : 2,setId:'set60',...(index === 0 ? {customerId} : {})},at(5));
     const ticket = state.tickets.at(-1);
+    if(commission)step({type:'order',ticketId:ticket.id,items:[
+      {menuId:'castDrink',quantity:index+1,castIds:['cast2']},
+      {menuId:'nomination',quantity:1,castIds:['cast2']},
+    ]},at(8));
     if (index === 2) step({type:'deposit',ticketId:ticket.id,amount:2_000,method:'cash'},at(10));
     const amount = quote(state,ticket.id).remaining;
     const payments = index === 0 ? [{method:'card',amount:amount - 10_000},{method:'receivable',amount:10_000}]
@@ -136,6 +140,12 @@ export function createPeriodReportDemo(now = Date.now()) {
         reason:'レジロールを購入',destination:'文具店'},at(44));
     }
     if (index < 2) step({type:'close',actualCash:summary(state).expectedCash},at(55));
+  }
+  if(commission){
+    step({type:'seat',tableIds:['a2'],guests:2,setId:'set60'},now-5*minute);
+    step({type:'order',ticketId:state.tickets.at(-1).id,items:[
+      {menuId:'nomination',quantity:1,castIds:['cast3']},
+    ]},now-3*minute);
   }
   return state;
 }

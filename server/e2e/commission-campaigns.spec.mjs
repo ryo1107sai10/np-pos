@@ -2,6 +2,7 @@ import {test,expect} from '@playwright/test';
 test('admin creates and cancels a dated commission campaign in the demo',async({page})=>{
  await page.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:8120/')?route.continue():route.abort());
  await page.goto('/#commission');
+ await page.locator('[data-work-options=commission-other] > summary').click();
  await page.getByRole('button',{name:'期間別歩合',exact:true}).click();
  await page.getByRole('button',{name:'期間別歩合を登録',exact:true}).click();
  await page.locator('[name=campaignName]').fill('デモの期間別歩合');
