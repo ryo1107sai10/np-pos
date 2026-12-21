@@ -60,10 +60,6 @@ function panel(title, body, meta = '') {
   return `<section class="np-directory-panel"><div class="np-directory-panel-head"><h2>${title}</h2>${meta ? `<span>${meta}</span>` : ''}</div>${body}</section>`;
 }
 
-function stat(label, value) {
-  return `<div class="np-directory-stat"><span>${label}</span><strong>${value}</strong></div>`;
-}
-
 function visitAction(entry, api) {
   return `<button class="np-directory-inline" type="button" data-action="customer-visit" data-id="${api.escape(entry.id)}" data-date="${api.escape(entry.date)}">伝票 ${api.escape(entry.number || 'を見る')}${api.icon('chevron-right', 16)}</button>`;
 }
@@ -110,48 +106,61 @@ function customerNotices(notices, api) {
     ? `<details class="np-directory-notice-more"><summary>ほか ${remaining.length} 件</summary>${rows(remaining)}</details>` : '');
 }
 
-export function renderCustomers(state, api) {
-  if (!canView(api)) return denied(api);
-  const {escape, icon, yen, query = '', filter = {}} = api;
-  const customers = getCustomerDirectory(state, query, filter, api.businessDate);
-  const notices = getCustomerNotices(state, api.businessDate);
-  const rows = customers.map(({customer,lastVisit,visits,totalSales,bottleExpiry,lapsed}) => `<li><button class="np-directory-row np-customer-row" type="button" data-action="customer-detail" data-id="${escape(customer.id)}">
-    ${avatar(customer.photo, api)}
+function customerOptions(content, api, directory = false) {
+  const label=directory ? '顧客管理のその他' : '顧客詳細のその他';
+  return content ? `<details class="report-options np-customer-options"${directory ? ' data-customer-options' : ''}${directory && api.customerOptionsOpen ? ' open' : ''}>
+    <summary aria-label="${label}">その他${api.icon('chevron-down',16)}</summary>
+    <div class="report-options-body">${content}</div></details>` : '';
+}
+
+function renderDirectory(rows, api, other = '') {
+  const {escape,icon,yen,query='',filter={},listPage=0,liveOnly=false}=api;
+  const size=30,last=Math.max(0,Math.ceil(rows.length/size)-1),page=Math.max(0,Math.min(last,listPage));
+  const list=rows.slice(page*size,(page+1)*size).map(({customer,lastVisit,visits,totalSales,bottleExpiry,lapsed})=>`<li><button
+    class="np-directory-row np-customer-row" type="button" data-action="customer-detail" data-id="${escape(customer.id)}">
+    ${avatar(liveOnly ? '' : customer.photo,api)}
     <span class="np-directory-row-name"><strong>${escape(customer.name)}</strong>${customer.kana ? `<small>${escape(customer.kana)}</small>` : ''}
     ${customer.tags?.length ? `<small>${customer.tags.map((tag) => escape(`#${tag}`)).join(' ')}</small>` : ''}</span>
-    <span class="np-directory-contact">${escape(customer.phone || '—')}</span>
+    <span class="np-directory-contact">${escape(customer.phone ?? '')}</span>
     <span class="np-directory-account">
-    ${filter.sort === 'sales' ? `<small>累計 ${yen(totalSales)}</small>` : ''}
-    ${filter.sort === 'visits' ? `<small>${visits}回来店</small>` : ''}
-    ${customer.flagged ? '<span class="np-directory-badge np-ar-status-overdue">要注意</span>' : ''}
-    ${lapsed ? `<small>最終来店 ${escape(lastVisit)}</small>` : ''}
-    ${bottleExpiry ? `<small>ボトル期限 ${escape(bottleExpiry)}</small>` : ''}</span>
-    ${icon('chevron-right', 17)}</button></li>`).join('');
-  return `<div class="np-directory"><div class="np-directory-actions np-directory-page-actions">
-    ${api.role === 'admin' ? action(api, '顧客分析・ランク', 'navigate', 'customer-insights', 'chart') + action(api, 'CSV一括登録', 'customer-import', '', 'plus') : ''}
-    ${api.canEdit !== false ? action(api, '顧客を登録', 'customer-new', '', 'plus', true) : ''}</div>
-    <details class="np-directory-panel np-directory-notice-more"${notices.length ? ' open' : ''}>
-    <summary>誕生日・記念日・ボトル期限${notices.length ? `（${notices.length}件）` : ''}</summary>${customerNotices(notices,api)}</details>
-    ${panel('顧客一覧', `<div class="np-directory-toolbar">${field('顧客を検索', `<input type="search" name="customerSearch" value="${escape(query)}" placeholder="表示名・ふりがな・電話番号・タグ" autocomplete="off" maxlength="100">`)}</div>
-    ${filtersView(state, filter, api)}
-    ${rows ? `<ul class="np-directory-list">${rows}</ul>` : empty(api, 'users', query || Object.values(filter).some(Boolean)
-      ? '一致する顧客が見つかりません' : '登録された顧客はまだいません')}`, `${customers.length}件`)}</div>`;
+      ${!liveOnly && filter.sort === 'sales' ? `<small>累計 ${yen(totalSales)}</small>` : ''}
+      ${!liveOnly && filter.sort === 'visits' ? `<small>${visits}回来店</small>` : ''}
+      ${customer.flagged ? '<span class="np-directory-badge np-ar-status-overdue">要注意</span>' : ''}
+      ${lapsed ? `<small>最終来店 ${escape(lastVisit)}</small>` : ''}
+      ${bottleExpiry ? `<small>ボトル期限 ${escape(bottleExpiry)}</small>` : ''}</span>
+    <span class="np-customer-destination">${liveOnly ? '顧客情報' : '来店・指名履歴'}${icon('chevron-right',16)}</span></button></li>`).join('');
+  const pager=last ? `<div class="np-customer-pagination">${page>0?action(api,'前の30件','scope-customers-prev',String(page-1)):''}
+    <span>${page+1} / ${last+1}</span>${page<last?action(api,'次の30件','scope-customers-next',String(page+1)):''}</div>` : '';
+  const newCustomer=(api.canCreate ?? api.canEdit) !== false ? action(api,'顧客を登録','customer-new','','plus',true) : '';
+  return `<div class="np-directory np-customer-directory">
+    <div class="np-customer-search">
+      <label class="field"><span class="sr-only">顧客を検索</span><input type="search" name="customerSearch" value="${escape(query)}"
+        placeholder="名前・よみがな・電話番号" autocomplete="off" maxlength="100"></label>${newCustomer}</div>
+    ${customerOptions(other,api,true)}
+    ${panel('顧客一覧', (list ? `<ul class="np-directory-list">${list}</ul>` : empty(api,'users',query || Object.values(filter).some(Boolean)
+      ? '一致する顧客が見つかりません' : '登録された顧客はまだいません')) + pager, `<span role="status">${rows.length}件</span>`)}
+  </div>`;
+}
+
+export function renderCustomers(state, api) {
+  if (!canView(api)) return denied(api);
+  const {query='',filter={}}=api;
+  const customers=getCustomerDirectory(state,query,filter,api.businessDate);
+  const notices=getCustomerNotices(state,api.businessDate);
+  const adminActions=((api.canAnalyze ?? (api.role==='admin')) ? action(api,'顧客分析・ランク','navigate','customer-insights','chart') : '')
+    + ((api.canImport ?? (api.role==='admin')) ? action(api,'CSV一括登録','customer-import','','plus') : '');
+  const other=filtersView(state,filter,api)
+    + (adminActions ? `<div class="np-directory-actions">${adminActions}</div>` : '')
+    + `<details class="np-directory-panel np-directory-notice-more"><summary>誕生日・記念日・ボトル期限${notices.length ? `（${notices.length}件）` : ''}</summary>${customerNotices(notices,api)}</details>`;
+  return renderDirectory(customers,api,other);
 }
 
 // A large store's live workspace carries identifying metadata only. Do not
 // compute visits, historic sales, ranks or inactivity from a partial ledger.
 export function renderScopedCustomers(state, api) {
-  if(!canView(api))return denied(api);
-  const {escape,icon,query='',listPage=0}=api;
-  const customers=searchCustomers(state,query).filter(row=>!row.restricted);
-  const pageSize=30,last=Math.max(0,Math.ceil(customers.length/pageSize)-1),page=Math.min(last,Math.max(0,listPage));
-  const rows=customers.slice(page*pageSize,(page+1)*pageSize).map(customer=>`<li><button class="np-directory-row np-customer-row" type="button" data-action="customer-detail" data-id="${escape(customer.id)}">
-    ${avatar('',api)}<span class="np-directory-row-name"><strong>${escape(customer.name)}</strong>${customer.kana?`<small>${escape(customer.kana)}</small>`:''}</span>
-    <span class="np-directory-contact">${escape(customer.phone||'—')}</span><span class="np-directory-account">${customer.flagged?'<span class="np-directory-badge">要注意</span>':''}</span>${icon('chevron-right',17)}</button></li>`).join('');
-  const controls=`<div class="ops-actions">${page>0?action(api,'前の30件','scope-customers-prev',String(page-1)):''}${page<last?action(api,'次の30件','scope-customers-next',String(page+1)):''}</div>`;
-  return `<div class="np-directory"><p class="field-help">営業限定モード：顧客・ボトル情報の登録と編集ができます。詳細情報・写真は顧客を選択すると個別に取得します。過去の来店・指名・売上履歴は読み込んでいません。</p><div class="np-directory-actions">${api.canEdit!==false?action(api,'顧客を登録','customer-new','','plus',true):''}</div>
-    ${panel('顧客一覧',`<div class="np-directory-toolbar">${field('顧客を検索',`<input type="search" name="customerSearch" value="${escape(query)}" placeholder="表示名・ふりがな・電話番号・タグ" autocomplete="off" maxlength="100">`)}</div>
-    ${rows?`<ul class="np-directory-list">${rows}</ul>`:empty(api,'users','一致する顧客が見つかりません')}${controls}`,`${customers.length}件 ／ ${page+1}/${last+1}ページ`)}</div>`;
+  if (!canView(api)) return denied(api);
+  const rows=searchCustomers(state,api.query).filter(({restricted})=>!restricted).map(customer=>({customer}));
+  return renderDirectory(rows,{...api,liveOnly:true});
 }
 
 export function renderCustomerDetail(state, id, api) {
@@ -161,16 +170,15 @@ export function renderCustomerDetail(state, id, api) {
   const {customer,visits,nominations,totalSales,preferredCast}=api.liveOnly
     ?{customer:profile,visits:[],nominations:[],totalSales:null,preferredCast:[...(state.cast??[]),...(state.archivedCast??[])].find(row=>row.id===profile.castId)}
     :getCustomerDetail(state,id);
-  const visitRows = visits.map((visit) => `<li><div><strong>${dateAndTime(visit.date, visit.at, api)}</strong><small>${escape(visit.tableLabels?.join('・') || '—')}${visit.status === 'open' ? ' ／ 利用中' : ''}${visit.companion ? ' ／ 同席' : ''}</small></div>${visit.companion && api.role !== 'admin' ? '' : visitAction(visit, api)}</li>`).join('');
+  const visitRows = visits.map((visit) => `<li><div><strong>${dateAndTime(visit.date, visit.at, api)}</strong><small>${escape(visit.tableLabels?.join('・') || '—')}${visit.status === 'open' ? ' ／ 利用中' : ''}${visit.companion ? ' ／ 同席' : ''}</small></div>${api.canVisit === false || visit.companion && api.role !== 'admin' ? '' : visitAction(visit, api)}</li>`).join('');
   const nominationRows = nominations.map((entry) => `<li><div><strong>${escape(entry.castName || '—')}</strong><small>${dateAndTime(entry.date, entry.at, api)}${entry.name ? ` ／ ${escape(entry.name)}` : ''}</small></div></li>`).join('');
   const bottles = (customer.bottleKeeps ?? []).map((bottle) => `<li><div><strong>${escape(bottle.name)}</strong><small>残り ${escape(bottle.quantity)} ${escape(bottle.unit || '')}${bottle.expiresAt ? ` ／ 期限 ${escape(bottle.expiresAt)}` : ''}</small></div>
     ${bottle.photo && isCustomerPhoto(bottle.photo) ? `<img class="np-bottle-thumbnail" src="${escape(bottle.photo)}" alt="${escape(bottle.name)}の記録写真" loading="lazy">` : ''}</li>`).join('');
   const anniversaries = (customer.anniversaries ?? []).map(({monthDay,label}) => `<li><div><strong>${escape(label)}</strong><small>${Number(monthDay.slice(0,2))}月${Number(monthDay.slice(3))}日</small></div></li>`).join('');
-  return `<div class="np-directory np-directory-detail"><div class="np-directory-profile">${avatar(customer.photo, api, 22)}
-    <div><strong>${escape(customer.name)}</strong>${customer.kana ? `<small>${escape(customer.kana)}</small>` : ''}</div>
-    ${customer.flagged ? '<span class="np-directory-badge np-ar-status-overdue">要注意</span>' : ''}</div>
-    <div class="np-directory-actions">${api.canEdit !== false ? action(api, '編集', 'customer-edit', id, 'edit') : ''}${api.role === 'admin'&&!api.liveOnly ? action(api, '伝票を紐づける', 'customer-link', id, 'ticket') + action(api, '重複顧客を統合', 'customer-merge', id, 'users') : ''}</div>
-    ${api.liveOnly?'<p class="field-help">過去の来店・指名・売上履歴はこの画面に含まれません。</p>':`<div class="np-directory-stats">${stat('来店回数', `${visits.length}回`)}${stat('累計売上', yen(totalSales))}</div>`}
+  const edits=(api.canEdit !== false ? action(api,'編集','customer-edit',id,'edit') : '')
+    + (!api.liveOnly && (api.canLink ?? api.role==='admin') ? action(api,'伝票を紐づける','customer-link',id,'ticket') : '')
+    + (!api.liveOnly && (api.canMerge ?? api.role==='admin') ? action(api,'重複顧客を統合','customer-merge',id,'users') : '');
+  const profileDetails=`
     <dl class="np-directory-facts"><div><dt>担当キャスト</dt><dd>${escape(preferredCast?.name || '—')}</dd></div><div><dt>初回来店日</dt><dd>${escape(customer.firstVisitDate || visits.at(-1)?.date || '—')}</dd></div>
     <div><dt>電話番号</dt><dd>${escape(customer.phone || '—')}</dd></div><div><dt>誕生日</dt><dd>${escape(customer.birthday || '—')}</dd></div>
     ${customer.email ? `<div><dt>メールアドレス</dt><dd>${escape(customer.email)}</dd></div>` : ''}
@@ -179,9 +187,24 @@ export function renderCustomerDetail(state, id, api) {
     ${customer.tags?.length ? `<div><dt>タグ</dt><dd>${customer.tags.map((tag) => escape(`#${tag}`)).join(' ')}</dd></div>` : ''}
     ${customer.memo ? `<div class="np-directory-note"><dt>メモ</dt><dd>${escape(customer.memo)}</dd></div>` : ''}</dl>
     ${anniversaries ? panel('記念日', compactHistory(anniversaries)) : ''}
-    ${api.liveOnly?'':panel('来店履歴', compactHistory(visitRows) || empty(api, 'calendar', '来店履歴はありません'), `${visits.length}件`)}
-    ${api.liveOnly?'':panel('指名履歴', compactHistory(nominationRows) || empty(api, 'user', '指名履歴はありません'), `${nominations.length}件`)}
-    ${panel('キープボトル', compactHistory(bottles) || empty(api, 'box', 'キープ中のボトルはありません'))}</div>`;
+    ${panel('キープボトル', compactHistory(bottles) || empty(api, 'box', 'キープ中のボトルはありません'))}`;
+  const selected=api.customerView ?? 'visits';
+  const view=(name,content)=>`<section class="np-customer-view" id="np-customer-view-${name}" data-customer-panel="${name}"${name===selected ? '' : ' hidden'}>${content}</section>`;
+  const history=api.liveOnly ? ''
+    : `<div class="np-customer-tabs" role="group" aria-label="顧客詳細の表示">${[['visits','来店履歴'],['nominations','指名履歴'],['profile','顧客情報']].map(([name,label])=>
+      `<button class="btn" type="button" data-customer-view="${name}" aria-controls="np-customer-view-${name}" aria-pressed="${name===selected}">${label}</button>`).join('')}</div>`;
+  return `<div class="np-directory np-directory-detail"><div class="np-directory-profile np-customer-profile">
+    ${avatar(customer.photo,api,22)}
+    <div><strong>${escape(customer.name)}</strong>${customer.kana ? `<small>${escape(customer.kana)}</small>` : ''}</div>
+    ${customer.flagged ? '<span class="np-directory-badge np-ar-status-overdue">要注意</span>' : ''}</div>
+    ${history}${customerOptions(edits ? `<div class="np-directory-actions">${edits}</div>` : '',api)}
+    ${api.liveOnly ? `<p class="field-help">過去の来店・指名・売上履歴はこの画面に含まれません。</p>${profileDetails}`
+      : view('visits',panel('来店履歴',
+        `<div class="np-customer-visit-totals">累計売上 ${yen(totalSales)}</div>`
+        + (compactHistory(visitRows) || empty(api,'calendar','来店履歴はありません')), `${visits.length}件`))
+      + view('nominations',panel('指名履歴',compactHistory(nominationRows) || empty(api,'user','指名履歴はありません'), `${nominations.length}件`))
+      + view('profile',profileDetails)}</div>`;
+
 }
 
 function compactHistory(rows) {

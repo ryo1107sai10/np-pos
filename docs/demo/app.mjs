@@ -244,7 +244,7 @@ let commissionCast = '';
 let commissionPeriod = {mode:'day'};
 let customersQuery = '';
 let customerFilters = {};
-let scopedCustomerPage=0;
+let customerListPage=0;
 let customerInsightView = {rank:'',page:0};
 let mobileDetails = false;
 let workspaceMenuContent = '';
@@ -929,7 +929,7 @@ function renderTop() {
     cashReportInterval.mode === 'day' && (!cashReportInterval.date || cashReportInterval.date === state.day.date));
   const date = prettyDate.format(new Date(`${state.day.date}T12:00:00+09:00`));
   return `<div class="workspace-top"><div class="workspace-top-leading">${renderWorkspaceMenuTrigger()}<div class="open-meta"><span class="workspace-store">${icon('store',15)}<span class="store-label">${escape(cloudState.store?.name ?? '銀座店')}</span><span class="mobile-wordmark"><img src="np-pos.svg" width="20" height="20" alt="">NP POS</span></span><span class="meta-sep"></span><span class="business-date">${icon('calendar',15)}<span>${date} 営業日</span></span></div></div><div class="workspace-time"><span class="live ${isOpen ? '' : 'closed'}"><span class="dot"></span>${isOpen ? '営業中' : '営業時間外'}</span><span class="meta-sep"></span><time id="workspace-time">${dateTime.format(Date.now())}</time><span>JST</span></div></div>
-    <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div>${['reports','tickets','stock'].includes(page) ? '' : `<div class="actions">
+    <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div>${['reports','tickets','stock','customers'].includes(page) ? '' : `<div class="actions">
     ${page === 'floor' ? renderFloorActions(isOpen) : ''}
     ${isOpen && activeCashReport ? button('閉店処理','close',{glyph:'checkout'}) : ''}
     ${page==='commission'?button('期間別歩合','commission-campaigns',{glyph:'settings'}):''}
@@ -1358,9 +1358,11 @@ function renderDetail(notices, now, lookup, amountBreakdownOpen) {
 
 function customerUIApi() {
   const today = operationBusinessDate(state);
-  return {escape, icon, yen, role:currentRole(),canEdit:permittedAction('customer-edit'),liveOnly:Boolean(cloudState.liveScope),
+  return {escape,icon,yen,role:currentRole(),liveOnly:Boolean(cloudState.liveScope),
+    canEdit:permittedAction('customer-edit'),canCreate:permittedAction('customer-new'),canVisit:permittedAction('customer-visit'),
+    canLink:permittedAction('customer-link'),canMerge:permittedAction('customer-merge'),
+    canImport:permittedAction('customer-import'),canAnalyze:canOpenPage('customer-insights'),
     businessDate:state.day.status === 'closed' && today > state.day.date ? today : state.day.date};
-
 }
 
 function customerWorkspaceState(profile=null) {
@@ -1427,7 +1429,7 @@ function ticketHistoryUI() {
 }
 
 function renderOperationsNav() {
-  if (!['cash','customers'].includes(page)) return '';
+  if (page !== 'cash') return '';
   const links = operationLinks();
   return links ? `<nav class="ops-tools customer-workspace-nav operation-strip" aria-label="営業管理">${links}</nav>` : '';
 }
@@ -1524,7 +1526,7 @@ function render({ preserveFocus = false } = {}) {
   const scopeBanner=cloudState.liveScope?`<section class="panel" aria-label="営業限定モード"><h3>営業限定モード（履歴は分割取得）</h3><p>営業に必要な最新データを取得しています。対応操作はオンラインで確定できます。締め済み履歴は保持されています。${cloudState.liveScope.omittedFields?.includes('masters.active-extra')?' 有効マスターの追加詳細はID別に取得します。':''}${cloudState.liveScope.omittedFields?.includes('settings.legacy-details')?' 共通設定の旧拡張項目は個別閲覧から確認できます。':''}${cloudState.liveScope.omittedFields?.includes('settings.rule-history')?' 料金・歩合は適用中の設定だけを取得します。以前の版と予約の取消は、料金・歩合設定の個別閲覧をご利用ください。':''}${cloudState.liveScope.omittedFields?.includes('movements')?' 入出庫履歴も独立台帳に保存し、必要なページだけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('cashMovements.history')?' 入出金履歴は営業日単位で取得しています。':''}${cloudState.liveScope.omittedFields?.includes('attendance.history')?' 勤怠は直近・未退勤・確認待ちのみ表示し、履歴の検索と訂正・対象月の給与試算は業務台帳の個別閲覧から行います。':''}${cloudState.liveScope.omittedFields?.includes('masters.archived-details')?' 退役マスターの詳細は対象IDごとに取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.active-details')?' 利用中の卓一覧は要約表示し、選択した伝票の明細だけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.completed-history')?' 退店済み伝票は全件取得せず、売上・決済・レジ残高を独立集計しています。管理者は業務台帳の「本日完了伝票一覧」から明細を選択できます。':''}${cloudState.liveScope.omittedFields?.includes('tickets.closed-cache')?' 締め済みの大容量伝票を別保存しています。履歴から個別に確認でき、開店すると通常営業を再開できます。閉店伝票の一括取得が必要な変更は制限しています。':''}${cloudState.liveScope.omittedFields?.includes('work-schedule.history')?' 日別勤務集計と過去・将来のシフトは業務台帳で対象日を指定して取得できます。':''}${cloudState.liveScope.omittedFields?.includes('payroll.records.history')?' 給与履歴は全件取得せず、締め済み履歴の「業務台帳の個別閲覧」から対象者・月の閲覧と下書き・確定ができます。一部の履歴全量を必要とする操作は制限されます。':''}</p>
     ${cloudState.status==='synced'?'<p class="form-hint">端末PINを設定すると、通信断の際に通常注文を送信待ちとして保持できます。</p>':`<p class="notice" role="status">表示は最後に取得した保存版です。${cloudState.scopedOfflineReady&&navigator.onLine===false?'通常注文のみ送信待ちに保存できます。売上・在庫・会計の確定は再接続後です。':'同期が完了するまで営業操作はできません。'}</p>`}
     ${cloudState.coldOffline?'':`<div class="actions">${page==='floor'&&canOpenPage('reports')?button('本営業日の日報','navigate',{id:'reports',glyph:'chart',tone:'primary'}):''}${button('締め済み履歴を分割表示','archive-open',{glyph:'history'})}${page==='floor'?button('締め済み期間集計','archive-open-period',{glyph:'calendar',tone:'primary'}):''}${currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.liveScope?.omittedFields?.includes('payroll.records.history')?button('日付指定の給与集計','archive-payroll-range-open',{glyph:'calendar'}):''}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'})}</div>`}</section>`:'';
-  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + (['reports','tickets','stock'].includes(page) ? '' : scopeBanner) + offlineRestartNotice();
+  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + (['reports','tickets','stock','customers'].includes(page) ? '' : scopeBanner) + offlineRestartNotice();
   let floorNotices = [];
   let visitEndNotices = [];
   const historyUI = page === 'tickets' && hasWorkspace() ? ticketHistoryUI() : null;
@@ -1565,9 +1567,11 @@ function render({ preserveFocus = false } = {}) {
     }
     else if(cloudState.liveScope&&['reports','cash'].includes(page))view=renderScopedTodayReport(page,state,cloudState.liveScope,cloudState.revision,{...reportUI,reportContext:scopeBanner,listPage:scopedReportPages[page],cancelledPage:scopedReportPages.cancelled,canEditCash:row=>scopedEditableCash(state,row.id)});
     else if(cloudState.liveScope&&page==='stock')view=renderScopedInventory(state,cloudState.liveScope,cloudState.revision,stockUI);
-    else if(page==='customers'&&cloudState.liveScope)view=customerUI.renderScopedCustomers(customerWorkspaceState(),{...customerUIApi(),query:customersQuery,listPage:scopedCustomerPage});
-    else if (page === 'customers') view = customerUI.renderCustomers(customerWorkspaceState(),
-      {...customerUIApi(),query:customersQuery,filter:customerFilters});
+    else if (page === 'customers') {
+      const api={...customerUIApi(),query:customersQuery,filter:customerFilters,listPage:customerListPage,
+        customerOptionsOpen:previousWorkspace?.querySelector('[data-customer-options]')?.open};
+      view=(cloudState.liveScope ? customerUI.renderScopedCustomers : customerUI.renderCustomers)(customerWorkspaceState(),api);
+    }
     else if(page==='refund-approvals')view=renderRefundApprovalPage(state,refundActor().id,{escape,yen,button,demo:!cloudState.store&&!demoPractice,identityLabel:demoRefundReviewer?'管理者B':'管理者A',canFinalize:cloudState.liveScope?entry=>scopedApprovalAvailable(entry,true):undefined},now);
     else if(page==='coupons')view=renderCoupons(state,{escape,yen,button,search:couponSearch,filter:couponFilter});
     else if(page==='customer-insights')view=renderCustomerInsights(state,customerInsightView,{escape,yen,button,role:currentRole()});
@@ -1610,7 +1614,7 @@ function render({ preserveFocus = false } = {}) {
       if (page === 'analytics' || filters.valid) view += renderLaborHighlights(state,filters,{escape,icon,yen,report:laborReport});
     }
     const practice = demoPractice ? renderPracticeProgress(getPracticeStatus(state),{button,escape,icon}) : '';
-    content = renderTop() + banner + practice + renderOperationsNav() + view + (['tickets','stock'].includes(page) ? scopeBanner : '');
+    content = renderTop() + banner + practice + renderOperationsNav() + view + (['tickets','stock','customers'].includes(page) ? scopeBanner : '');
   }
   app.innerHTML = `<div class="shell">${renderSide()}<main class="workspace" id="workspace" data-page="${escape(page)}" tabindex="-1">${content}</main></div>`;
   fitDetailViewport();
@@ -1773,7 +1777,7 @@ function cloudUpdated(next) {
     cloudMembers = {members: [], invites: []};
     customersQuery = '';
     customerFilters = {};
-    scopedCustomerPage=0;
+    customerListPage=0;
     customerInsightView = {rank:'',page:0};
     if (!canOpenPage(page)) {
       page = defaultPage();
@@ -3462,7 +3466,7 @@ function paintDialog(layoutFileInput) {
       if(modal.scopedCustomer&&!modal.customerProfile){
         present('顧客詳細',`<p class="notice" role="status">${escape(modal.customerLoadError||'顧客情報・写真を取得しています…')}</p>`,null,{style:'modal-wide customer-dialog'});return;
       }
-      present('顧客詳細', customerUI.renderCustomerDetail(customerWorkspaceState(modal.customerProfile),modal.customerId,customerUIApi()), null, {style:'modal-wide customer-dialog'});
+      present('顧客詳細', customerUI.renderCustomerDetail(customerWorkspaceState(modal.customerProfile),modal.customerId,{...customerUIApi(),customerView:modal.customerView}), null, {style:'modal-wide customer-dialog'});
       return;
     case 'customer-new':
     case 'customer-edit':
@@ -6467,12 +6471,13 @@ function clickAction(target) {
   if (action === 'customer-reset-filters') {
     customerFilters = {};
     customersQuery = '';
+    customerListPage = 0;
     render({preserveFocus:true});
     app.querySelector('[name=customerSearch]')?.focus({preventScroll:true});
     return;
   }
-  if(['scope-customers-prev','scope-customers-next'].includes(action)){
-    const index=Number(id);if(Number.isSafeInteger(index)&&index>=0)scopedCustomerPage=index;
+  if(['scope-customers-prev','scope-customers-next'].includes(action)&&page==='customers'&&canOpenPage(page)){
+    const index=Number(id);if(Number.isSafeInteger(index)&&index>=0)customerListPage=index;
     render({preserveFocus:true});return;
   }
   if (action === 'filter') { filter=id; render({preserveFocus:true}); return; }
@@ -6629,7 +6634,7 @@ function clickAction(target) {
     announcedVisitEnds.clear();
     selected = fromOpening || cashSample || reportSample || analyticsSample || customerInsightsSample ? null : 'a1';
     area=null; filter='all'; showHiddenStock=false; mobileDetails=false;
-    reportDate = ''; cashReportInterval = {mode:'day'}; commissionCast = ''; commissionPeriod = {mode:'day'}; customersQuery = ''; customerFilters = {}; customerInsightView = {rank:'',page:0};
+    reportDate = ''; cashReportInterval = {mode:'day'}; commissionCast = ''; commissionPeriod = {mode:'day'}; customersQuery = ''; customerFilters = {}; customerListPage = 0; customerInsightView = {rank:'',page:0};
     analyticsRange = analyticsSample ? {start:getReportDates(sample)[0],end:sample.day.date} : {};
     payrollMonth = ''; payrollCastId = ''; staffPayrollMonth = ''; staffPayrollPersonKey = ''; scopedStaffPages={roster:0,attendance:0};
     teamRange = {}; teamRole = 'all'; shiftDate = ''; shiftMode = 'week';
@@ -7630,7 +7635,7 @@ workspaceMenu.addEventListener('close',()=> {
 function updateWorkspaceSearch(event) {
   if (event.isComposing) return;
   const {name,value} = event.target;
-  if (name === 'customerSearch' && customersQuery !== value) {customersQuery = value;scopedCustomerPage=0;}
+  if (name === 'customerSearch' && customersQuery !== value) {customersQuery = value;customerListPage=0;}
   else if (page === 'stock' && name === 'stockSearch' && (stockSearch !== value || stockBarcodeExact)) {
     stockSearch = value;stockBarcodeExact=false;scopedReportPages.stock=0;
   } else return;
@@ -7671,6 +7676,7 @@ app.addEventListener('change',(event)=> {
   const customerFilter = event.target.dataset.customerFilter;
   if (page === 'customers' && customerFilter) {
     customerFilters[customerFilter] = event.target.value;
+    customerListPage = 0;
     render();
     const filterInput = app.querySelector(`[data-customer-filter="${customerFilter}"]`);
     filterInput.closest('details').open = true;
@@ -8029,6 +8035,13 @@ dialog.addEventListener('compositionend',(event)=> {
   updateSeatCustomerSearch(event);
   updateGuideSearch(event);
   updateCompanionSearch(event);
+});
+dialog.addEventListener('click',(event)=>{
+  const view=event.target.closest('[data-customer-view]');
+  if (!view || modal?.type !== 'customer-detail') return;
+  modal.customerView=view.dataset.customerView;
+  for (const button of dialog.querySelectorAll('[data-customer-view]')) button.setAttribute('aria-pressed',String(button===view));
+  for (const panel of dialog.querySelectorAll('[data-customer-panel]')) panel.hidden=panel.dataset.customerPanel!==modal.customerView;
 });
 dialog.addEventListener('input',(event)=> {
   if(modal?.type==='order'&&!event.isComposing)queueMicrotask(()=>{if(modal?.type==='order'&&dialog.open)persistOrderDraft();});
