@@ -32,7 +32,7 @@ export function demoClosedLedgerPage(state,{date,kind='day',record,after=null,re
   return {...common,records,nextAfter:page.length>limit?records.at(-1).ordinal:null};
 }
 
-function renderLedger(modal,{escape,yen,button,registerCorrection,cashCorrection,paymentCorrection,receiptOptions}){
+function renderLedger(modal,{escape,yen,button,icon,registerCorrection,cashCorrection,paymentCorrection,receiptOptions}){
   const ledger=modal.ledger,result=ledger.result,header=ledger.header,selected=ledger.selected;
   const money=value=>value==null?'—':yen(value),count=value=>value==null?'—':escape(value);
   const table=(headers,rows)=>`<table class="np-history-table"><thead><tr>${headers.map(label=>`<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map((value,index)=>`<td data-label="${headers[index]}">${value}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
@@ -47,9 +47,13 @@ function renderLedger(modal,{escape,yen,button,registerCorrection,cashCorrection
   const back=button(modal.periodLedger?'期間集計へ戻る':'伝票概要へ','archive-ledger-back',{tone:'quiet'});
   const reload=modal.failed&&!modal.periodLedger?button('履歴を再取得','archive-ledger-reload',{tone:'primary'}):'';
   const register=registerCorrection&&!modal.failed?`<section class="panel"><h3>締め時のレジ残高</h3><dl class="lr-money-list"><div><dt>理論残高</dt><dd>${money(registerCorrection.expectedCash)}</dd></div><div><dt>実残高</dt><dd>${money(registerCorrection.actualCash)}</dd></div><div><dt>差額</dt><dd>${money(registerCorrection.discrepancy)}</dd></div></dl><div class="actions">${button('実残高を訂正','archive-register-correct',{id:registerCorrection.date,tone:'quiet'})}</div></section>`:'';
+  if(modal.cashOnly){
+    return `<p class="form-copy">営業日 ${escape(ledger.date)}</p>${failed}${register}
+      ${modal.failed?'':renderArchivedCashPanel(cashCorrection,modal,{escape,yen,button,icon})||'<p class="notice">この営業日の入出金明細を取得できません。</p>'}${reload}`;
+  }
   if(ledger.kind==='tickets'){
     const rows=(result?.records??[]).map(record=>[count(record.number),escape(record.kind==='cancellation'?statuses.cancelled:statuses[record.status]??'不明'),money(record.totalYen),button('明細を確認','archive-ledger-detail',{id:record.ordinal,tone:'quiet'})]);
-    return `${intro}${info}${page}${failed}${register}${!modal.failed?renderArchivedCashPanel(cashCorrection,modal,{escape,yen,button}):''}${header&&!header.ticketSnapshotsPresent?'<p class="notice">旧日報には元伝票配列がありません。</p>':''}${rows.length?table(['伝票番号','状態','確定金額','詳細'],rows):modal.failed?'':'<p class="notice">取得できる伝票明細はありません。</p>'}
+    return `${intro}${info}${page}${failed}${register}${!modal.failed?renderArchivedCashPanel(cashCorrection,modal,{escape,yen,button,icon}):''}${header&&!header.ticketSnapshotsPresent?'<p class="notice">旧日報には元伝票配列がありません。</p>':''}${rows.length?table(['伝票番号','状態','確定金額','詳細'],rows):modal.failed?'':'<p class="notice">取得できる伝票明細はありません。</p>'}
       <div class="actions">${back}${reload}${prev}${more}</div>`;
   }
   const tabs=Object.entries(sections).map(([kind,label])=>button(label,'archive-ledger-section',{id:kind,tone:ledger.kind===kind?'primary':'quiet'})).join('');
@@ -120,8 +124,8 @@ function renderPeriod(modal,{escape,yen,button}){
     <p>日別ページ ${page+1} / ${Math.ceil(result.days/30)}</p><div class="actions">${page?button('前の30日','archive-period-prev',{tone:'quiet'}):''}${(page+1)*30<result.days?button('次の30日','archive-period-next',{tone:'quiet'}):''}</div>`:'<p class="notice">対象の確定済み営業日がありません。売上が0円だったという意味ではありません。</p>'}</section>`;
 }
 
-export function renderArchiveHistory(modal,{escape,yen,button,registerCorrection,cashCorrection,paymentCorrection,receiptOptions=(actions)=>actions}){
-  if(modal.ledger)return renderLedger(modal,{escape,yen,button,registerCorrection,cashCorrection,paymentCorrection,receiptOptions});
+export function renderArchiveHistory(modal,{escape,yen,button,icon=()=>'',registerCorrection,cashCorrection,paymentCorrection,receiptOptions=(actions)=>actions}){
+  if(modal.ledger)return renderLedger(modal,{escape,yen,button,icon,registerCorrection,cashCorrection,paymentCorrection,receiptOptions});
   const result=modal.result;
   const money=value=>value==null?'—':yen(value);
   const count=value=>value==null?'—':escape(value);

@@ -14,16 +14,33 @@ export function getCashReport(state, filters = {}) {
   const month = state.day.date.slice(0,7);
   const interval = {mode:'day',month,start:`${month}-01`,end:state.day.date,...filters};
   const period = getReportPeriod(state,interval);
-  const ledger = period.days.slice().reverse().flatMap(({date,current}) => (current.cashMovements ?? [])
-    .slice().sort((a,b) => (b.at ?? 0) - (a.at ?? 0)).map((item) => {
-      const {kind,voidedAt} = item;
-      const voided = voidedAt != null;
-      const signedAmount = kind === 'deposit' ? item.amount : -item.amount;
-      return {date,item,signedAmount,voided,postedAmount:voided || isVaultDailyPay(item) ? 0 : signedAmount,
-        typeLabel:cashMovementKinds[kind] ?? '入出金',categoryLabel:cashMovementCategoryLabel(item),
-        timestamp:movementDateTime(item.at),voidedTime:movementDateTime(voidedAt)};
-    }));
+  const ledger = period.days.slice().reverse().flatMap(({date,current})=>cashLedgerRows(current.cashMovements??[],date));
   return {interval,period,ledger};
+}
+
+export function cashLedgerRows(items,date) {
+  return items.slice().sort((a,b)=>(b.at??0)-(a.at??0)).map(item=>{
+    const {kind,voidedAt}=item;
+    const voided=voidedAt!=null;
+    const signedAmount=kind==='deposit'?item.amount:-item.amount;
+    return {date,item,signedAmount,voided,postedAmount:voided||isVaultDailyPay(item)?0:signedAmount,
+      typeLabel:cashMovementKinds[kind]??'入出金',categoryLabel:cashMovementCategoryLabel(item),
+      timestamp:movementDateTime(item.at),voidedTime:movementDateTime(voidedAt)};
+  });
+}
+
+const searchable=value=>String(value??'').normalize('NFKC').toLocaleLowerCase('ja')
+  .replace(/[ァ-ヶ]/gu,character=>String.fromCharCode(character.charCodeAt(0)-0x60));
+
+export function filterCashLedger(ledger,{query='',kind=''}={}) {
+  const words=searchable(query).trim().split(/\s+/u).filter(Boolean);
+  if(!kind&&!words.length)return ledger;
+  return ledger.filter(({item,typeLabel,categoryLabel})=>{
+    if(kind&&kind!==item.kind)return false;
+    if(!words.length)return true;
+    const text=searchable([typeLabel,categoryLabel,item.reason,item.destination,item.voidReason].filter(Boolean).join(' '));
+    return words.every(word=>text.includes(word));
+  });
 }
 
 export function buildCashMovementCsv({ledger}, storeName) {
