@@ -26,7 +26,7 @@ for(const {width,height,scheme} of [{width:390,height:844,scheme:'light'},{width
   await page.waitForFunction(()=>window.npTestDialogClosed===true);
   await expect(page.locator('#dialog')).not.toBeVisible();
   if(width<=1050)await expect(dock.getByRole('button',{name:'注文',exact:true})).toBeFocused();
-  if(width<=1050){await detail.getByRole('button',{name:'伝票詳細を閉じる'}).focus();await page.keyboard.press('Shift+Tab');await expect(checkout).toBeFocused();await page.keyboard.press('Tab');await expect(detail.getByRole('button',{name:'伝票詳細を閉じる'})).toBeFocused();await page.keyboard.press('Escape');await expect(table).toBeFocused();}
+  if(width<=1050){const more=detail.getByRole('button',{name:'伝票のその他'});await more.focus();await page.keyboard.press('Shift+Tab');await expect(checkout).toBeFocused();await page.keyboard.press('Tab');await expect(more).toBeFocused();await page.keyboard.press('Escape');await expect(table).toBeFocused();}
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
  });
 }
@@ -39,7 +39,7 @@ test('V20 demo original order lines paginate and retain cancelled record content
  const all=s.tickets.find(t=>t.id===target.id).lines;
  await page.addInitScript(value=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',value);},JSON.stringify(s));
  await page.route('**/*',r=>r.request().url().startsWith(baseURL+'/')?r.continue():r.abort());await page.setViewportSize({width:390,height:844});await page.goto('/#floor');
- await page.locator('[data-action=table][data-id=a1]').click();await page.getByRole('complementary',{name:'伝票詳細'}).getByRole('button',{name:'分割閲覧',exact:true}).click();
+ await page.locator('[data-action=table][data-id=a1]').click();await page.getByRole('button',{name:'伝票のその他',exact:true}).click();await page.getByRole('button',{name:'分割閲覧',exact:true}).click();
  const modal=page.locator('#dialog');await expect(modal.getByRole('heading',{name:'注文明細の分割閲覧'})).toBeVisible();
  await expect(modal.locator('.active-record-row')).toHaveCount(20);await expect(modal.locator('.active-record-row').nth(1)).toContainText('取消済');
  await modal.locator('summary').nth(1).click();await expect(modal.locator('.active-record-json').nth(1)).toContainText(id);
@@ -88,4 +88,61 @@ test('V20 menu search filters functions in Japanese and preserves navigation',as
  await search.fill('存在しない機能');await expect(menu).toContainText('該当する機能はありません。');
  await search.fill('日報');await menu.getByRole('button',{name:'日報',exact:true}).click();await expect(page.getByRole('heading',{name:'日報',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'メニューを開く'}).click();await expect(menu.getByRole('searchbox',{name:'機能を検索'})).toHaveValue('');
+});
+
+for(const width of [320,390])test(`mobile floor follows the complete visit at ${width}px`,async({page,baseURL})=>{
+ await page.route('**/*',route=>route.request().url().startsWith(baseURL+'/')?route.continue():route.abort());
+ await page.setViewportSize({width,height:740});
+ await page.addInitScript(snapshot=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',snapshot);},JSON.stringify(createDemo('closed')));
+ const errors=[];page.on('pageerror',error=>errors.push(error.message));
+ const modal=page.locator('#dialog'),detail=page.getByRole('complementary',{name:'伝票詳細'}),dock=detail.getByRole('group',{name:'主要操作'});
+ const table=page.locator('[data-action=table][data-id=a1]');
+ const press=(where,name)=>where.getByRole('button',{name,exact:true}).click();
+ const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')));
+ await page.goto('/#floor');
+ await expect(table).toBeDisabled();
+ await press(page,'開店する');
+ await modal.locator('[name=openingCash]').fill('15000');
+ await press(modal,'開店を確定');
+ await expect(modal).not.toBeVisible();
+ await expect(table).toHaveAccessibleName(/空席.*来店登録/);
+ await table.click();
+ await press(modal,'来店を確定');
+ await expect(modal).not.toBeVisible();
+ await expect(dock.getByRole('button')).toHaveText(['注文','延長','会計へ進む']);
+ expect(await detail.getByRole('button',{name:'卓移動・連結',exact:true}).count()).toBe(0);
+ await press(detail,'伝票のその他');
+ await expect(modal.getByRole('button',{name:'卓移動・連結',exact:true})).toBeVisible();
+ await expect(modal.getByRole('button',{name:'前受金',exact:true})).toBeVisible();
+ await press(modal,'閉じる');
+ await expect(detail.getByRole('button',{name:'伝票のその他',exact:true})).toBeFocused();
+ await press(dock,'注文');
+ await press(modal,'ドリンク');
+ await modal.locator('button.product[data-id=highball]').click();
+ await press(modal,'注文を確定');
+ await expect(modal).not.toBeVisible();
+ await expect(detail.getByRole('button',{name:'ハイボールのその他',exact:true})).toBeVisible();
+ await press(detail,'ハイボールのその他');
+ await expect(modal.getByRole('button',{name:'明細を訂正',exact:true})).toBeVisible();
+ await press(modal,'閉じる');
+ const firstTicket=(await stored()).tickets[0];
+ await press(dock,'延長');
+ await press(modal,'延長を確定');
+ await expect(modal).not.toBeVisible();
+ expect((await stored()).tickets[0].endsAt).toBeGreaterThan(firstTicket.endsAt);
+ await press(dock,'会計へ進む');
+ await press(modal,'会計を確定');
+ await expect(modal).not.toBeVisible();
+ await expect(dock.getByRole('button')).toHaveText(['退店・卓を解放']);
+ await expect(table).toContainText('退店待ち');
+ await press(dock,'退店・卓を解放');
+ await press(modal,'退店・卓を解放');
+ await expect(detail).not.toBeVisible();
+ await expect(table).toHaveAccessibleName(/空席.*来店登録/);
+ const final=await stored(),saved=final.tickets.find(row=>row.id===firstTicket.id);
+ expect(saved.status).toBe('departed');
+ expect(saved.payments[0].amount).toBe(saved.settlement.total);
+ expect(summary(final).sales).toBe(saved.settlement.total);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+ expect(errors).toEqual([]);
 });

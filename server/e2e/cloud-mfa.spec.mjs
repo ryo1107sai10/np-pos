@@ -1,4 +1,8 @@
 import {test,expect} from '@playwright/test';
+async function openCloudAccount(page){
+  await page.getByRole('button',{name:'ホールのその他',exact:true}).click();
+  await page.locator('#dialog [data-action=cloud-open]').click();
+}
 for(const enrolled of [true,false])test(`opt-in MFA ${enrolled?'sign-in challenge':'enrollment and secret cleanup'} uses synthetic SDK`,async({page,baseURL})=>{
   const fakeAuth=`const factor={factorId:'totp',uid:'totp-test',displayName:'TEST 認証アプリ'};const factors=${enrolled?'[factor]':'[]'};const user={uid:'mfa-user',email:'test@example.test',emailVerified:true,providerData:[{providerId:'password'}],getIdToken:async()=> 'synthetic-token'};const auth={currentUser:null};let observer;const publish=u=>{auth.currentUser=u;observer?.(u);};const error=code=>Object.assign(new Error('mock'),{code});export const getAuth=()=>auth;export const onAuthStateChanged=(_,fn)=>{observer=fn;queueMicrotask(()=>fn(null));return ()=>{};};export const signInWithEmailAndPassword=async()=>{if(factors.length)throw error('auth/multi-factor-auth-required');publish(user);return {user};};export const signOut=async()=>publish(null);export const getMultiFactorResolver=()=>({hints:[factor],resolveSignIn:async assertion=>{if(assertion.code!=='123456')throw error('auth/invalid-verification-code');publish(user);return {user};}});export const TotpMultiFactorGenerator={FACTOR_ID:'totp',assertionForSignIn:(id,code)=>({id,code}),generateSecret:async()=>({secretKey:'TESTONLYSECRET',codeLength:6,codeIntervalSeconds:30,hashingAlgorithm:'SHA1',enrollmentCompletionDeadline:new Date(Date.now()+600000).toISOString()}),assertionForEnrollment:(s,code)=>({code})};export const EmailAuthProvider={credential:(email,password)=>({email,password})};export const reauthenticateWithCredential=async()=>({user});export const multiFactor=()=>({enrolledFactors:factors,getSession:async()=>({}),enroll:async()=>{factors.push(factor);}});export const reload=async()=>{};`;
   await page.route('**/*',route=>{
@@ -11,7 +15,7 @@ for(const enrolled of [true,false])test(`opt-in MFA ${enrolled?'sign-in challeng
     return route.continue();
   });
   await page.setViewportSize({width:390,height:844});
-  await page.goto('/#floor');await page.locator('[data-action=cloud-open]').first().click();
+  await page.goto('/#floor');await openCloudAccount(page);
   const modal=page.locator('#dialog');
   await modal.locator('[name=cloud-email]').fill('test@example.test');
   await modal.locator('[name=cloud-password]').fill('mock-password');
@@ -30,7 +34,7 @@ for(const enrolled of [true,false])test(`opt-in MFA ${enrolled?'sign-in challeng
     await expect(modal.locator('input[value=TESTONLYSECRET]')).toBeVisible();
     await modal.getByRole('button',{name:'閉じる',exact:true}).click();
     await expect(modal.locator('input[value=TESTONLYSECRET]')).toHaveCount(0);
-    await page.locator('[data-action=cloud-open]').first().click();
+    await openCloudAccount(page);
     await expect(modal.locator('input[value=TESTONLYSECRET]')).toHaveCount(0);
     await modal.locator('[name=cloud-mfa-password]').fill('mock-password');
     await modal.getByRole('button',{name:'本人確認して登録を開始'}).click();
@@ -58,7 +62,7 @@ test('server-required account step-up reauthenticates the same account with TOTP
     }
     return route.continue();
   });
-  await page.setViewportSize({width:390,height:844});await page.goto('/#floor');await page.locator('[data-action=cloud-open]').first().click();
+  await page.setViewportSize({width:390,height:844});await page.goto('/#floor');await openCloudAccount(page);
   const modal=page.locator('#dialog');await expect(modal.getByText('店舗の認証方針により二段階本人確認が必要です。',{exact:false})).toBeVisible();
   await modal.locator('[name=cloud-mfa-stepup-password]').fill('mock-password');await modal.getByRole('button',{name:'認証アプリで本人確認',exact:true}).click();
   await expect(modal.getByRole('heading',{name:'重要操作の二段階本人確認'})).toBeVisible();

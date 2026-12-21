@@ -41,7 +41,7 @@ test('V18 scoped cloud phone retrieves and updates selected print evidence witho
   return route.continue();
  });
  await page.setViewportSize({width:390,height:844});await page.goto('/#floor');await expect(page.getByRole('region',{name:'クラウド店舗'}).getByText('印刷分割テスト店',{exact:true})).toBeVisible();
- await page.getByRole('button',{name:'印刷結果管理',exact:true}).click();const modal=page.locator('#dialog');
+ await page.getByRole('button',{name:'ホールのその他',exact:true}).click();await page.getByRole('button',{name:'印刷結果管理',exact:true}).click();const modal=page.locator('#dialog');
  await expect(modal).toContainText('1件の発行記録');await expect(modal).toContainText('結果未確認');
  await modal.getByRole('button',{name:'印刷結果を記録'}).click();await modal.locator('[name=printResultStatus]').selectOption('confirmed');await modal.locator('[name=printResultReason]').fill('紙を確認');
  await modal.getByRole('button',{name:'結果を記録',exact:true}).click();await expect.poll(()=>writes.length).toBe(1);await expect(modal.locator('strong').filter({hasText:'印刷済みを確認'})).toBeVisible();expect(calls.length).toBeGreaterThanOrEqual(2);

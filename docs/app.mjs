@@ -689,6 +689,7 @@ async function openRefundApproval(action,approvalId,decision){
 function approvalPage(){page='refund-approvals';history.replaceState(null,'','#refund-approvals');window.scrollTo(0,0);}
 function permittedAction(action) {
   if (isDeviceLocked()) return false;
+  if (['floor-more','ticket-more','line-more'].includes(action)) return page === 'floor' && hasWorkspace() && !cloudState.historyReadOnly;
   if(action.startsWith('active-record-'))return currentRole()==='admin'&&!currentProfileId()&&!cloudState.coldOffline&&(!cloudState.store||cloudState.liveScope?.streamedArchiveMode===true&&cloudState.status==='synced'&&!cloudState.pending&&!cloudState.restricted);
   if(action.startsWith('stock-ledger-'))return currentRole()==='admin'&&!cloudState.coldOffline&&(!cloudState.store||(cloudState.status==='synced'||(cloudState.historyReadOnly||cloudState.liveScope)&&cloudState.status==='conflict')&&cloudState.store.hasState);
   if(['archive-cash-edit','archive-cash-void','archive-cash-page'].includes(action))return currentRole()==='admin'&&!cloudState.coldOffline&&!cloudState.historyReadOnly&&!cloudState.pending&&(!cloudState.store||
@@ -832,13 +833,16 @@ function ticketAuditButton(ticket, date) {
     data:`data-ticket-audit="true" data-date="${escape(date)}"`}) : '';
 }
 
+function ticketLineActions(ticket, line) {
+  if (ticket.status !== 'open' || line.cancelledAt != null) return '';
+  const data = `data-ticket="${escape(ticket.id)}"`;
+  if (line.category === '延長') return line.menuId === 'nominationExtra' ? '' : button('延長を取り消す','cancel-ticket-extension',{id:line.id,data});
+  return button('明細を訂正','edit-ticket-line',{id:line.id,data})
+    + (line.category !== 'セット' ? button('明細を取り消す','cancel-line',{id:line.id,data,tone:'danger'}) : '');
+}
+
 function renderTicketLineControls(ticket, line) {
-  if (ticket.status !== 'open') return '';
-  const attrs = `data-ticket="${escape(ticket.id)}"`;
-  if (line.category === '延長') return line.menuId === 'nominationExtra' ? '' : button('延長取消','cancel-ticket-extension',
-    {id:line.id,data:attrs,tone:'quiet',cls:'ticket-line-action'});
-  return `${button('訂正','edit-ticket-line',{id:line.id,data:`${attrs} aria-label="${escape(line.name)}を訂正"`,tone:'quiet',cls:'ticket-line-action'})}
-    ${permittedAction('cancel-line') && line.category !== 'セット' ? `<button class="line-remove" type="button" data-action="cancel-line" data-id="${escape(line.id)}" ${attrs} aria-label="${escape(line.name)}を取り消す">${icon('x',13)}</button>` : ''}`;
+  return ticketLineActions(ticket,line) ? `<button type="button" class="icon-btn ticket-line-more" data-action="line-more" data-ticket="${escape(ticket.id)}" data-id="${escape(line.id)}" aria-label="${escape(line.name)}のその他" aria-haspopup="dialog">${icon('more',18)}</button>` : '';
 }
 
 function extensionPlans(source = state) {
@@ -906,14 +910,23 @@ function renderTop() {
   const date = prettyDate.format(new Date(`${state.day.date}T12:00:00+09:00`));
   return `<div class="workspace-top"><div class="workspace-top-leading">${renderWorkspaceMenuTrigger()}<div class="open-meta"><span class="workspace-store">${icon('store',15)}<span class="store-label">${escape(cloudState.store?.name ?? '銀座店')}</span><span class="mobile-wordmark"><img src="np-pos.svg" width="20" height="20" alt="">NP POS</span></span><span class="meta-sep"></span><span class="business-date">${icon('calendar',15)}<span>${date} 営業日</span></span></div></div><div class="workspace-time"><span class="live ${isOpen ? '' : 'closed'}"><span class="dot"></span>${isOpen ? '営業中' : '営業時間外'}</span><span class="meta-sep"></span><time id="workspace-time">${dateTime.format(Date.now())}</time><span>JST</span></div></div>
     <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div><div class="actions">
-    ${page === 'floor' ? (isOpen ? button('来店登録','seat',{ glyph: 'plus', tone: 'primary', disabled: state.tables.length === 0 }) + button('閉店処理','close',{ glyph: 'checkout' }) : button('開店する','open',{ glyph: 'power', tone: 'primary' })) : ''}
+    ${page === 'floor' ? renderFloorActions(isOpen) : ''}
     ${isOpen && (activeReport||cloudState.liveScope&&['reports','cash'].includes(page)) ? button('閉店処理','close',{glyph:'checkout'}) : ''}
     ${page==='commission'?button('期間別歩合','commission-campaigns',{glyph:'settings'}):''}
     ${page==='tickets'?button('締め済み履歴を分割表示','archive-open',{glyph:'calendar'}):''}
     ${['reports','cash'].includes(page)&&!cloudState.liveScope&&permittedAction('archive-open-period')?button('締め済み期間集計','archive-open-period',{glyph:'calendar'}):''}
-    ${(['floor','tickets'].includes(page)||cloudState.liveScope&&page==='reports')?button('印刷結果管理','print-history',{glyph:'printer'}):''}
+    ${(page==='tickets'||cloudState.liveScope&&page==='reports')?button('印刷結果管理','print-history',{glyph:'printer'}):''}
     ${['reports','cash'].includes(page)?button('決済明細照合','merchant-open',{glyph:'wallet'}):''}
-    ${page === 'stock' ? button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'}) + button('発注・仕入先','procurement',{glyph:'box'}) + button('品目設定', 'stock-settings', { glyph: 'settings' }) : ''}${demoPractice ? '' : renderCloudEntry(cloudModel(), {escape, icon})}</div></header>`;
+    ${page === 'stock' ? button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'}) + button('発注・仕入先','procurement',{glyph:'box'}) + button('品目設定', 'stock-settings', { glyph: 'settings' }) : ''}${demoPractice || page==='floor' ? '' : renderCloudEntry(cloudModel(), {escape, icon})}</div></header>`;
+}
+
+function renderFloorActions(isOpen) {
+  const bookings=(state.floorBookings??[]).filter(row=>row.date===state.day.date&&isActiveBooking(row)).length;
+  return (isOpen
+    ? button('来店登録','seat',{glyph:'plus',tone:'primary',disabled:!state.tables.length})
+    : button('開店する','open',{glyph:'power',tone:'primary'}))
+    + button('予約・待機'+(bookings?` · ${bookings}組`:''),'floor-queue',{glyph:'users'})
+    + button('その他','floor-more',{glyph:'more',data:'aria-label="ホールのその他" aria-haspopup="dialog"'});
 }
 
 function renderMetrics(lookup) {
@@ -965,7 +978,7 @@ function announceVisitEndNotices(notices) {
   else if (!notices.length) visitEndLive.textContent = '';
 }
 
-function renderTable(table, warning, lookup) {
+function renderTable(table, warning, lookup, now) {
   const ticket = lookup.ticket(table.id);
   const status = lookup.status(table.id);
   const isSelected = table.id === selected;
@@ -973,23 +986,24 @@ function renderTable(table, warning, lookup) {
   const paused = ticket?.status === 'open' && isVisitAutoExtensionPaused(ticket);
   const autoMode = paused ? 'paused' : !getTableAutoExtensionEnabled(state,table.id) ? 'off' : warning ? 'soon' : null;
   const autoLabel = { paused:' 今回の自動延長は停止中', off:' 自動延長オフ', soon:' まもなく自動延長' }[autoMode] ?? '';
-  const canSeat = permittedAction('seat');
+  const canSeat = state.day.status === 'open' && permittedAction('seat');
   const reservation = permittedAction('floor-queue') ? bookingForTable(state,table.id) : null;
   const due = reservation && reservation.date===state.day.date ? reservation : null;
   const statusLabel = !ticket && due ? '予約あり' : statuses[status];
+  const emptyAction = !canSeat ? '空席' : due?.startAt <= now ? '予約を確認' : '来店登録';
   const guestCount=ticket&&permittedAction('guest-orders')?pendingGuestRequests(state,ticket.id).length:0;
-  return `<button type="button" class="seat seat-${status}${isSelected ? ' is-selected' : ''}" data-action="table" data-id="${escape(table.id)}" aria-pressed="${isSelected}" aria-label="${name} ${statusLabel}${ticket?.tableIds.length > 1 ? ' 複数卓' : ''} 定員${table.capacity}名 ${escape(table.area)}${autoLabel}"${!ticket && !canSeat ? ' disabled' : ''}>
+  return `<button type="button" class="seat seat-${status}${isSelected ? ' is-selected' : ''}" data-action="table" data-id="${escape(table.id)}" aria-pressed="${isSelected}" aria-label="${name} ${statusLabel}${ticket?.tableIds.length > 1 ? ' 複数卓' : ''} 定員${table.capacity}名 ${escape(table.area)}${autoLabel}${!ticket && canSeat ? ' '+emptyAction : ''}"${!ticket && !canSeat ? ' disabled' : ''}>
     <div class="seat-top"><span><span class="seat-name" title="${name}">${name}</span><span class="seat-area" title="${escape(table.area)}">${escape(table.area)}${ticket?.tableIds.length > 1 ? ` <span class="seat-linked">· ${ticket.tableIds.length}卓共有</span>` : ''}</span></span>${pill(status,statusLabel)}</div>
-    <div class="seat-timer">${icon(ticket ? (status === 'paid' ? 'check' : 'clock') : canSeat ? 'plus' : 'table',14)}${ticket ? status === 'paid' ? '退店待ち' : `<time data-ends="${ticket.endsAt}">${timer(ticket.endsAt)}</time>` : canSeat ? '来店登録' : '空席'}${autoMode ? renderAutoExtensionBadge(autoMode,{icon}) : ''}${guestCount?`<span class="guest-pending-badge">QR注文 ${guestCount}件</span>`:''}</div>
+    <div class="seat-timer">${icon(ticket ? (status === 'paid' ? 'check' : 'clock') : canSeat ? 'plus' : 'table',14)}${ticket ? status === 'paid' ? '退店待ち' : `<time data-ends="${ticket.endsAt}">${timer(ticket.endsAt)}</time>` : emptyAction}${autoMode ? renderAutoExtensionBadge(autoMode,{icon}) : ''}${guestCount?`<span class="guest-pending-badge">QR注文 ${guestCount}件</span>`:''}</div>
     <div class="seat-bottom"><span class="seat-guests">${icon('users',13)}${ticket ? `${ticket.guests}名` : `定員${table.capacity}名`}</span>
     ${due ? `<span class="seat-linked" title="次の予約時刻">予約 ${bookingTimeLabel(due.startAt)}</span>` : ''}
     ${ticket ? `<span class="seat-price money">${yen(lookup.quote(ticket.id).total)}</span>` : `<span class="available-price">${icon('arrow-right',14)}</span>`}</div>
   </button>`;
 }
 
-function renderFloor(notices, visitEndNotices, now, lookup) {
+function renderFloor(notices, visitEndNotices, now, lookup, amountBreakdownOpen) {
   const warnedTables = new Set(notices.flatMap(({tableIds}) => tableIds));
-  const renderSeat = (table) => renderTable(table,warnedTables.has(table.id),lookup);
+  const renderSeat = (table) => renderTable(table,warnedTables.has(table.id),lookup,now);
   const isOpen = state.day.status === 'open';
   const showingPlan = floorView === 'plan';
   const areas = getLayoutAreas(state);
@@ -1000,8 +1014,9 @@ function renderFloor(notices, visitEndNotices, now, lookup) {
   const visible = range.filter((table) => {
     const status = lookup.status(table.id);
     counts[status === 'available' ? 'available' : 'used']++;
-    if (status === 'soon' || status === 'overtime') counts.urgent++;
-    return filter === 'all' || (filter === 'used' && status !== 'available') || filter === status || (filter === 'urgent' && ['soon','overtime'].includes(status));
+    const needsAttention = ['soon','overtime','paid'].includes(status);
+    if (needsAttention) counts.urgent++;
+    return filter === 'all' || (filter === 'used' && status !== 'available') || filter === status || (filter === 'urgent' && needsAttention);
   });
   const viewSwitch = `<div class="floor-view-switch" role="group" aria-label="ホールの表示形式">
     <button type="button" data-action="floor-view" data-id="list" aria-pressed="${!showingPlan}">一覧</button>
@@ -1028,8 +1043,8 @@ function renderFloor(notices, visitEndNotices, now, lookup) {
       </div>
       ${areas.length ? `<div class="seating-toolbar glass${showingPlan ? ' seating-plan-toolbar' : ''}"><div class="seg" role="group" aria-label="卓の状態で絞り込む">${[['all','すべて'],['used','使用中'],['available','空席'],['urgent','要対応']].map(([key,text])=>`<button type="button" data-action="filter" data-id="${key}" aria-pressed="${key===filter}">${text}<small>${counts[key]}</small></button>`).join('')}</div>${areaPicker}</div>` : ''}
       <div class="floor-content">${floorContent}</div>
-      <div class="floor-heading-actions" role="group" aria-label="卓・店舗管理">${button('卓別の履歴','floor-ticket-history',{glyph:'history'})}${button('レイアウト編集', 'edit-layout', { glyph: 'move' })}${button('店舗設定', 'store-settings', { glyph: 'settings' })}${button('設定の移行', 'layout-transfer', { glyph: 'download' })}${button('延長・カード設定','billing-settings',{glyph:'settings'})}</div></section>
-      ${mobileDetails ? `<button type="button" class="detail-shade" data-action="hide-detail" aria-hidden="true" tabindex="-1"></button>` : ''}${renderDetail(notices,now,lookup)}
+      </section>
+      ${mobileDetails ? `<button type="button" class="detail-shade" data-action="hide-detail" aria-hidden="true" tabindex="-1"></button>` : ''}${renderDetail(notices,now,lookup,amountBreakdownOpen)}
     </div>`;
 }
 
@@ -1253,47 +1268,41 @@ function settledTicketContext({ticket,date}) {
   return `<div class="modal-context">${icon('ticket',16)}<strong>伝票 No. ${escape(ticket.number)}</strong><span>${escape(date)}${tables ? ` · ${escape(tables)}` : ''}</span></div>`;
 }
 
-function renderDetail(notices, now, lookup) {
+function renderDetail(notices, now, lookup, amountBreakdownOpen) {
   const ticket = selected && lookup.ticket(selected);
   const detailClose = `<button type="button" class="icon-btn detail-mobile-close" data-action="hide-detail" aria-label="伝票詳細を閉じる">${icon('x',18)}</button>`;
-  if (!ticket) return `<aside class="detail ${mobileDetails ? 'mobile-visible' : ''}" aria-label="伝票詳細"><div class="detail-head"><h2>${icon('ticket',17)}伝票詳細</h2>${detailClose}</div><div class="detail-empty"><span class="metric-icon">${icon('table',23)}</span><h3>卓を選択</h3><p>利用中の卓を選ぶと、注文と会計の内訳を確認できます。</p>${state.day.status === 'closed' ? button('開店する','open',{glyph:'power',tone:'secondary'}) : ''}</div></aside>`;
+  if (!ticket) return `<aside class="detail ${mobileDetails ? 'mobile-visible' : ''}" aria-label="伝票詳細"><div class="detail-head"><h2>${icon('ticket',17)}伝票詳細</h2>${detailClose}</div><div class="detail-empty"><span class="metric-icon">${icon('table',23)}</span><h3>${state.day.status === 'open' ? '卓を選択' : '営業時間外'}</h3><p>${state.day.status === 'open' ? '卓を選ぶと、伝票を表示します。' : '開店後に来店を登録できます。'}</p></div></aside>`;
   if(ticket.npTargetStub===true)return `<aside class="detail ${mobileDetails?'mobile-visible':''}" aria-label="伝票詳細"><div class="detail-head"><h2>${icon('ticket',17)}伝票詳細</h2>${detailClose}</div><div class="detail-empty"><span class="metric-icon">${icon('table',23)}</span><h3>伝票 No. ${escape(ticket.number)}</h3><p>対象伝票の最新明細を取得します。取得するまで注文・会計はできません。</p>${button('伝票詳細を取得','focus-ticket',{id:ticket.id,tone:'primary'})}${button('明細を分割閲覧','active-record-open',{id:ticket.id,glyph:'ticket'})}</div></aside>`;
   const q = lookup.quote(ticket.id);
-  const selectedTable = state.tables.find(({id}) => id === selected);
   const warning = notices.find(({ticketId}) => ticketId === ticket.id);
   const nextAutoExtension = getTicketAutoExtensionAt(state,ticket);
-  const autoModel = tableAutoExtensionModel(selected);
   const status = lookup.status(selected);
   const settled = ticket.status === 'paid';
   const canSetCustomer = ticket.status === 'open' && state.day.status === 'open';
   const customerName = currentRoleAllows('customers') ? ticket.customer || (canSetCustomer ? ticket.activeCustomerLink?.name : '') : '';
-  const customerAction = settled ? settledCorrectionActions(ticket)
-    : canSetCustomer ? button('顧客を設定','ticket-customer',{id:ticket.id,glyph:'users',tone:'quiet'})
-      + (ticket.customerId || ticket.activeCustomerLink?.id
-        ? button('同席者','ticket-companions',{id:ticket.id,glyph:'users',tone:'quiet'}) : '')
-      + button('人数を変更','ticket-guests',{id:ticket.id,glyph:'users',tone:'quiet'})
-      + button('伝票メモ','ticket-note',{id:ticket.id,glyph:'ticket',tone:'quiet'})
-      + button('終了時刻を調整','ticket-end',{id:ticket.id,glyph:'clock',tone:'quiet'}) : '';
-  const rotation = !settled && permittedAction('rotation-board') ? splitCastRotation(ticket) : null;
-  const rotationButton = rotation ? button(`付け回し${rotation.active.length ? ` · 接客 ${rotation.active.length}` : ''}`,'rotation-ticket',
-    {id:ticket.id,glyph:'users',tone:'quiet'}) : '';
   const lines = ticket.lines.filter((line)=>!line.cancelledAt);
   const requested = ticket.discountRequest;
   const pending = requested ? `<div class="ops-highlight" role="status">値引き承認待ち
     ${requested.amount != null && currentRole() !== 'staff' ? ` · ${yen(requested.amount)}` : ''}
     ${button('値引きの承認','discount-review',{ id:ticket.id, tone:'secondary' })}</div>` : '';
-  const quickItem = state.menu.find((item) => item.id === 'highball' && item.enabled !== false
-    && !isMenuSoldOut(state,item.id) && ['ドリンク','ボトル','フード','指名'].includes(item.category));
-  const primaryActions = `${!settled ? `${button('注文','order',{glyph:'plus',tone:'secondary',id:ticket.id})}${button('延長','extend',{glyph:'clock',id:ticket.id,disabled:!extensionPlans().length})}${button(openTerminalPlan(state,ticket.id)?'端末決済結果を確認':'会計へ進む','settle',{glyph:'arrow-right',tone:'primary',id:ticket.id,cls:'btn-block',disabled:Boolean(requested)})}` : `${button('会計内訳','receipt',{glyph:'ticket',id:ticket.id,cls:'btn-block'})}${button('退店・卓を解放','depart',{glyph:'checkout',tone:'primary',id:ticket.id,cls:'btn-block'})}`}`;
+  const guestRequests = permittedAction('guest-orders') && !settled ? pendingGuestRequests(state,ticket.id).length : 0;
+  const checkoutAction = warning && permittedAction('auto-extension-checkout') ? 'auto-extension-checkout' : 'settle';
+  const primaryActions = settled
+    ? button('退店・卓を解放','depart',{glyph:'checkout',tone:'primary',id:ticket.id,cls:'btn-block'})
+    : button('注文','order',{glyph:'plus',tone:'secondary',id:ticket.id})
+      + (extensionPlans().length ? button('延長','extend',{glyph:'clock',id:ticket.id}) : '')
+      + button(openTerminalPlan(state,ticket.id)?'端末決済結果を確認':'会計へ進む',checkoutAction,{glyph:'arrow-right',tone:'primary',id:ticket.id,cls:'btn-block',disabled:Boolean(requested)||checkoutAction==='auto-extension-checkout'&&pendingVisitAutoExtensionTicket===ticket.id});
   const detailDock = primaryActions ? `<div class="detail-dock" role="group" aria-label="主要操作"><div class="detail-dock-total"><span>${settled?'会計確定額':'お支払い予定額'}</span><strong class="money">${yen(settled?q.total:q.remaining)}</strong></div><div class="detail-actions">${primaryActions}</div></div>` : '';
   return `<aside class="detail ${mobileDetails ? 'mobile-visible' : ''}" aria-label="伝票詳細" data-ticket="${escape(ticket.id)}" tabindex="-1">
-    <div class="detail-head"><h2>${icon('ticket',17)}伝票詳細</h2><span class="detail-number">No. ${ticket.number}</span>${detailClose}</div>
+    <div class="detail-head"><h2>${icon('ticket',17)}伝票詳細</h2><span class="detail-number">No. ${ticket.number}</span>
+      ${button('その他','ticket-more',{glyph:'more',tone:'quiet',cls:'ticket-more-trigger',id:ticket.id,data:'aria-label="伝票のその他" aria-haspopup="dialog"'})}${detailClose}</div>
     <div class="detail-inner"><div class="detail-title"><h3>${escape(tableName(selected))}</h3>${pill(status)}</div>
     <div class="detail-meta"><span>${icon('users',13)}${ticket.guests}名${customerName ? ` · ${escape(customerName)}` : ''}</span><span>${settled ? `${icon('check',13)}退店待ち` : `${icon('clock',13)}<time data-ends="${ticket.endsAt}">${timer(ticket.endsAt)}</time>`}</span></div>
     ${ticket.note ? `<p class="ticket-operation-note">${escape(ticket.note)}</p>` : ''}
     ${ticket.tableIds.length > 1 ? `<div class="detail-links" aria-label="同じ伝票の卓">${ticket.tableIds.map(id=>`<span class="detail-link">${escape(tableName(id))}</span>`).join('')}</div>` : ''}
     ${warning ? `<div class="auto-extension-detail-warning" role="group" aria-label="自動延長まで1分以内">${renderAutoExtensionBadge('soon',{icon})}
-      <strong data-auto-extension-deadline="${warning.deadline}">${formatAutoExtensionCountdown(warning.deadline,now)}</strong></div>` : ''}
+      <strong data-auto-extension-deadline="${warning.deadline}">${formatAutoExtensionCountdown(warning.deadline,now)}</strong>
+      ${button('今回だけ停止','auto-extension-pause',{tone:'quiet',id:ticket.id,disabled:pendingVisitAutoExtensionTicket===ticket.id})}</div>` : ''}
     ${!warning && nextAutoExtension > ticket.endsAt ? `<p class="next-auto-extension">次の自動延長予定 <strong>${dateTime.format(nextAutoExtension)}</strong></p>` : ''}
     ${status === 'overtime' && state.bulkExtensionEnabled !== false && extensionPlans().length && permittedAction('extend-overdue')
       ? `<div class="ops-actions">${button('超過分を一括延長','extend-overdue',{id:ticket.id,glyph:'clock',tone:'secondary'})}</div>` : ''}
@@ -1302,15 +1311,12 @@ function renderDetail(notices, now, lookup) {
       ${button('自動延長を再開','auto-extension-resume',{id:ticket.id,glyph:'refresh',tone:'secondary',
         disabled:pendingVisitAutoExtensionTicket === ticket.id})}
     </div>` : ''}
-    <div class="detail-aux"><h3>注文明細 <small>${lines.length}</small></h3><div class="detail-aux-tools">${button('分割閲覧','active-record-open',{id:ticket.id,glyph:'ticket',tone:'quiet'})}${settled ? '' : button('卓移動・連結','move',{glyph:'move',id:ticket.id})}</div></div>
+    ${guestRequests ? `<div class="ops-highlight">${button(`QR注文 ${guestRequests}件待ち`,'guest-orders',{glyph:'plus',tone:'secondary',id:ticket.id})}</div>` : ''}
+    <div class="detail-aux"><h3>注文明細 <small>${lines.length}</small></h3>${settled?button('会計内訳','receipt',{glyph:'ticket',id:ticket.id,tone:'quiet'}):''}</div>
     <ul class="ticket-lines">${lines.length ? lines.map((line) => `<li class="ticket-line"><span class="line-desc">${escape(line.name)} <em>×${line.quantity}</em>${line.castIds.length ? `<small>${lineStaffNames(line)}</small>` : ''}${line.autoExtension ? '<small>自動延長</small>' : ''}${line.seatPricing?.requiredSetId?`<small>来店時エリア料金：${escape(line.seatPricing.areas.join('・'))}</small>`:''}${line.seatPricing?.freeTimeEnd?`<small>フリータイム：${escape(line.seatPricing.freeTimeEnd)}まで</small>`:''}${orderLineAdjustments(line)}</span><span class="money">${yen(line.total - getOrderLineDiscountAmount(line))}</span>${renderTicketLineControls(ticket,line)}</li>`).join('') : '<li class="lines-empty">注文明細はありません。</li>'}</ul>
-    ${totalRows(q,{settlement:settled})}${pending}${!settled&&savedOrderDraft(ticket)?'<p class="field-help">この端末に未確定の注文下書きがあります。「注文」から確認できます。</p>':''}${!settled&&openTerminalPlan(state,ticket.id)?'<p class="ops-highlight">端末決済の結果確認中です。会計画面から照合してください。</p>':''}
-    ${customerAction || rotationButton || !settled&&selectedTable&&permittedAction('table-auto-extension') ? `<section class="detail-secondary"><h3>伝票設定</h3>${customerAction || rotationButton ? `<div class="ops-actions">${customerAction}${rotationButton}</div>` : ''}${!settled && selectedTable && permittedAction('table-auto-extension')?renderTableAutoExtensionControl(selectedTable,autoModel,{escape,icon,tableName}):''}</section>` : ''}
-    <div class="mini-tools">${!settled ? `${button('前受金','deposit',{glyph:'wallet',tone:'quiet',id:ticket.id})}${ticket.coupon?'':button('値引き','discount',{glyph:'minus',tone:'quiet',id:ticket.id})}${renderCouponTicket(state,ticket,{escape,button,yen})}${button('個人売上を調整','personal-sales-adjustment',{glyph:'users',tone:'quiet',id:ticket.id})}${quickItem ? button(escape(quickItem.name),'order',{glyph:'plus',tone:'quiet',id:ticket.id,data:'data-product="highball"'}) : ''}${button('QR注文'+(pendingGuestRequests(state,ticket.id).length?` (${pendingGuestRequests(state,ticket.id).length}件待ち)`:''),'guest-orders',{glyph:'plus',tone:pendingGuestRequests(state,ticket.id).length?'primary':'quiet',id:ticket.id})}${button('卓履歴','seat-history',{glyph:'history',tone:'quiet',id:ticket.id})}${printButton(ticket,state.day.date,'check','確認伝票を印刷',{tone:'quiet'})}` : ''}${ticketAuditButton(ticket,state.day.date)}</div>
-    ${!settled && (permittedAction('ticket-split') || permittedAction('ticket-merge')) ? `<div class="ops-actions">${button('伝票分割','ticket-split',{id:ticket.id,tone:'quiet'})}${button('伝票統合','ticket-merge',{id:ticket.id,tone:'quiet'})}${ticket.guests>1?button('同卓先行会計','ticket-partial-settle',{id:ticket.id,tone:'secondary',glyph:'wallet'}):''}</div>` : ''}
-    ${!settled?state.tickets.filter(row=>row.sameTableCheckout&&row.splitFrom?.ticketId===ticket.id&&row.status==='departed').map(row=>`<div class="ops-actions">${button(`先行会計 No. ${row.number} · ${row.guests}名 ／ ${yen(row.settlement.total)}`,'receipt',{id:row.id,tone:'quiet',glyph:'ticket'})}</div>`).join(''):''}
-    ${permittedAction('print-history')?`<div class="ops-actions">${button('印刷状況','print-history',{glyph:'printer',tone:'quiet'})}</div>`:''}
-    ${!settled && permittedAction('void') ? `<div class="ops-actions">${button('未会計伝票を取消','void',{glyph:'x',tone:'quiet',id:ticket.id})}</div>` : ''}</div>${detailDock}</aside>`;
+    <details class="detail-totals"${amountBreakdownOpen ? ' open' : ''}><summary>金額の内訳</summary>${totalRows(q,{settlement:settled})}</details>
+    ${pending}${!settled&&savedOrderDraft(ticket)?'<p class="field-help">この端末に未確定の注文下書きがあります。「注文」から確認できます。</p>':''}${!settled&&openTerminalPlan(state,ticket.id)?'<p class="ops-highlight">端末決済の結果確認中です。会計画面から照合してください。</p>':''}
+    </div>${detailDock}</aside>`;
 }
 
 function customerUIApi() {
@@ -1339,18 +1345,69 @@ function renderOperationalNotices() {
     ? `<ul class="ops-notices-list">${items.join('')}</ul>` : '<p class="field-help">該当するお知らせはありません。</p>'}</section>${customers}`;
 }
 
-function renderOperationsNav() {
-  if (!['floor','reports','cash','customers'].includes(page)) return '';
-  const links = ['cash','customers','kitchen'].filter(canOpenPage).map((key) =>
+function operationLinks() {
+  return ['cash','customers','kitchen'].filter(canOpenPage).map((key) =>
     button(pages[key].title,'navigate',{id:key,glyph:pages[key].icon,tone:page === key ? 'secondary' : '',
       data:page === key ? 'aria-current="page"' : ''})).join('');
-  const tableSettings = page === 'floor' ? button('卓別の自動延長','table-auto-extension',
-    {glyph:'clock',disabled:state.tables.length === 0}) : '';
-  const rotation = page === 'floor' && state.day.status === 'open' ? button('付け回し一覧','rotation-board',{glyph:'users'}) : '';
-  const count=(state.floorBookings??[]).filter(r=>r.date===state.day.date&&isActiveBooking(r)).length;
-  const queue=page==='floor'?button(`予約・待機${count?` · ${count}組`:''}`,'floor-queue',{glyph:'users'}):'';
-  const soldOut=page==='floor'&&state.day.status==='open'?button('本日の売切設定','menu-sold-out',{glyph:'box'}):'';
-  return links || tableSettings || rotation || queue || soldOut ? `<nav class="ops-tools customer-workspace-nav operation-strip" aria-label="営業管理">${links}${tableSettings}${rotation}${queue}${soldOut}</nav>` : '';
+}
+
+function renderOperationsNav() {
+  if (!['reports','cash','customers'].includes(page)) return '';
+  const links = operationLinks();
+  return links ? `<nav class="ops-tools customer-workspace-nav operation-strip" aria-label="営業管理">${links}</nav>` : '';
+}
+
+function otherActionGroup(title, actions) {
+  return actions ? `<section class="other-actions-group"><h3>${title}</h3><div class="other-actions-list">${actions}</div></section>` : '';
+}
+
+function renderFloorMore() {
+  const open = state.day.status === 'open';
+  return otherActionGroup('営業',operationLinks()+(open
+    ? button('入出金を記録','record-cash',{glyph:'cash'})
+      + button('付け回し一覧','rotation-board',{glyph:'users'})
+      + button('本日の売切設定','menu-sold-out',{glyph:'box'})
+      + button('閉店処理','close',{glyph:'checkout'}) : ''))
+    + otherActionGroup('履歴・印刷',button('卓別の履歴','floor-ticket-history',{glyph:'history'})
+      + button('印刷結果管理','print-history',{glyph:'printer'}))
+    + otherActionGroup('店舗設定',button('レイアウト編集','edit-layout',{glyph:'move'})
+      + button('店舗設定','store-settings',{glyph:'settings'})
+      + button('延長・カード設定','billing-settings',{glyph:'settings'})
+      + button('卓別の自動延長','table-auto-extension',{glyph:'clock',disabled:!state.tables.length})
+      + button('設定の移行','layout-transfer',{glyph:'download'}))
+    + (!demoPractice && permittedAction('cloud-open') ? otherActionGroup('アカウント',renderCloudEntry(cloudModel(),{escape,icon})) : '');
+}
+
+function renderTicketMore(ticket, tableId) {
+  const id = ticket.id;
+  const common = button('分割閲覧','active-record-open',{id,glyph:'ticket'})
+    + ticketAuditButton(ticket,state.day.date) + button('印刷状況','print-history',{glyph:'printer'});
+  if (ticket.status === 'paid') return otherActionGroup('会計・印刷',button('会計内訳','receipt',{glyph:'ticket',id}) + settledCorrectionActions(ticket) + common);
+  const table = state.tables.find(row=>row.id===tableId);
+  const companions = ticket.customerId || ticket.activeCustomerLink?.id;
+  const tableOptions = table && ticket.tableIds.includes(table.id) && permittedAction('table-auto-extension')
+    ? renderTableAutoExtensionControl(table,tableAutoExtensionModel(table.id),{escape,icon,tableName}) : '';
+  const visit = button('卓移動・連結','move',{id,glyph:'move'})
+    + button('人数を変更','ticket-guests',{id,glyph:'users'})
+    + button('顧客を設定','ticket-customer',{id,glyph:'users'})
+    + (companions ? button('同席者','ticket-companions',{id,glyph:'users'}) : '')
+    + button('伝票メモ','ticket-note',{id,glyph:'ticket'})
+    + button('終了時刻を調整','ticket-end',{id,glyph:'clock'})
+    + (permittedAction('rotation-board') ? button('付け回し','rotation-ticket',{id,glyph:'users'}) : '')
+    + button('QR注文','guest-orders',{glyph:'plus',id}) + tableOptions;
+  const billing = button('前受金','deposit',{glyph:'wallet',id})
+    + (ticket.coupon ? '' : button('値引き','discount',{glyph:'minus',id}))
+    + renderCouponTicket(state,ticket,{escape,button,yen})
+    + button('伝票分割','ticket-split',{id,glyph:'ticket'})
+    + button('伝票統合','ticket-merge',{id,glyph:'ticket'})
+    + (ticket.guests>1 ? button('同卓先行会計','ticket-partial-settle',{id,glyph:'wallet'}) : '')
+    + state.tickets.filter(row=>row.sameTableCheckout&&row.splitFrom?.ticketId===id&&row.status==='departed')
+      .map(row=>button(`先行会計 No. ${row.number} · ${row.guests}名 ／ ${yen(row.settlement.total)}`,'receipt',{id:row.id,glyph:'ticket'})).join('')
+    + button('個人売上を調整','personal-sales-adjustment',{glyph:'users',id});
+  return otherActionGroup('来店・卓',visit)
+    + otherActionGroup('会計',billing)
+    + otherActionGroup('履歴・印刷',printButton(ticket,state.day.date,'check','確認伝票を印刷')+button('卓履歴','seat-history',{glyph:'history',id})+common)
+    + otherActionGroup('取消',button('未会計伝票を取消','void',{glyph:'x',tone:'danger',id}));
 }
 
 function fitDetailViewport(){
@@ -1368,7 +1425,7 @@ function render({ preserveFocus = false } = {}) {
   const previousWorkspace=app.querySelector('#workspace');
   const previousTicket=previousWorkspace?.querySelector('.detail[data-ticket]')?.dataset.ticket;
   const scrollState=previousWorkspace?.dataset.page===page
-    ? ['.page-head .actions','.operation-strip','.floor-heading-actions','.visit-end-notices ul','.detail-inner','.ticket-lines'].map(selector=>{
+    ? ['.page-head .actions','.operation-strip','.visit-end-notices ul','.detail-inner','.ticket-lines'].map(selector=>{
       const el=previousWorkspace.querySelector(selector);
       return {selector,top:el?.scrollTop??0,left:el?.scrollLeft??0};
     }):[];
@@ -1415,7 +1472,9 @@ function render({ preserveFocus = false } = {}) {
     if (page === 'floor') {
       if (!cloudState.coldOffline) floorNotices = getAutoExtensionNotices(state,now);
       visitEndNotices = getVisitEndNotices(state,now,floorNotices);
-      view = renderFloor(floorNotices,visitEndNotices,now,floorLookup);
+      const amountBreakdownOpen=previousTicket===floorLookup.ticket(selected)?.id
+        && previousWorkspace?.querySelector('.detail-totals')?.open;
+      view = renderFloor(floorNotices,visitEndNotices,now,floorLookup,amountBreakdownOpen);
     }
     else if(cloudState.liveScope&&['reports','cash'].includes(page))view=renderScopedTodayReport(page,state,cloudState.liveScope,cloudState.revision,{escape,yen,button,listPage:scopedReportPages[page],cancelledPage:scopedReportPages.cancelled,canEditCash:row=>scopedEditableCash(state,row.id)});
     else if(cloudState.liveScope&&page==='stock')view=renderScopedInventory(state,cloudState.liveScope,cloudState.revision,{escape,yen,button,query:stockSearch,lowOnly:stockLowOnly,listPage:scopedReportPages.stock});
@@ -1489,6 +1548,7 @@ function render({ preserveFocus = false } = {}) {
         ? controls.find((el) => el.dataset.action === 'auto-extension-focus' && el.dataset.id === focusId) ?? app.querySelector('#workspace') : null);
     next?.focus({preventScroll:true});
   }
+  if (focused?.matches('.detail-totals > summary') && previousTicket===newTicket) app.querySelector('.detail-totals > summary')?.focus({preventScroll:true});
   if (searchFocus) {
     const control = app.querySelector(`[name=${searchFocus.name}]`);
     control?.focus({preventScroll:true});
@@ -3024,6 +3084,17 @@ function paintDialog(layoutFileInput) {
     return;
   }
   switch (modal.type) {
+    case 'floor-more':
+      present('ホールのその他',renderFloorMore() || '<p>利用できる操作はありません。</p>',null,{style:'ops-modal other-actions-modal'});return;
+    case 'ticket-more': {
+      const actions=ticket && ['open','paid'].includes(ticket.status) && !ticket.npTargetStub ? renderTicketMore(ticket,modal.tableId) : '';
+      present('伝票のその他',headline+(actions||'<p>利用できる操作はありません。</p>'),null,{style:'ops-modal other-actions-modal'});return;
+    }
+    case 'line-more': {
+      const line=ticket?.lines.find(row=>row.id===modal.lineId);
+      const actions=line ? ticketLineActions(ticket,line) : '';
+      present(line ? escape(line.name) : '明細のその他',headline+(actions ? otherActionGroup('明細操作',actions) : '<p>利用できる操作はありません。</p>'),null,{style:'ops-modal other-actions-modal'});return;
+    }
     case 'customer-rank-settings':
       present('顧客ランクの判定基準',renderCustomerRankSettings(state,{escape}),'保存する');break;
     case 'alert-thresholds':
@@ -5257,7 +5328,7 @@ async function changeVisitAutoExtension(ticketId, source) {
           const deadline = getTicketAutoExtensionAt(next,current);
           toast(deadline == null ? '今回の停止を解除しました。店舗と卓の設定に従います。'
             : `自動延長を再開しました。次の自動延長は${dateTime.format(deadline)}です。`);
-          app.querySelector('.detail [data-action=table-auto-extension]')?.focus({preventScroll:true});
+          app.querySelector('.detail-dock button:not(:disabled)')?.focus({preventScroll:true});
         } else if (checkout && !current.discountRequest) {
           revealTable(current.tableIds[0]);
           mobileDetails = true;
@@ -5265,7 +5336,8 @@ async function changeVisitAutoExtension(ticketId, source) {
         } else {
           const table = [...app.querySelectorAll('[data-action=table]')]
             .find((entry) => current.tableIds.includes(entry.dataset.id));
-          (table ?? app.querySelector('#workspace'))?.focus({preventScroll:true});
+          const resume = app.querySelector('.detail.mobile-visible [data-action=auto-extension-resume]');
+          (resume ?? table ?? app.querySelector('#workspace'))?.focus({preventScroll:true});
           if (checkout) toast('値引きの承認後に会計できます。',{error:true});
         }
       },{fromFloor:true});
@@ -5280,7 +5352,18 @@ function modalFromAction(target) {
   if(cloudState.liveScope&&['customer-detail','customer-edit'].includes(action)){void openScopedCustomerDialog(action,id);return;}
   if (['customer-new','customer-import'].includes(action)) openDialog(action);
   if (['customer-detail','customer-edit','customer-merge','customer-link'].includes(action)) openDialog(action,{customerId:id});
-  if(action==='ticket-partial-settle'){const scope=JSON.stringify(activeOrderDraftScope());void confirmDraftBeforeCheckout(id).then(ok=>{if(ok&&!dialog.open&&!committing&&!isDeviceLocked()&&scope===JSON.stringify(activeOrderDraftScope())&&state.tickets.some(row=>row.id===id&&row.status==='open'))openDialog(action,{ticketId:id});});return;}
+  if (action === 'ticket-partial-settle') {
+    const scope = JSON.stringify(activeOrderDraftScope());
+    const menu = modal?.type === 'ticket-more' && modal.ticketId === id ? modal : null;
+    void confirmDraftBeforeCheckout(id).then(ok=>{
+      const sameEntry = menu ? dialog.open && modal===menu : !dialog.open;
+      if (ok && sameEntry && !committing && !isDeviceLocked() && permittedAction(action) &&
+          scope===JSON.stringify(activeOrderDraftScope()) && state.tickets.some(row=>row.id===id&&row.status==='open')) {
+        openDialog(action,{ticketId:id});
+      }
+    });
+    return;
+  }
   if (['move','extend','deposit','discount','depart','receipt','seat-history','cancel-settlement','personal-sales-adjustment','ticket-split','ticket-merge'].includes(action)) openDialog(action,{ticketId:id});
   if (action === 'reopen-ticket') openDialog(action,{ticketId:id,cancellationId:target.dataset.cancellationId});
   if (action === 'extend-overdue' && state.bulkExtensionEnabled !== false && state.tickets.some((ticket) => ticket.id === id && ticket.status === 'open')) {
@@ -5396,6 +5479,9 @@ async function reviewGuestAction(command,message){
 function clickAction(target) {
   const {action,id} = target.dataset;
   if (!permittedAction(action)) return;
+  if(action==='floor-more'){openDialog(action);return;}
+  if(action==='ticket-more'){openDialog(action,{ticketId:id,tableId:selected});return;}
+  if(action==='line-more'){openDialog(action,{ticketId:target.dataset.ticket,lineId:id});return;}
   if(action==='active-record-open'){openActiveLineView(id);return;}
   if(action==='active-record-next'||action==='active-record-prev'){
     const active=modal;if(!activeLineViewCurrent(active)||active.loading||!active.result)return;
@@ -5616,6 +5702,7 @@ function clickAction(target) {
     const activeArea = floorView === 'plan' ? planArea : area;
     const tableId = selected ?? state.tables.find((table) => !activeArea || table.area === activeArea)?.id ?? '';
     selectTicketHistoryTable(state,{role:currentRole(),workspaceId:cloudState.store?.id},tableId);
+    if(dialog.open)dialog.close();
     go('tickets');
     return;
   }
@@ -7907,6 +7994,7 @@ dialog.addEventListener('close',()=> {
     if(modal?.scopedCustomer)dialog.replaceChildren();
     activeBarcodeScan?.close();
     const wasOrder=modal?.type==='order';
+    const wasCheckout=modal?.type==='settle';
     modal=null;
     if(wasOrder&&!isDeviceLocked())render({preserveFocus:true});
     if (pendingStorage) {
@@ -7921,7 +8009,8 @@ dialog.addEventListener('close',()=> {
       const panel=app.querySelector('.detail.mobile-visible'),action=priorFocus?.dataset?.action,id=priorFocus?.dataset?.id;
       const scope=priorFocus?.closest('.detail-dock')?panel?.querySelector('.detail-dock'):panel;
       const equivalent=action&&[...(scope?.querySelectorAll('[data-action]')??[])].find(el=>el.dataset.action===action&&el.dataset.id===id&&el.dataset.product===priorFocus?.dataset?.product&&!el.disabled);
-      (equivalent||panel?.querySelector('.detail-mobile-close')||app.querySelector('#workspace'))?.focus({preventScroll:true});
+      const depart = wasCheckout && panel?.querySelector('.detail-dock [data-action="depart"]');
+      (equivalent||depart||panel?.querySelector('.detail-mobile-close')||app.querySelector('#workspace'))?.focus({preventScroll:true});
     }else app.querySelector('#workspace')?.focus({preventScroll:true});
     priorFocus=null;
   }
@@ -7929,7 +8018,7 @@ dialog.addEventListener('close',()=> {
 document.addEventListener('keydown', (event) => {
   if(event.key==='Tab'&&!dialog.open&&!workspaceMenu.open&&mobileDetails&&matchMedia('(max-width: 1050px)').matches){
     const panel=app.querySelector('.detail.mobile-visible');
-    const controls=panel?[...panel.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]')].filter(el=>el.getClientRects().length):[];
+    const controls=panel?[...panel.querySelectorAll('button:not(:disabled),summary,a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]')].filter(el=>el.getClientRects().length):[];
     if(controls.length){
       const first=controls[0],last=controls.at(-1),active=document.activeElement;
       if(!panel.contains(active)||event.shiftKey&&active===first||!event.shiftKey&&active===last){

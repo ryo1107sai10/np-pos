@@ -34,7 +34,7 @@ for(const streamedArchiveMode of [false,true])test(`PIN-protected split store ${
   return route.continue();
  });
  await page.setViewportSize({width:390,height:844});await page.goto('/#floor');
- await expect(page.getByText('分割オフライン試験店',{exact:true}).first()).toBeVisible();
+ await expect(page.getByRole('region',{name:'クラウド店舗'})).toContainText('分割オフライン試験店');
  await page.getByRole('button',{name:'メニューを開く'}).click();
  await page.getByRole('button',{name:'この端末の画面ロック',exact:true}).click();
  await page.locator('[name=deviceLockEnabled]').selectOption('on');await page.locator('[name=deviceNewPin]').fill(pin);await page.locator('[name=deviceConfirmPin]').fill(pin);
@@ -50,7 +50,7 @@ for(const streamedArchiveMode of [false,true])test(`PIN-protected split store ${
  await expect(reopened.getByRole('button',{name:'閉店処理',exact:true})).toHaveCount(0);
  await expect(reopened.getByRole('button',{name:'締め済み履歴を分割表示',exact:true})).toHaveCount(0);
  await reopened.getByRole('button',{name:/A-01 利用中/}).click();
- await expect(reopened.getByRole('button',{name:'会計',exact:true})).toHaveCount(0);
+ await expect(reopened.getByRole('button',{name:'会計へ進む',exact:true})).toHaveCount(0);
  await reopened.getByRole('button',{name:'注文',exact:true}).click();
  await reopened.getByRole('button',{name:'ドリンク',exact:true}).click();await reopened.locator('button.product[data-id=highball]').click();
  await reopened.locator('[name=quantity]').fill('1');await reopened.getByRole('button',{name:'注文を確定',exact:true}).click();

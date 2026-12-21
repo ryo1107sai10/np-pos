@@ -35,7 +35,7 @@ for (const viewport of [{width:1280,height:900},{width:390,height:844}]) test(`d
 test('manager demo settings edit saves a new required product option and applies its selected price',async({page})=>{
   await page.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:8120/')?route.continue():route.abort());
   await page.goto('/#floor');
-  await page.getByRole('button',{name:'店舗設定',exact:true}).click();
+  await page.getByRole('button',{name:'ホールのその他',exact:true}).click();await page.getByRole('button',{name:'店舗設定',exact:true}).click();
   await page.locator('.store-editor-row[data-id=highball]').click();
   await page.locator('[data-menu-options-editor]>summary').click();
   await page.getByRole('button',{name:'オプションの種類を追加',exact:true}).click();

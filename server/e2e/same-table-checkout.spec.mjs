@@ -5,7 +5,7 @@ test('mobile same-table independent checkout prints receipt while other guest re
  await page.addInitScript(()=>{window.__npPrinted=[];window.print=()=>{window.__npPrinted.push(document.querySelector('#print-output')?.innerHTML);window.dispatchEvent(new Event('afterprint'));};});
  await page.setViewportSize({width:390,height:844});await page.goto('/#floor');
  await page.getByRole('button',{name:/A-03 空席/}).click();await page.locator('[name=guests]').fill('2');await page.getByRole('button',{name:'来店を確定',exact:true}).click();
- await page.getByRole('button',{name:'同卓先行会計',exact:true}).click();await expect(page.getByRole('heading',{name:'同卓先行会計',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'伝票のその他',exact:true}).click();await page.getByRole('button',{name:'同卓先行会計',exact:true}).click();await expect(page.getByRole('heading',{name:'同卓先行会計',exact:true})).toBeVisible();
  await page.locator('[name=reason]').fill('1名様の先行退店');await page.locator('[name=partialCheckoutCashReceived]').fill('1');
  await expect(page.getByRole('button',{name:'先行会計・退店を確定',exact:true})).toBeDisabled();
  await page.locator('[name=partialCheckoutCashReceived]').fill('10000');await expect(page.getByText('今回受け取る現金',{exact:true})).toBeVisible();
@@ -16,7 +16,7 @@ test('mobile same-table independent checkout prints receipt while other guest re
  await page.getByRole('button',{name:'レシートを印刷',exact:true}).click();await expect(page.locator('#print-preview')).toContainText('同卓先行会計');await page.getByRole('button',{name:'印刷する',exact:true}).click();
  await expect(page.getByRole('dialog')).not.toBeVisible();await expect.poll(()=>page.evaluate(()=>window.__npPrinted.length)).toBe(1);
  await expect(page.getByRole('button',{name:/A-03 利用中/})).toBeVisible();
- await page.getByRole('button',{name:/先行会計 No./}).click();await expect(page.getByText(/同卓先行会計 · 元伝票/)).toBeVisible();await page.getByRole('button',{name:'閉じる',exact:true}).click();
+ await page.getByRole('button',{name:'伝票のその他',exact:true}).click();await page.getByRole('button',{name:/先行会計 No./}).click();await expect(page.getByText(/同卓先行会計 · 元伝票/)).toBeVisible();await page.getByRole('button',{name:'閉じる',exact:true}).click();
  await page.getByRole('button',{name:'会計へ進む',exact:true}).click();await page.getByRole('button',{name:'会計を確定',exact:true}).click();await expect(page.getByRole('dialog')).not.toBeVisible();
  await page.getByRole('button',{name:'退店・卓を解放',exact:true}).click();await page.getByRole('dialog').getByRole('button',{name:'退店・卓を解放',exact:true}).click();
  await expect(page.getByRole('button',{name:/A-03 空席/})).toBeVisible();
@@ -38,7 +38,7 @@ for(const width of [390,1440])test(`same-table mixed payment and extension alloc
  const original=quote(s,ticketId).total,mixed=s.tickets[0].lines.find(row=>row.menuId===premium),originalDiscount=s.tickets[0].discount;
  await page.addInitScript(state=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',JSON.stringify(state));},s);
  await page.setViewportSize({width,height:844});await page.goto('/#floor');await page.getByRole('button',{name:/A-03 利用中/}).click();
- await page.getByRole('button',{name:'同卓先行会計',exact:true}).click();const dialog=page.getByRole('dialog'),submit=dialog.getByRole('button',{name:'先行会計・退店を確定'});
+ await page.getByRole('button',{name:'伝票のその他',exact:true}).click();await page.getByRole('button',{name:'同卓先行会計',exact:true}).click();const dialog=page.getByRole('dialog'),submit=dialog.getByRole('button',{name:'先行会計・退店を確定'});
  await expect(dialog).toContainText('延長料金の配分');await expect(dialog).toContainText('承認済み伝票値引き');await expect(dialog).toContainText('各延長グループ');await expect(submit).toBeDisabled();
  await dialog.locator(`[name=transferWholeLine][value="${mixed.id}"]`).check();
  await dialog.locator('[name=partialCheckoutCard]').fill('1500');await dialog.getByText('同じ決済方法の別取引を追加',{exact:true}).click();await dialog.locator('[name=partialCheckoutCardExtra1]').fill('500');await dialog.locator('[name=partialCheckoutQr]').fill('1000');await dialog.locator('[name=partialCheckoutQrBrand]').selectOption('qrtest');

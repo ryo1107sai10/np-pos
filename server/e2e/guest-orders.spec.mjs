@@ -3,7 +3,7 @@ test('phone guest demo sends one QR request, staff reviews and order updates onc
  await context.route('**/*',route=>route.request().url().startsWith('http://127.0.0.1:8120/')?route.continue():route.abort());
  await page.goto('/#floor');
  await page.getByRole('button',{name:/A-01 利用中/}).click();
- await page.getByRole('button',{name:'QR注文',exact:true}).click();
+ await page.getByRole('button',{name:'伝票のその他',exact:true}).click();await page.getByRole('button',{name:'QR注文',exact:true}).click();
  await page.getByRole('button',{name:'QR注文リンクを発行',exact:true}).click();
  await expect(page.locator('.guest-qr svg')).toBeVisible();
  const link=await page.getByRole('textbox',{name:'注文リンク',exact:true}).inputValue();

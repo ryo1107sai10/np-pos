@@ -6,7 +6,12 @@ for(const width of [1440,390])test(`print delivery records actual operator confi
  await page.getByRole('button',{name:/A-03 空席/}).click();await page.locator('[name=guests]').fill('2');await page.getByRole('button',{name:'来店を確定',exact:true}).click();await page.getByRole('button',{name:'会計へ進む',exact:true}).click();await page.getByRole('button',{name:'会計を確定',exact:true}).click();await expect(page.getByRole('dialog')).not.toBeVisible();
  const print=async()=>{await page.getByRole('button',{name:'会計内訳',exact:true}).click();await page.getByRole('button',{name:'レシートを印刷',exact:true}).click();};
  await print();await page.getByRole('button',{name:'印刷する',exact:true}).click();await expect(page.getByRole('dialog')).not.toBeVisible();await expect.poll(()=>page.evaluate(()=>window.__printCount)).toBe(1);
- const openHistory=async()=>{const detail=page.locator('.detail.mobile-visible').getByRole('button',{name:'印刷状況',exact:true});if(await detail.isVisible())await detail.click();else await page.getByRole('button',{name:'印刷結果管理',exact:true}).click();};await openHistory();await expect(page.locator('#dialog')).toContainText('結果未確認');
+ const openHistory=async()=>{
+  const detailMore=page.getByRole('button',{name:'伝票のその他',exact:true});
+  if(await detailMore.isVisible()){await detailMore.click();await page.getByRole('button',{name:'印刷状況',exact:true}).click();}
+  else {await page.getByRole('button',{name:'ホールのその他',exact:true}).click();await page.getByRole('button',{name:'印刷結果管理',exact:true}).click();}
+ };
+ await openHistory();await expect(page.locator('#dialog')).toContainText('結果未確認');
  await page.getByRole('button',{name:'印刷結果を記録',exact:true}).click();await page.locator('[name=printResultStatus]').selectOption('unknown');await page.locator('[name=printResultReason]').fill('印刷画面を閉じたため不明');await page.getByRole('button',{name:'結果を記録',exact:true}).click();await expect(page.getByRole('heading',{name:'印刷結果管理'})).toBeVisible();await expect(page.locator('#dialog')).toContainText('出力不明');
  await page.getByRole('button',{name:'印刷結果を記録',exact:true}).click();await page.locator('[name=printResultStatus]').selectOption('failed');await page.locator('[name=printResultReason]').fill('紙切れを確認');await page.getByRole('button',{name:'結果を記録',exact:true}).click();await expect(page.locator('#dialog')).toContainText('未印刷を確認');await page.getByRole('button',{name:'閉じる',exact:true}).click();
  await print();await expect(page.locator('#print-preview')).toContainText('再発行');await page.locator('[name=printWidth]').selectOption('80');await page.getByRole('button',{name:'印刷する',exact:true}).click();await expect(page.getByRole('dialog')).not.toBeVisible();await expect.poll(()=>page.evaluate(()=>window.__printCount)).toBe(2);

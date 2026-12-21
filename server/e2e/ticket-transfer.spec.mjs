@@ -8,7 +8,7 @@ test('demo split preview, independent ticket and equal payment rows',async({page
   await page.addInitScript(snapshot=>{if(!localStorage.getItem('np-pos.demo.v1'))localStorage.setItem('np-pos.demo.v1',snapshot);},JSON.stringify(state));
   await page.goto('/#floor');
   await page.getByRole('button',{name:/A-01 利用中/}).click();
-  await page.getByRole('button',{name:'伝票分割',exact:true}).click();
+  await page.getByRole('button',{name:'伝票のその他',exact:true}).click();await page.getByRole('button',{name:'伝票分割',exact:true}).click();
   await expect(page.getByRole('heading',{name:'伝票を分割'})).toBeVisible();
   await page.locator('[name=targetTableId]').selectOption('a2');
   await page.locator('textarea[name=reason]').fill('ブラウザー試験：個別会計');
