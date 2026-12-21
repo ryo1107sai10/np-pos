@@ -42,8 +42,10 @@ for(const typed of [false,true])test(`mobile V${typed?14:4} customer master page
  await page.getByRole('button',{name:/合成顧客32/}).click();const modal=page.locator('#dialog');
  await expect(modal.getByRole('heading',{name:'顧客詳細'})).toBeVisible();
  await expect(modal).toContainText('過去の来店・指名・売上履歴はこの画面に含まれません');
+ await expect(modal.getByRole('button',{name:'来店履歴',exact:true})).toHaveCount(0);
  await expect(modal.locator('img')).toHaveCount(2);await expect(modal).toContainText('個別取得するメモ');
  expect(requests).toEqual([{id:target.id,revision:30}]);
+ await modal.locator('.np-customer-options > summary').click();
  await modal.getByRole('button',{name:'編集',exact:true}).click();
  await expect(modal.locator('[name=profilePhoto]')).toHaveValue(portrait);
  await expect(modal.locator('[name=bottlePhoto]').first()).toHaveValue(bottle);

@@ -103,6 +103,8 @@ test('customer registration supports Japanese search, scopes profile edits, and 
   const [profile] = state.customers;
   assert.deepEqual(searchCustomers(state, 'さとう 1234').map(({ id }) => id), [profile.id]);
   assert.deepEqual(searchCustomers(state, 'ｶﾅ ０９０１２３４').map(({ id }) => id), [profile.id]);
+  assert.deepEqual(searchCustomers(state, '(０９０) １２３４‐５６７８').map(({id})=>id),[profile.id]);
+  assert.deepEqual(searchCustomers(state, '5678 090'), []);
   assert.deepEqual(searchCustomers(state, 'さとう 2222'), []);
   assert.ok(isAssignedCustomer(state, profile, manager.id));
   assert.throws(() => run(state, { type: 'saveCustomer', customerId: profile.id, customer: { creditLimit: 30_000 } }, manager), /店舗管理者/);

@@ -108,13 +108,18 @@ function comparable(value) {
 }
 
 export function searchCustomers(state, query = '') {
-  const terms = comparable(query).trim().split(/\s+/).filter(Boolean);
+  const normalized = comparable(query).trim();
+  const terms = normalized.split(/\s+/).filter(Boolean);
+  const phoneDigits = (value) => value.replace(/\D/g, '');
+  const phoneTerms = /^[+().\d\sー‐‑–—−-]+$/u;
+  const number = phoneTerms.test(normalized) ? phoneDigits(normalized) : '';
   return (state.customers ?? []).filter((customer) => {
     const names = [customer.name, customer.kana, ...(customer.tags ?? []).map((tag) => `#${tag}`)]
       .map((name) => comparable(name).replace(/\s+/g, ''));
-    const phone = comparable(customer.phone).replace(/\D/g, '');
-    return terms.every((term) => names.some((name) => name.includes(term)) || (/^[+()\d-]+$/.test(term) && term.replace(/\D/g, '').length > 0
-      && phone.includes(term.replace(/\D/g, ''))));
+    const phone = phoneDigits(comparable(customer.phone));
+    if (number) return phone.includes(number) || names.some((name) => name.includes(terms.join('')));
+    return terms.every((term) => names.some((name) => name.includes(term))
+      || (phoneTerms.test(term) && phoneDigits(term) && phone.includes(phoneDigits(term))));
   });
 }
 
