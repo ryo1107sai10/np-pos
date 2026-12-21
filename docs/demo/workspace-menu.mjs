@@ -55,19 +55,26 @@ export function renderWorkspaceMenu({pages, page, ready, isOpen, hasTables, stor
     const searchable=(title+' '+group).normalize('NFKC').toLocaleLowerCase('ja');
     return keywords.every(word=>searchable.includes(word));
   });
+  const sample = keywords.length ? null : entries.find(({action}) => action === 'demo');
+  const menuItem = ({id,title,action,glyph}) => {
+    const current = action === 'navigate' && id === page ? ' aria-current="page"' : '';
+    return `<button type="button" class="workspace-menu-item" data-action="${action}"${id ? ` data-id="${escape(id)}"` : ''}${current}>${icon(glyph,18)}<span>${escape(title)}</span>${icon('chevron-right',14)}</button>`;
+  };
   const sections = groups.map((group,index) => {
-    const items = entries.filter((entry) => entry.group === group);
+    const items = entries.filter((entry) => entry.group === group && entry !== sample);
     if (!items.length) return '';
-    return `<section aria-labelledby="workspace-menu-group-${index}"><h3 id="workspace-menu-group-${index}">${group}</h3><ul>${items.map(({id,title,action,glyph}) => {
-      const current = action === 'navigate' && id === page ? ' aria-current="page"' : '';
-      return `<li><button type="button" class="workspace-menu-item" data-action="${action}"${id ? ` data-id="${escape(id)}"` : ''}${current}>${icon(glyph,18)}<span>${escape(title)}</span>${icon('chevron-right',14)}</button></li>`;
-    }).join('')}</ul></section>`;
+    return `<details data-menu-group="${index}"${keywords.length ? ' open' : ''}>
+      <summary>${group}${icon('chevron-down',16)}</summary>
+      <ul>${items.map(item=>`<li>${menuItem(item)}</li>`).join('')}</ul></details>`;
   }).join('');
   return `<div class="workspace-menu-panel"><header class="workspace-menu-head">
     <img src="np-pos.svg" alt="" width="40" height="40"><div><h2 id="workspace-menu-title">メニュー</h2><p>${escape(storeName)} · ${escape(role)}</p></div>
     <button type="button" class="icon-btn workspace-menu-close" data-action="close-workspace-menu" aria-label="メニューを閉じる">${icon('x',20)}</button>
-  </header>${renderThemeSelector()}<div class="workspace-menu-search">
+  </header><div class="workspace-menu-search">
     <label><span class="sr-only">機能を検索</span><input type="search" name="workspaceMenuSearch" placeholder="機能名で検索" maxlength="80" autocomplete="off" value="${escape(query)}"></label>
     ${keywords.length?`<span class="workspace-search-count" role="status">${entries.length}件の機能</span>`:''}</div>
-    <nav class="workspace-menu-nav" aria-label="すべての機能">${sections||'<p class="workspace-menu-empty" role="status">該当する機能はありません。</p>'}</nav></div>`;
+    <nav class="workspace-menu-nav" aria-label="すべての機能">
+      ${sample ? `<div class="workspace-menu-demo">${menuItem(sample)}</div>` : ''}
+      ${entries.length ? sections : '<p class="workspace-menu-empty" role="status">該当する機能はありません。</p>'}</nav>
+    ${renderThemeSelector()}</div>`;
 }

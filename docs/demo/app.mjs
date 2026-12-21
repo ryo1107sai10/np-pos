@@ -182,6 +182,7 @@ const pages = {
   customers: { title: '顧客管理', icon: 'users', group:'顧客・資金', help: '登録情報と来店・指名履歴を確認できます。' },
 };
 const quickPages = ['floor','commission','stock','reports','cast-workspace'];
+const mobilePages = ['floor','tickets','reports','cast-workspace'];
 const statuses = {
   available: '空席', active: '利用中', soon: '終了間近', overtime: '時間超過', paid: '会計済',
 };
@@ -247,6 +248,7 @@ let customerInsightView = {rank:'',page:0};
 let mobileDetails = false;
 let workspaceMenuContent = '';
 let workspaceMenuQuery = '';
+let workspaceMenuOpener = '';
 let modal = null;
 let priorFocus = null;
 let lastStatuses = '';
@@ -863,6 +865,10 @@ function renderSide() {
     <nav class="side-nav" aria-label="メインメニュー">
       ${hasWorkspace() ? quickPages.filter(canOpenPage).map((key) => `<button type="button" class="nav-link" data-action="navigate" data-id="${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(pages[key].icon, 18)}<span>${pages[key].title}</span></button>`).join('') : ''}
     </nav>
+    <nav class="mobile-primary-nav" aria-label="下部メニュー">
+      ${hasWorkspace() ? mobilePages.filter(canOpenPage).map((key) => `<button type="button" class="nav-link" data-action="navigate" data-id="${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(pages[key].icon,20)}<span>${pages[key].title}</span></button>`).join('') : ''}
+      ${renderWorkspaceMenuTrigger(true)}
+    </nav>
     <div class="side-bottom">
       ${store ? '' : `<button type="button" class="demo-button" data-action="demo" aria-label="サンプル操作" title="サンプル操作">${icon('refresh', 16)}<span>サンプル操作</span>${icon('chevron-right', 14)}</button>`}
       <div class="operator"><span class="avatar">店</span><div><strong>${escape(role)}</strong><small>${store ? 'クラウドモード' : 'デモモード'}</small></div></div>
@@ -874,25 +880,37 @@ function hasWorkspace() {
   return !cloudState.store || Boolean(cloudState.store.hasState && cloudState.state);
 }
 
-function renderWorkspaceMenuTrigger() {
-  return `<button id="workspace-menu-toggle" type="button" class="workspace-menu-trigger" data-action="open-workspace-menu" aria-label="メニューを開く"
+function renderWorkspaceMenuTrigger(mobile = false) {
+  return `<button id="${mobile ? 'mobile-menu-toggle' : 'workspace-menu-toggle'}" type="button"
+    class="${mobile ? 'nav-link' : 'workspace-menu-trigger'}" data-action="open-workspace-menu" aria-label="メニューを開く"
     aria-expanded="${workspaceMenu.open}" aria-haspopup="dialog" aria-controls="workspace-menu">${icon('menu',20)}<span class="workspace-menu-trigger-label">メニュー</span></button>`;
+}
+
+function focusWorkspaceMenuTrigger() {
+  const trigger = document.getElementById(workspaceMenuOpener);
+  if (trigger?.getClientRects().length) trigger.focus({preventScroll:true});
+  else [...app.querySelectorAll('[aria-controls="workspace-menu"]')].find((el)=>el.getClientRects().length)?.focus({preventScroll:true});
 }
 
 function refreshWorkspaceMenu() {
   const focused=workspaceMenu.contains(document.activeElement)?document.activeElement:null;
   const active=focused?.dataset??{};
   const searchFocus=focused?.name==='workspaceMenuSearch'?{start:focused.selectionStart,end:focused.selectionEnd}:null;
-  const control = app.querySelector('#workspace-menu-toggle');
-  control?.setAttribute('aria-expanded',String(workspaceMenu.open));
+  app.querySelectorAll('[aria-controls="workspace-menu"]').forEach(control=>control.setAttribute('aria-expanded',String(workspaceMenu.open)));
   const content = renderWorkspaceMenu({pages,page,ready:hasWorkspace(),isOpen:state.day.status==='open',hasTables:state.tables.length>0,
     storeName:cloudState.store?.name ?? '銀座店',role:currentRoleLabel(),cloud:Boolean(cloudState.store),
     showOverview:cloudState.userVerified && cloudState.stores.some(({role})=>role==='admin'),query:workspaceMenuQuery},
     {escape,icon,canOpenPage,permittedAction});
   if (workspaceMenuContent === content) return;
   const scroll = workspaceMenu.querySelector('.workspace-menu-nav')?.scrollTop ?? 0;
+  const wasSearching = Boolean(workspaceMenu.querySelector('.workspace-search-count'));
+  const groups = [...workspaceMenu.querySelectorAll('[data-menu-group]')];
+  const expanded = new Map(groups.map(group=>[group.dataset.menuGroup,group.open]));
   workspaceMenuContent = content;
   workspaceMenu.innerHTML = content;
+  if (!wasSearching && !workspaceMenuQuery.trim()) {
+    for (const group of workspaceMenu.querySelectorAll('[data-menu-group]')) group.open = expanded.get(group.dataset.menuGroup) ?? false;
+  }
   workspaceMenu.querySelector('.workspace-menu-nav').scrollTop = scroll;
   if(searchFocus){
     const input=workspaceMenu.querySelector('[name=workspaceMenuSearch]');
@@ -905,19 +923,19 @@ function refreshWorkspaceMenu() {
 
 function renderTop() {
   const isOpen = state.day.status === 'open';
-  const activeReport = page === 'cash' ? cashReportInterval.mode === 'day' && (!cashReportInterval.date || cashReportInterval.date === state.day.date)
-    : page === 'reports' && reportInterval.mode === 'day' && (!reportDate || reportDate === state.day.date);
+  const activeCashReport = page === 'cash' && (cloudState.liveScope ||
+    cashReportInterval.mode === 'day' && (!cashReportInterval.date || cashReportInterval.date === state.day.date));
   const date = prettyDate.format(new Date(`${state.day.date}T12:00:00+09:00`));
   return `<div class="workspace-top"><div class="workspace-top-leading">${renderWorkspaceMenuTrigger()}<div class="open-meta"><span class="workspace-store">${icon('store',15)}<span class="store-label">${escape(cloudState.store?.name ?? '銀座店')}</span><span class="mobile-wordmark"><img src="np-pos.svg" width="20" height="20" alt="">NP POS</span></span><span class="meta-sep"></span><span class="business-date">${icon('calendar',15)}<span>${date} 営業日</span></span></div></div><div class="workspace-time"><span class="live ${isOpen ? '' : 'closed'}"><span class="dot"></span>${isOpen ? '営業中' : '営業時間外'}</span><span class="meta-sep"></span><time id="workspace-time">${dateTime.format(Date.now())}</time><span>JST</span></div></div>
-    <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div><div class="actions">
+    <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div>${page === 'reports' ? '' : `<div class="actions">
     ${page === 'floor' ? renderFloorActions(isOpen) : ''}
-    ${isOpen && (activeReport||cloudState.liveScope&&['reports','cash'].includes(page)) ? button('閉店処理','close',{glyph:'checkout'}) : ''}
+    ${isOpen && activeCashReport ? button('閉店処理','close',{glyph:'checkout'}) : ''}
     ${page==='commission'?button('期間別歩合','commission-campaigns',{glyph:'settings'}):''}
     ${page==='tickets'?button('締め済み履歴を分割表示','archive-open',{glyph:'calendar'}):''}
-    ${['reports','cash'].includes(page)&&!cloudState.liveScope&&permittedAction('archive-open-period')?button('締め済み期間集計','archive-open-period',{glyph:'calendar'}):''}
-    ${(page==='tickets'||cloudState.liveScope&&page==='reports')?button('印刷結果管理','print-history',{glyph:'printer'}):''}
-    ${['reports','cash'].includes(page)?button('決済明細照合','merchant-open',{glyph:'wallet'}):''}
-    ${page === 'stock' ? button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'}) + button('発注・仕入先','procurement',{glyph:'box'}) + button('品目設定', 'stock-settings', { glyph: 'settings' }) : ''}${demoPractice || page==='floor' ? '' : renderCloudEntry(cloudModel(), {escape, icon})}</div></header>`;
+    ${page==='cash'&&!cloudState.liveScope?button('締め済み期間集計','archive-open-period',{glyph:'calendar'}):''}
+    ${page==='tickets'?button('印刷結果管理','print-history',{glyph:'printer'}):''}
+    ${page==='cash'?button('決済明細照合','merchant-open',{glyph:'wallet'}):''}
+    ${page === 'stock' ? button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'}) + button('発注・仕入先','procurement',{glyph:'box'}) + button('品目設定', 'stock-settings', { glyph: 'settings' }) : ''}${demoPractice || page==='floor' ? '' : renderCloudEntry(cloudModel(), {escape, icon})}</div>`}</header>`;
 }
 
 function renderFloorActions(isOpen) {
@@ -1352,7 +1370,7 @@ function operationLinks() {
 }
 
 function renderOperationsNav() {
-  if (!['reports','cash','customers'].includes(page)) return '';
+  if (!['cash','customers'].includes(page)) return '';
   const links = operationLinks();
   return links ? `<nav class="ops-tools customer-workspace-nav operation-strip" aria-label="営業管理">${links}</nav>` : '';
 }
@@ -1449,12 +1467,12 @@ function render({ preserveFocus = false } = {}) {
   const scopeBanner=cloudState.liveScope?`<section class="panel" aria-label="営業限定モード"><h3>営業限定モード（履歴は分割取得）</h3><p>営業に必要な最新データを取得しています。対応操作はオンラインで確定できます。締め済み履歴は保持されています。${cloudState.liveScope.omittedFields?.includes('masters.active-extra')?' 有効マスターの追加詳細はID別に取得します。':''}${cloudState.liveScope.omittedFields?.includes('settings.legacy-details')?' 共通設定の旧拡張項目は個別閲覧から確認できます。':''}${cloudState.liveScope.omittedFields?.includes('settings.rule-history')?' 料金・歩合は適用中の設定だけを取得します。以前の版と予約の取消は、料金・歩合設定の個別閲覧をご利用ください。':''}${cloudState.liveScope.omittedFields?.includes('movements')?' 入出庫履歴も独立台帳に保存し、必要なページだけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('cashMovements.history')?' 入出金履歴は営業日単位で取得しています。':''}${cloudState.liveScope.omittedFields?.includes('attendance.history')?' 勤怠は直近・未退勤・確認待ちのみ表示し、履歴の検索と訂正・対象月の給与試算は業務台帳の個別閲覧から行います。':''}${cloudState.liveScope.omittedFields?.includes('masters.archived-details')?' 退役マスターの詳細は対象IDごとに取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.active-details')?' 利用中の卓一覧は要約表示し、選択した伝票の明細だけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.completed-history')?' 退店済み伝票は全件取得せず、売上・決済・レジ残高を独立集計しています。管理者は業務台帳の「本日完了伝票一覧」から明細を選択できます。':''}${cloudState.liveScope.omittedFields?.includes('tickets.closed-cache')?' 締め済みの大容量伝票を別保存しています。履歴から個別に確認でき、開店すると通常営業を再開できます。閉店伝票の一括取得が必要な変更は制限しています。':''}${cloudState.liveScope.omittedFields?.includes('work-schedule.history')?' 日別勤務集計と過去・将来のシフトは業務台帳で対象日を指定して取得できます。':''}${cloudState.liveScope.omittedFields?.includes('payroll.records.history')?' 給与履歴は全件取得せず、締め済み履歴の「業務台帳の個別閲覧」から対象者・月の閲覧と下書き・確定ができます。一部の履歴全量を必要とする操作は制限されます。':''}</p>
     ${cloudState.status==='synced'?'<p class="form-hint">端末PINを設定すると、通信断の際に通常注文を送信待ちとして保持できます。</p>':`<p class="notice" role="status">表示は最後に取得した保存版です。${cloudState.scopedOfflineReady&&navigator.onLine===false?'通常注文のみ送信待ちに保存できます。売上・在庫・会計の確定は再接続後です。':'同期が完了するまで営業操作はできません。'}</p>`}
     ${cloudState.coldOffline?'':`<div class="actions">${page==='floor'&&canOpenPage('reports')?button('本営業日の日報','navigate',{id:'reports',glyph:'chart',tone:'primary'}):''}${button('締め済み履歴を分割表示','archive-open',{glyph:'history'})}${page==='floor'?button('締め済み期間集計','archive-open-period',{glyph:'calendar',tone:'primary'}):''}${currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.liveScope?.omittedFields?.includes('payroll.records.history')?button('日付指定の給与集計','archive-payroll-range-open',{glyph:'calendar'}):''}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'})}</div>`}</section>`:'';
-  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + scopeBanner + offlineRestartNotice();
+  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + (page === 'reports' ? '' : scopeBanner) + offlineRestartNotice();
   let floorNotices = [];
   let visitEndNotices = [];
   let content;
   if(cloudState.store&&cloudState.historyReadOnly){
-    content=`<header class="page-head"><div><h1>締め済み履歴の分割閲覧</h1><p>過去の履歴と営業データの保護</p></div><div class="actions">${renderCloudEntry(model,{escape,icon})}</div></header>${banner}<section class="panel"><h2>履歴の閲覧専用</h2><p class="notice">営業データの全体を取得できません。通常の売上集計・注文・会計を表示・確定しません。履歴は削除せず、店舗管理者へご確認ください。</p>${currentRole()==='admin'?`<p>締め済みの営業日・伝票・明細をサーバーから分割して確認できます。</p><div class="actions">${button('締め済み履歴を分割表示','archive-open',{glyph:'calendar',tone:'primary'})}${button('締め済み期間集計','archive-open-period',{glyph:'calendar'})}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history',tone:'secondary'})}${button('再取得','cloud-sync-retry',{glyph:'refresh',tone:'quiet'})}</div>`:'<p>店舗管理者は締め済みの履歴を確認できます。</p>'}</section>`;
+    content=`<header class="page-head"><div><h1>締め済み履歴の分割閲覧</h1><p>過去の履歴と営業データの保護</p></div><div class="actions">${renderWorkspaceMenuTrigger()}${renderCloudEntry(model,{escape,icon})}</div></header>${banner}<section class="panel"><h2>履歴の閲覧専用</h2><p class="notice">営業データの全体を取得できません。通常の売上集計・注文・会計を表示・確定しません。履歴は削除せず、店舗管理者へご確認ください。</p>${currentRole()==='admin'?`<p>締め済みの営業日・伝票・明細をサーバーから分割して確認できます。</p><div class="actions">${button('締め済み履歴を分割表示','archive-open',{glyph:'calendar',tone:'primary'})}${button('締め済み期間集計','archive-open-period',{glyph:'calendar'})}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history',tone:'secondary'})}${button('再取得','cloud-sync-retry',{glyph:'refresh',tone:'quiet'})}</div>`:'<p>店舗管理者は締め済みの履歴を確認できます。</p>'}</section>`;
   } else if (currentRole() === 'cast') {
     const workspace = currentCastWorkspace();
     content = `<header class="page-head"><div><h1>マイページ</h1><p>勤怠・シフト・支給明細</p></div>
@@ -1465,8 +1483,18 @@ function render({ preserveFocus = false } = {}) {
     content = `<header class="page-head"><h1>クラウド店舗</h1><div class="actions">${renderWorkspaceMenuTrigger()}${renderCloudEntry(model,{escape,icon})}</div></header>${banner}
       ${cloudState.restricted ? renderCloudRestricted(model,{escape,icon}) : '<p class="notice">店舗・アカウントから営業データを準備してください。</p>'}`;
   } else {
-    const tools = page === 'reports' && currentRole() === 'admin' ? `<div class="ops-tools">
-      ${button('監査ログ','audit-log',{glyph:'history'})}${!cloudState.liveScope?button('運用設定','ops-settings',{glyph:'settings'}):''}${button('印刷設定','print-settings',{glyph:'printer'})}${!cloudState.liveScope?button('会計CSV設定','accounting-settings',{glyph:'download'}):''}</div>` : '';
+    const reportExtras = page === 'reports' ? [
+      !cloudState.liveScope && button('締め済み期間集計','archive-open-period',{glyph:'calendar'}),
+      button('決済明細照合','merchant-open',{glyph:'wallet'}),
+      button('印刷結果管理','print-history',{glyph:'printer'}),
+      button('監査ログ','audit-log',{glyph:'history'}),
+      !cloudState.liveScope && button('運用設定','ops-settings',{glyph:'settings'}),
+      button('印刷設定','print-settings',{glyph:'printer'}),
+      !cloudState.liveScope && button('会計CSV設定','accounting-settings',{glyph:'download'}),
+    ].filter(Boolean).join('') : '';
+    const reportUI = {button,icon,escape,yen,canOpenCash:canOpenPage('cash'),
+      reportOptionsOpen:app.querySelector('[data-report-options]')?.open,
+      reportExtras:reportExtras ? `<div class="ops-tools">${reportExtras}</div>` : ''};
     let view;
     const laborReport = page === 'analytics' && currentRole() === 'admin' ? getLaborReport(state,analyticsRange) : null;
     if (page === 'floor') {
@@ -1476,7 +1504,7 @@ function render({ preserveFocus = false } = {}) {
         && previousWorkspace?.querySelector('.detail-totals')?.open;
       view = renderFloor(floorNotices,visitEndNotices,now,floorLookup,amountBreakdownOpen);
     }
-    else if(cloudState.liveScope&&['reports','cash'].includes(page))view=renderScopedTodayReport(page,state,cloudState.liveScope,cloudState.revision,{escape,yen,button,listPage:scopedReportPages[page],cancelledPage:scopedReportPages.cancelled,canEditCash:row=>scopedEditableCash(state,row.id)});
+    else if(cloudState.liveScope&&['reports','cash'].includes(page))view=renderScopedTodayReport(page,state,cloudState.liveScope,cloudState.revision,{...reportUI,reportContext:scopeBanner,listPage:scopedReportPages[page],cancelledPage:scopedReportPages.cancelled,canEditCash:row=>scopedEditableCash(state,row.id)});
     else if(cloudState.liveScope&&page==='stock')view=renderScopedInventory(state,cloudState.liveScope,cloudState.revision,{escape,yen,button,query:stockSearch,lowOnly:stockLowOnly,listPage:scopedReportPages.stock});
     else if(page==='customers'&&cloudState.liveScope)view=customerUI.renderScopedCustomers(customerWorkspaceState(),{...customerUIApi(),query:customersQuery,listPage:scopedCustomerPage});
     else if (page === 'customers') view = customerUI.renderCustomers(customerWorkspaceState(),
@@ -1512,7 +1540,7 @@ function render({ preserveFocus = false } = {}) {
       + renderCastAttendance(state,listCastAttendance(state),{escape,icon,yen,canEdit:permittedAction('attendance-editor')});
     else if (page === 'labor') view = renderLaborReport(state,laborRange,{escape,icon,yen});
     else if (page === 'team-performance') view = renderTeamPerformance(state,{escape,icon,yen,range:teamRange,role:teamRole});
-    else view = renderReport(page,state,{yen,summary,quote,escape,icon,showHiddenStock,canAdjustStock:permittedAction('stock-adjust'),
+    else view = renderReport(page,state,{...reportUI,summary,quote,showHiddenStock,canAdjustStock:permittedAction('stock-adjust'),
       canCorrectRegister:currentRole() === 'admin',canAuditRegister:permittedAction('audit-log'),canRecordCash:permittedAction('record-cash'),
       canEditCash:(item) => permittedAction('edit-cash-movement') && Boolean(editableCashMovement(state,item.id))
         && (currentRole() === 'admin' || (state.day.date === item.date && state.day.status === 'open')),
@@ -1524,7 +1552,7 @@ function render({ preserveFocus = false } = {}) {
       if (page === 'analytics' || filters.valid) view += renderLaborHighlights(state,filters,{escape,icon,yen,report:laborReport});
     }
     const practice = demoPractice ? renderPracticeProgress(getPracticeStatus(state),{button,escape,icon}) : '';
-    content = renderTop() + banner + practice + tools + renderOperationsNav() + view;
+    content = renderTop() + banner + practice + renderOperationsNav() + view;
   }
   app.innerHTML = `<div class="shell">${renderSide()}<main class="workspace" id="workspace" data-page="${escape(page)}" tabindex="-1">${content}</main></div>`;
   fitDetailViewport();
@@ -7496,8 +7524,8 @@ document.addEventListener('click',(event)=> {
   const action = target.dataset.action;
   if (action === 'open-workspace-menu') {
     if (workspaceMenu.open) return;
-    workspaceMenuQuery='';refreshWorkspaceMenu(); workspaceMenu.showModal();
-    target.setAttribute('aria-expanded','true');
+    workspaceMenuOpener=target.id;workspaceMenuQuery='';
+    workspaceMenu.showModal();refreshWorkspaceMenu();
     workspaceMenu.querySelector('.workspace-menu-close')?.focus({preventScroll:true});
     return;
   }
@@ -7505,7 +7533,7 @@ document.addEventListener('click',(event)=> {
   const fromMenu = workspaceMenu.contains(target);
   if (fromMenu) {
     workspaceMenu.close();
-    app.querySelector('#workspace-menu-toggle')?.focus({preventScroll:true});
+    focusWorkspaceMenuTrigger();
   }
   try {
     clickAction(target);
@@ -7520,12 +7548,17 @@ function filterWorkspaceMenu(event){
 }
 workspaceMenu.addEventListener('input',filterWorkspaceMenu);
 workspaceMenu.addEventListener('compositionend',filterWorkspaceMenu);
+workspaceMenu.addEventListener('keydown',(event)=>{
+  if (event.key === 'Escape' && event.target.name === 'workspaceMenuSearch' && !event.isComposing) {
+    event.preventDefault();
+    workspaceMenu.close();
+  }
+});
 workspaceMenu.addEventListener('close',()=> {
   if (workspaceMenu.open) return;
-  const trigger = app.querySelector('#workspace-menu-toggle');
-  trigger?.setAttribute('aria-expanded','false');
+  app.querySelectorAll('[aria-controls="workspace-menu"]').forEach(control=>control.setAttribute('aria-expanded','false'));
   if (!dialog.open && (document.activeElement === document.body || workspaceMenu.contains(document.activeElement))) {
-    trigger?.focus({preventScroll:true});
+    focusWorkspaceMenuTrigger();
   }
   workspaceMenu.replaceChildren(); workspaceMenuContent = '';
 });
