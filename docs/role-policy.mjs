@@ -178,6 +178,8 @@ function roleAllows(state, role, kind, value, profileId) {
 }
 
 export function roleAllowsCommand(state, role, command, profileId) {
+  if ((command.type==='closeFloorBooking'||command.type==='saveFloorBooking'&&command.bookingId!==undefined)
+    && !['admin','manager'].includes(role)) return false;
   if(archivedCashCommands.includes(command.type))return role==='admin'&&!profileId;
   if(['saveTerminalPaymentControl','reverseTerminalAttempt','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule'].includes(command.type))return role==='admin';
   if(command.type==='saveStocktakeApprovalSetting')return role==='admin';
@@ -209,6 +211,7 @@ export function roleAllowsCommand(state, role, command, profileId) {
 }
 
 export function roleAllowsAction(state, role, action, profileId) {
+  if (['floor-booking-edit','floor-booking-close'].includes(action)&&!['admin','manager'].includes(role)) return false;
   if(['terminal-settings','terminal-reverse','menu-price-settings','menu-price-cancel','cast-rate-settings','cast-rate-cancel','cast-rate-history-more'].includes(action))return role==='admin';
   if(['customer-rank-settings','customer-cohort-csv','customer-insights-prev','customer-insights-next'].includes(action))return role==='admin';
   return roleAllows(state,role,'actions',action,profileId)

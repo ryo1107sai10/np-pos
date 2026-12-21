@@ -1,5 +1,6 @@
 import { apply, createDemo, quote, summary,previewPartialRefund } from './engine.mjs';
 import {getStoreSettings} from './store-settings.mjs';
+import {getRegisterSettings} from './register-config.mjs';
 import { getCalculationSettings } from './calculation-settings.mjs';
 import { getPayrollDraft, previewPayroll } from './payroll.mjs';
 
@@ -142,6 +143,18 @@ export function createShiftDemo(now = Date.now()) {
   state=apply(state,{type:'saveShift',castId:'cast2',date,startMinute:1200,endMinute:1500,status:'confirmed'},now,demoAdmin);
   state=apply(state,{type:'saveShift',castId:'cast3',date,startMinute:1260,endMinute:1500,status:'requested',note:'シフトのサンプル'},now,demoAdmin);
   return apply(state,{type:'saveShift',castId:'cast4',date:nextDay,startMinute:1140,endMinute:1440,status:'confirmed'},now,demoAdmin);
+}
+
+export function createBookingDemo(now = Date.now()) {
+  let state=createDemo('live',now);
+  const tomorrow=new Date(Date.parse(state.day.date)+86_400_000).toISOString().slice(0,10);
+  const nextBusinessDay=Date.parse(`${tomorrow}T${getRegisterSettings(state).cutoff}:00+09:00`);
+  const nextEvening=Date.parse(`${tomorrow}T21:00:00+09:00`);
+  const base={type:'saveFloorBooking',guests:2,visitType:'standard',tableIds:[]};
+  const reserve=(alias,startAt)=>({ ...base,kind:'reservation',alias,startAt,endAt:startAt+3_600_000 });
+  state=apply(state,reserve('橘 さくら',Math.min(now+20*60_000,nextBusinessDay-60_000)),now,demoAdmin);
+  state=apply(state,reserve('小野 ゆき',nextEvening),now,demoAdmin);
+  return apply(state,{...base,kind:'walkIn',alias:'宮本 あおい'},now-6*60_000,demoAdmin);
 }
 
 export function createCastDutyDemo(now = Date.now()) {

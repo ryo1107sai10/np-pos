@@ -22,6 +22,10 @@ test('cloud permits floor staff, retains audit identity, and accepts only one co
   await assert.rejects(command(db,cast,store,snapshot.revision,'floor-test-forbidden',register),{code:'forbidden'});
   snapshot=await command(db,staff,store,snapshot.revision,'floor-test-register',register);
   const booking=snapshot.state.floorBookings[0];
+  await assert.rejects(command(db,staff,store,snapshot.revision,'floor-test-denied-edit',
+    {...register,bookingId:booking.id,alias:'権限のない変更'}),{code:'forbidden'});
+  await assert.rejects(command(db,staff,store,snapshot.revision,'floor-test-denied-close',
+    {type:'closeFloorBooking',bookingId:booking.id,status:'left',reason:'権限のない変更'}),{code:'forbidden'});
   const first={type:'seat',floorBookingId:booking.id,tableIds:['a1'],guests:2,setId:'set60'};
   const other={...first,tableIds:['a2']};
   const revision=snapshot.revision;
