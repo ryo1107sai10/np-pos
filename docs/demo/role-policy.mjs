@@ -65,7 +65,7 @@ const groups = {
     commands:['recordCashMovement','editCashMovement','voidCashMovement','recoverReceivable','adjustPersonalSales'],
     actions:['record-cash','edit-cash-movement','void-cash-movement','report-mode','report-day','report-export','cash-export',
       'analytics-csv','analytics-breakdown-csv','analytics-print','history-receipt','personal-sales-adjustment'],
-    pages:['commission','reports','tickets','analytics','product-sales','cash','team-performance'],
+    pages:['commission','reports','tickets','analytics','product-sales','cash','register','team-performance'],
   },
   staffing:{
     title:'シフト・勤怠', detail:'シフト一覧、勤務希望と打刻の確認・訂正',

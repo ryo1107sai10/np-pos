@@ -568,3 +568,78 @@
   .np-cash-launch { width: min(100%,520px); }
   .np-cash-filters { width: min(100%,610px); }
 }
+
+.np-register-workspace,
+.np-register-overview,
+.np-register-history,
+.np-register-days {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+}
+.np-register-workspace { gap: 16px; }
+:is(.np-register-overview,.np-register-history,.np-register-day) > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+:is(.np-register-overview,.np-register-history) h2 { margin: 0; font-size: 16px; }
+.np-register-overview header span,
+.np-register-history header span,
+.np-register-day header span,
+.np-register-note {
+  margin: 0;
+  color: var(--np-subtle,var(--lr-muted));
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.np-register-balances { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; margin: 0; }
+.np-register-balances > div,
+.np-register-day {
+  min-width: 0;
+  padding: 9px;
+  border: 1px solid var(--np-stroke,var(--lr-border));
+  border-radius: 11px;
+  background: var(--np-surface,var(--lr-surface));
+}
+.np-register-balances dt { color: var(--np-subtle,var(--lr-muted)); font-size: 12px; }
+.np-register-balances dd { margin: 4px 0 0; font-size: clamp(15px,3.9vw,23px); font-weight: 740; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+:is(.np-register-overview,.np-register-dialog) .np-register-balances > div:first-child {
+  background: var(--np-brand-soft,var(--lr-surface));
+  border-color: var(--np-brand-line,var(--lr-border));
+}
+:is(.np-register-overview,.np-register-dialog) .np-register-balances > div:first-child dd { color: var(--np-brand,var(--lr-iris)); }
+.np-register-balances .np-register-variance dd { color: var(--np-warning,var(--text)); }
+.np-register-days { list-style: none; padding: 0; margin: 0; }
+.np-register-day { display: grid; gap: 7px; padding: 10px; }
+.np-register-day time { font-weight: 720; font-variant-numeric: tabular-nums; }
+.np-register-day .np-register-balances > div { padding: 5px 6px 4px 0; border: 0; }
+.np-register-day .np-register-balances dd { margin-top: 1px; font-size: 15px; }
+.np-register-day .np-cash-options { padding: 0; border: 0; background: transparent; }
+.np-register-day .np-cash-options summary { width: fit-content; color: var(--np-subtle,var(--lr-muted)); }
+.np-register-search { display: flex; gap: 7px; align-items: end; flex-wrap: wrap; }
+.np-register-search .field { width: min(100%,220px); margin: 0; }
+.np-register-search input, .np-register-dialog [name=actualCash] { width: 100%; min-height: 46px; font-size: 16px; }
+:is(.np-register-workspace,.np-register-day,.np-register-dialog) .btn { min-height: 44px; }
+.np-register-overview > .btn { justify-content: center; }
+.np-register-history > .btn { justify-self: start; }
+.np-register-dialog .inline-check { min-height: 44px; }
+.np-register-dialog [data-register-reason][data-required] {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.np-register-dialog [data-register-reason][data-required] > summary { display: none; }
+.np-register-dialog [data-register-reason][data-required] > div { padding: 0; }
+@media (max-width: 390px) {
+  .np-register-dialog .np-register-balances > div { padding-inline: 6px; }
+  .np-register-dialog .np-register-balances dd { font-size: 14px; }
+}
+.np-register-dialog .np-cash-options-body { padding-top: 6px; }
+@media (min-width: 680px) {
+  .np-register-overview > .btn { justify-self: start; }
+  .np-register-days { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}

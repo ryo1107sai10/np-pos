@@ -2,7 +2,7 @@ import {renderCloseEvidence} from './close-evidence-ui.mjs';
 import { getCashMovement } from './cash-ledger.mjs';
 import { cashAccounts, vaultBalance } from './cash-accounts.mjs';
 import { filterCashLedger, getCashReport } from './cash-report.mjs';
-import { renderCashWorkspace } from './cash-workspace.mjs';
+import { cashDisclosure, renderCashWorkspace } from './cash-workspace.mjs';
 import { cashDenominations } from './register-cash.mjs';
 import { businessDate, getTicketTableLabels } from './engine.mjs';
 import { getCommissionReport } from './commission-report.mjs';
@@ -262,7 +262,7 @@ function registerAuditButton(date, api) {
     data-id="${api.escape(date)}">締めの操作履歴</button>` : '';
 }
 
-export function renderReportOverview(today, {escape, icon, yen, button, canViewCash = true, canOpenCash = false}) {
+export function renderReportOverview(today, {escape, icon, yen, button, canViewCash = true, canOpenCash = false, canOpenRegister = false}) {
   const money = (value) => Number.isFinite(value) ? yen(value) : '—';
   const open = today.status === 'open';
   const average = today.guests > 0 && Number.isFinite(today.sales) ? Math.round(today.sales / today.guests) : null;
@@ -271,9 +271,11 @@ export function renderReportOverview(today, {escape, icon, yen, button, canViewC
     ${canOpenCash ? button('入出金管理','navigate',{id:'cash',glyph:'chevron-right',tone:'quiet'}) : ''}</section>
     <section class="report-overview-card"><h2>${icon('wallet',18)}レジ締め</h2>
     <dl><div><dt>理論残高</dt><dd>${money(today.expectedCash)}</dd></div>
-    ${open ? '' : `<div><dt>実残高</dt><dd>${money(today.actualCash)}</dd></div>
-    <div><dt>差額</dt><dd>${today.discrepancy == null ? '—' : signedYen(today.discrepancy,yen,true)}</dd></div>`}</dl>
-    ${open ? button?.('閉店処理','close',{glyph:'checkout',tone:'primary'}) ?? '' : `<span class="report-close-status">${today.actualCash == null ? '締め記録なし' : '締め済み'}</span>`}</section>` : '';
+    <div><dt>実残高</dt><dd>${money(today.actualCash)}</dd></div>
+    <div><dt>差額</dt><dd>${today.discrepancy == null ? '—' : signedYen(today.discrepancy,yen,true)}</dd></div></dl>
+    ${open?'':`<span class="report-close-status">${today.actualCash == null ? '締め記録なし' : '締め済み'}</span>`}
+    ${canOpenRegister ? button('レジ締めを開く','navigate',{id:'register',glyph:'chevron-right',tone:open?'primary':'quiet'})
+      : open ? button?.('閉店処理','close',{glyph:'checkout',tone:'primary'}) ?? '' : ''}</section>` : '';
   return `<section class="report-overview" aria-label="本営業日のサマリー">
     <div class="report-overview-date">営業日 <time datetime="${escape(today.date)}">${escape(today.date)}</time></div>
     <div class="report-overview-grid">
@@ -295,6 +297,9 @@ function describeClosing(period, current, api) {
   const {icon, yen, escape} = api;
   const close = period.closed;
   const discrepancy = close?.discrepancy;
+  const correction = close && api.canCorrectRegister && Number.isSafeInteger(close.expectedCash)
+    ? `<button type="button" class="btn" data-action="correct-register-count" data-id="${escape(close.date)}">実残高を訂正</button>` : '';
+  const actions = correction + (close ? registerAuditButton(close.date,api) : '');
   const status = close ? '<span class="lr-badge lr-badge-active">締め済み</span>' : '';
   const variance = discrepancy == null ? '—' : signedYen(discrepancy,yen,true);
   const countDetails = close?.cashDenominations;
@@ -309,9 +314,7 @@ function describeClosing(period, current, api) {
     </dl>${close?.reason ? `<p class="lr-report-note"><strong>差額理由</strong> ${escape(close.reason)}</p>` : ''}
     ${countDetails ? `<details class="lr-cash-count"${api.print ? ' open' : ''}><summary>金種別の内訳</summary>${countRows
       ? `<dl class="lr-money-list">${countRows}</dl>` : '<p>現金なし</p>'}</details>` : ''}
-    ${close && (api.canCorrectRegister || api.canAuditRegister) ? `<div class="ops-actions">
-      ${api.canCorrectRegister ? `<button type="button" class="btn" data-action="correct-register-count" data-id="${escape(close.date)}">実残高を訂正</button>` : ''}
-      ${registerAuditButton(close.date,api)}</div>` : ''}</section>`;
+    ${cashDisclosure('report-register-'+close?.date,'その他',actions?`<div class="ops-actions">${actions}</div>`:'',api)}</section>`;
 }
 
 function registerBreakdown(state, period, current, api) {

@@ -354,6 +354,15 @@
   :where(html[data-theme="dark"]) .np-cash-cancelled { color: var(--np-warning,var(--text)); }
   :where(html[data-theme="dark"]) .np-cash-row .np-cash-options { background: transparent; }
   :where(html[data-theme="dark"]) .np-cash-row .np-cash-options summary { color: var(--np-subtle,var(--lr-muted)); }
+  :where(html[data-theme="dark"]) .np-register-overview header span, :where(html[data-theme="dark"]) .np-register-history header span, :where(html[data-theme="dark"]) .np-register-day header span, :where(html[data-theme="dark"]) .np-register-note { color: var(--np-subtle,var(--lr-muted)); }
+  :where(html[data-theme="dark"]) .np-register-balances > div, :where(html[data-theme="dark"]) .np-register-day { background: var(--np-surface,var(--lr-surface)); }
+  :where(html[data-theme="dark"]) .np-register-balances dt { color: var(--np-subtle,var(--lr-muted)); }
+  :where(html[data-theme="dark"]) :is(.np-register-overview,.np-register-dialog) .np-register-balances > div:first-child { background: var(--np-brand-soft,var(--lr-surface)); border-color: var(--np-brand-line,var(--lr-border)); }
+  :where(html[data-theme="dark"]) :is(.np-register-overview,.np-register-dialog) .np-register-balances > div:first-child dd { color: var(--np-brand,var(--lr-iris)); }
+  :where(html[data-theme="dark"]) .np-register-balances .np-register-variance dd { color: var(--np-warning,var(--text)); }
+  :where(html[data-theme="dark"]) .np-register-day .np-cash-options { background: transparent; }
+  :where(html[data-theme="dark"]) .np-register-day .np-cash-options summary { color: var(--np-subtle,var(--lr-muted)); }
+  :where(html[data-theme="dark"]) .np-register-dialog [data-register-reason][data-required] { background: transparent; }
   /* workspace-extra.css */
   :where(html[data-theme="dark"]) .analytics-metrics span, :where(html[data-theme="dark"]) .analytics-metrics small { color: var(--muted); }
   :where(html[data-theme="dark"]) .analytics-metrics strong { color: var(--text); }

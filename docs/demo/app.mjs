@@ -93,7 +93,7 @@ import { ticketHasReceivable } from './receivables.mjs';
 import { cashMovementCategories, cashMovementKinds, editableCashMovement, getCashMovement } from './cash-ledger.mjs';
 import { cashAccountOptions, readCashAccounts, renderCashAccountRow, renderCashAccounts, vaultBalance } from './cash-accounts.mjs';
 import { buildCashMovementCsv, filterCashLedger, getCashReport } from './cash-report.mjs';
-import { cashListLimit } from './cash-workspace.mjs';
+import { cashDisclosure, cashListLimit } from './cash-workspace.mjs';
 import { purchaseCancellationBlocker } from './inventory-operations.mjs';
 import { renderPrintHistory,renderPrintResult,printHistoryPageSize } from './print-history-ui.mjs';
 import { findPrintableTicket, getPrintAutoKind, getPrintDocuments, printVersion, getPrintSettings, getPrintTenderReceived, individualReceiptKind, individualPaymentReceiptBasis, canIssueIndividualPaymentReceipt,canRecordPrintResult } from './print-domain.mjs';
@@ -113,6 +113,7 @@ import { attendanceTimeUnits, getAttendanceTimeUnit, getRegisterSettings, operat
 import { filterPayrollNames, workOptions } from './work-pay-ui.mjs';
 import { getAttendanceBatchRows, readAttendanceBatch, readAttendanceTime, renderAttendanceBatchRows } from './attendance-batch-ui.mjs';
 import { renderCloseReview } from './close-review.mjs';
+import { registerAmount, registerHistoryLimit, renderRegisterBalances, renderRegisterHistoryRow, renderRegisterWorkspace } from './register-workspace.mjs';
 import { renderWorkspaceMenu } from './workspace-menu.mjs';
 import { renderSettingsWorkspace, storeSettingEntries } from './settings-workspace.mjs';
 import { canDelegatePayroll, getCustomRole, orderWorkspaceActions, readRolePolicy, renderRolePolicy, roleAllowsAction, roleAllowsCommand, roleAllowsPage, roleGroupAllowed, roleLabel } from './role-policy.mjs';
@@ -167,6 +168,7 @@ const pages = {
   floor: { title: 'ホール', icon: 'grid', group:'営業', help: '席を選んで、来店・注文・延長・会計を操作できます。' },
   commission: { title: '歩合・成績', icon: 'users', group:'スタッフ管理' },
   stock: { title: '在庫', icon: 'box', group:'営業', help: 'メニューの注文に連動した在庫と、品目の増減履歴。' },
+  register: {title:'レジ締め',icon:'wallet',group:'顧客・資金'},
   reports: { title: '日報', icon: 'chart', group:'分析・レポート', help: '営業日ごとの売上、入出金、レジ締めを確認できます。' },
   tickets: { title: '伝票履歴', icon: 'ticket', group:'分析・レポート', help: '決済方法や期間で会計済み伝票・取消履歴を確認できます。' },
   analytics: { title: '経営分析', icon: 'trend', group:'分析・レポート', help: '期間ごとの売上、来店、決済、歩合を確認できます。' },
@@ -236,6 +238,8 @@ let scopedReportPages={reports:0,cash:0,stock:0};
 let cashReportInterval = {mode:'day'};
 let cashFilters = {};
 let cashHistoryLimit = cashListLimit;
+let registerHistoryDate = '';
+let registerHistoryCount = registerHistoryLimit;
 let analyticsRange = {};
 let profitMonth = '';
 let couponSearch='',couponFilter='all';
@@ -618,6 +622,7 @@ function canOpenPage(key) {
       && Array.isArray(state.shifts)&&roleAllowsPage(state,role,key,currentProfileId());
     if(key==='refund-approvals')return role==='admin'&&cloudState.liveScope.commands.includes('reviewRefundApproval');
     if(key==='customers'||key==='bottles')return cloudState.liveScope.commands.includes('saveCustomer')&&['admin','manager'].includes(role)&&roleGroupAllowed(state,role,'customers')&&roleAllowsPage(state,role,key,currentProfileId());
+    if(key==='register')return role!=='staff'&&Boolean(cloudState.liveScope.todayReport)&&roleAllowsPage(state,role,key,currentProfileId());
     return (key==='reports'||key==='cash'&&role!=='staff')&&Boolean(cloudState.liveScope.todayReport)&&roleGroupAllowed(state,role,'reports');
   }
   if (key === 'staff-payroll' && !Object.values(staffPayrollGrants()).some(Boolean)) return false;
@@ -728,6 +733,8 @@ async function openRefundApproval(action,approvalId,decision){
 function approvalPage(){page='refund-approvals';history.replaceState(null,'','#refund-approvals');window.scrollTo(0,0);}
 function permittedAction(action) {
   if (isDeviceLocked()) return false;
+  if(['register-history-clear','register-history-more','archive-register-open'].includes(action))return page==='register'&&canOpenPage(page)
+    &&(action!=='archive-register-open'||Boolean(cloudState.liveScope)&&permittedAction('archive-search'));
   if(action==='cash-more')return page==='cash'&&canOpenPage(page);
   if(action==='archive-cash-open-day')return page==='cash'&&Boolean(cloudState.liveScope?.closedDates.length)
     && permittedAction('archive-cash-page');
@@ -973,7 +980,7 @@ function renderTop() {
   const isOpen = state.day.status === 'open';
   const date = prettyDate.format(new Date(`${state.day.date}T12:00:00+09:00`));
   return `<div class="workspace-top"><div class="workspace-top-leading">${renderWorkspaceMenuTrigger()}<div class="open-meta"><span class="workspace-store">${icon('store',15)}<span class="store-label">${escape(cloudState.store?.name ?? '銀座店')}</span><span class="mobile-wordmark"><img src="np-pos.svg" width="20" height="20" alt="">NP POS</span></span><span class="meta-sep"></span><span class="business-date">${icon('calendar',15)}<span>${date} 営業日</span></span></div></div><div class="workspace-time"><span class="live ${isOpen ? '' : 'closed'}"><span class="dot"></span>${isOpen ? '営業中' : '営業時間外'}</span><span class="meta-sep"></span><time id="workspace-time">${dateTime.format(Date.now())}</time><span>JST</span></div></div>
-    <header class="page-head"><div><h1>${pages[page].title}</h1>${pages[page].help?`<p>${pages[page].help}</p>`:''}</div>${['reports','cash','tickets','stock','customers','bottles','attendance','payroll','staff-payroll','staff-payroll-own','shifts','settings','kitchen','rotation','commission'].includes(page) ? '' : `<div class="actions">
+    <header class="page-head"><div><h1>${pages[page].title}</h1>${pages[page].help?`<p>${pages[page].help}</p>`:''}</div>${['reports','cash','register','tickets','stock','customers','bottles','attendance','payroll','staff-payroll','staff-payroll-own','shifts','settings','kitchen','rotation','commission'].includes(page) ? '' : `<div class="actions">
     ${page === 'floor' ? renderFloorActions(isOpen) : ''}
     ${demoPractice || page==='floor' ? '' : renderCloudEntry(cloudModel(), {escape, icon})}</div>`}</header>`;
 }
@@ -1524,7 +1531,7 @@ function renderAttendanceWorkspace(now,openOptions) {
 }
 
 function cashWorkspaceApi(openOptions) {
-  const cashTools=(state.day.status==='open'?button('閉店処理','close',{glyph:'checkout'}):'')
+  const cashTools=(canOpenPage('register')?button('レジ締めを開く','navigate',{id:'register',glyph:'wallet'}):'')
     +(!cloudState.liveScope?button('締め済み期間集計','archive-open-period',{glyph:'calendar'}):'')
     +button('決済明細照合','merchant-open',{glyph:'wallet'});
   const archive=permittedAction('archive-cash-open-day')?cloudState.liveScope.closedDates:'';
@@ -1536,6 +1543,21 @@ function cashWorkspaceApi(openOptions) {
     canRecordCash:permittedAction('record-cash'),
     canEditCash:row=>Boolean(permittedAction('edit-cash-movement')&&(cloudState.liveScope?scopedEditableCash(state,row.id)
       :editableCashMovement(state,row.id)&&(currentRole()==='admin'||state.day.status==='open'&&state.day.date===row.date)))};
+}
+
+function renderRegisterPage(openOptions) {
+  const scope = cloudState.liveScope;
+  const date = state.day.date;
+  const open = state.day.status === 'open';
+  const record = scope?.todayReport ?? (open ? state.offlineCloseSummary ?? summary(state) : state.closedDays.find(row=>row.date===date));
+  const today = {date,status:state.day.status,closed:!open&&Boolean(record)&&(!scope||record.actualCash!=null),
+    expectedCash:record?.expectedCash,actualCash:open?null:record?.actualCash,discrepancy:open?null:record?.discrepancy};
+  const historyAvailable = !scope || permittedAction('archive-search');
+  return renderRegisterWorkspace({today,closedDays:state.closedDays,archiveDates:scope?.closedDates,
+    date:registerHistoryDate,limit:registerHistoryCount},{escape,yen,button,icon,openOptions,historyAvailable,
+    canClose:open&&Number.isSafeInteger(today.expectedCash)&&permittedAction('close'),
+    canCorrect:permittedAction('correct-register-count'),canAudit:permittedAction('audit-log'),
+    historyNotice:currentRole()==='admin'?'店舗の同期後に締め履歴を確認できます。':'過去の締め履歴は店舗管理者が確認できます。'});
 }
 
 function resetCashView() {
@@ -1650,7 +1672,7 @@ function render({ preserveFocus = false } = {}) {
   const scopeBanner=cloudState.liveScope?`<section class="panel" aria-label="営業限定モード"><h3>営業限定モード（履歴は分割取得）</h3><p>営業に必要な最新データを取得しています。対応操作はオンラインで確定できます。締め済み履歴は保持されています。${cloudState.liveScope.omittedFields?.includes('masters.active-extra')?' 有効マスターの追加詳細はID別に取得します。':''}${cloudState.liveScope.omittedFields?.includes('settings.legacy-details')?' 共通設定の旧拡張項目は個別閲覧から確認できます。':''}${cloudState.liveScope.omittedFields?.includes('settings.rule-history')?' 料金・歩合は適用中の設定だけを取得します。以前の版と予約の取消は、料金・歩合設定の個別閲覧をご利用ください。':''}${cloudState.liveScope.omittedFields?.includes('movements')?' 入出庫履歴も独立台帳に保存し、必要なページだけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('cashMovements.history')?' 入出金履歴は営業日単位で取得しています。':''}${cloudState.liveScope.omittedFields?.includes('attendance.history')?' 勤怠は直近・未退勤・確認待ちのみ表示し、履歴の検索と訂正・対象月の給与試算は業務台帳の個別閲覧から行います。':''}${cloudState.liveScope.omittedFields?.includes('masters.archived-details')?' 退役マスターの詳細は対象IDごとに取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.active-details')?' 利用中の卓一覧は要約表示し、選択した伝票の明細だけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.completed-history')?' 退店済み伝票は全件取得せず、売上・決済・レジ残高を独立集計しています。管理者は業務台帳の「本日完了伝票一覧」から明細を選択できます。':''}${cloudState.liveScope.omittedFields?.includes('tickets.closed-cache')?' 締め済みの大容量伝票を別保存しています。履歴から個別に確認でき、開店すると通常営業を再開できます。閉店伝票の一括取得が必要な変更は制限しています。':''}${cloudState.liveScope.omittedFields?.includes('work-schedule.history')?' 日別勤務集計と過去・将来のシフトは業務台帳で対象日を指定して取得できます。':''}${cloudState.liveScope.omittedFields?.includes('payroll.records.history')?' 給与履歴は全件取得せず、締め済み履歴の「業務台帳の個別閲覧」から対象者・月の閲覧と下書き・確定ができます。一部の履歴全量を必要とする操作は制限されます。':''}</p>
     ${cloudState.status==='synced'?'<p class="form-hint">端末PINを設定すると、通信断の際に通常注文を送信待ちとして保持できます。</p>':`<p class="notice" role="status">表示は最後に取得した保存版です。${cloudState.scopedOfflineReady&&navigator.onLine===false?'通常注文のみ送信待ちに保存できます。売上・在庫・会計の確定は再接続後です。':'同期が完了するまで営業操作はできません。'}</p>`}
     ${cloudState.coldOffline?'':`<div class="actions">${page==='floor'&&canOpenPage('reports')?button('本営業日の日報','navigate',{id:'reports',glyph:'chart',tone:'primary'}):''}${button('締め済み履歴を分割表示','archive-open',{glyph:'history'})}${page==='floor'?button('締め済み期間集計','archive-open-period',{glyph:'calendar',tone:'primary'}):''}${currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.liveScope?.omittedFields?.includes('payroll.records.history')?button('日付指定の給与集計','archive-payroll-range-open',{glyph:'calendar'}):''}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'})}</div>`}</section>`:'';
-  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + (['reports','cash','tickets','stock','customers','bottles','shifts','settings','kitchen'].includes(page) ? '' : scopeBanner) + offlineRestartNotice();
+  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + (['reports','cash','register','tickets','stock','customers','bottles','shifts','settings','kitchen'].includes(page) ? '' : scopeBanner) + offlineRestartNotice();
   let floorNotices = [];
   let visitEndNotices = [];
   const historyUI = page === 'tickets' && hasWorkspace() ? ticketHistoryUI() : null;
@@ -1676,7 +1698,7 @@ function render({ preserveFocus = false } = {}) {
       button('印刷設定','print-settings',{glyph:'printer'}),
       !cloudState.liveScope && button('会計CSV設定','accounting-settings',{glyph:'download'}),
     ].filter(Boolean).join('') : '';
-    const reportUI = {button,icon,escape,yen,canOpenCash:canOpenPage('cash'),
+    const reportUI = {button,icon,escape,yen,canOpenCash:canOpenPage('cash'),canOpenRegister:canOpenPage('register'),openOptions:openWorkOptions,
       reportOptionsOpen:app.querySelector('[data-report-options]')?.open,
       reportExtras:reportExtras ? `<div class="ops-tools">${reportExtras}</div>` : ''};
     const stockUI = page === 'stock' ? inventoryUI(previousWorkspace) : null;
@@ -1691,6 +1713,7 @@ function render({ preserveFocus = false } = {}) {
     }
     else if(cloudState.liveScope&&page==='reports')view=renderScopedTodayReport(page,state,cloudState.liveScope,cloudState.revision,
       {...reportUI,reportContext:scopeBanner,listPage:scopedReportPages.reports,cancelledPage:scopedReportPages.cancelled});
+    else if(page==='register')view=renderRegisterPage(openWorkOptions);
     else if(page==='cash'){
       const api=cashWorkspaceApi(openWorkOptions);
       view=cloudState.liveScope?renderScopedTodayReport(page,state,cloudState.liveScope,cloudState.revision,api):renderReport(page,state,api);
@@ -1762,7 +1785,7 @@ function render({ preserveFocus = false } = {}) {
     else if (page === 'labor') view = renderLaborReport(state,laborRange,{escape,icon,yen});
     else if (page === 'team-performance') view = renderTeamPerformance(state,{escape,icon,yen,range:teamRange,role:teamRole});
     else view = renderReport(page,state,{...reportUI,...stockUI,summary,quote,
-      canCorrectRegister:currentRole() === 'admin',canAuditRegister:permittedAction('audit-log'),canRecordCash:permittedAction('record-cash'),
+      canCorrectRegister:permittedAction('correct-register-count'),canAuditRegister:permittedAction('audit-log'),canRecordCash:permittedAction('record-cash'),
       reportDate,reportInterval:currentReportInterval(),reportExportError});
     if(page==='analytics'&&currentRole()==='admin')view+=renderSalesForecast(state,{escape,yen});
     if (!cloudState.liveScope&&currentRole() === 'admin' && (page === 'analytics' || page === 'reports')) {
@@ -3151,6 +3174,10 @@ async function loadArchiveLedger({date,kind='tickets',selected=null,after=null,r
   try{
     if(!context.header){context.header=await get({kind:'day',...(context.revision!=null&&{revision:context.revision})});if(!valid())return;if(context.revision!=null&&context.header.revision!==context.revision)throw new Error('集計後に履歴が更新されました。期間集計から再取得してください。');context.revision=context.header.revision;}
     if(active.cashOnly)return;
+    if(active.registerOnly){
+      if(context.header?.kind!=='day'||context.header.date!==context.date||context.header.day?.date!==context.date)throw new Error('指定した営業日の締め記録を取得できません。');
+      return;
+    }
     const result=await get({kind,revision:context.revision,after,...(kind!=='tickets'&&{record:context.selected?.ordinal})});
     if(!valid())return;
     if(result.revision!==context.revision||result.date!==context.date||result.kind!==kind||!Array.isArray(result.records))throw new Error('履歴が更新されました。再取得してください。');
@@ -3322,6 +3349,15 @@ function paintDialog(layoutFileInput) {
   if(modal.type==='archive-history'){
     if(currentRole()!=='admin'){present('締め済み営業日・伝票概要','<p class="notice">店舗管理者の権限が必要です。</p>',null);return;}
     const registerCorrection=permittedAction('archive-register-correct')?scopedRegisterRecord(cloudState.liveScope,state,modal.ledger?.header,cloudState.historyRevision):null;
+    if(modal.registerOnly){
+      const header=modal.ledger?.header;
+      const record=header?.revision===cloudState.historyRevision?header?.day:null;
+      const body=modal.loading?'<p class="notice" role="status">締め履歴を取得しています…</p>'
+        :modal.failed||!record?`<p class="notice" role="alert">${escape(modal.failed||'締め履歴が更新されました。再取得してください。')}</p>`
+          +button('締め履歴を再取得','archive-ledger-reload',{tone:'secondary'})
+        :renderRegisterHistoryRow(record,{escape,yen,button,icon,canCorrect:Boolean(registerCorrection),canAudit:permittedAction('audit-log')},{archived:true});
+      present('締め済み日のレジ残高',body,null,{style:'ops-modal'});return;
+    }
     const cashCorrection=currentArchivedCashView(modal.ledger?.header);
     present(modal.cashOnly?'締め済み日の入出金':'締め済み営業日・伝票概要',renderArchiveHistory(modal,{escape,icon,yen,button,registerCorrection,cashCorrection,receiptOptions:historyReceiptOptions,paymentCorrection:permittedAction('archive-tender-correct')&&!modal.failed?archivedTenderView(state,modal.ledger,cloudState.liveScope,cloudState.historyRevision):null})+(!modal.ledger&&!modal.result?.day?renderOperationalLookup(modal,cloudState.historyReadOnly?null:state,{escape,yen,button,cloud:Boolean(cloudState.store),canShiftWrite:!cloudState.store||(!cloudState.liveScope||cloudState.liveScope.commands.includes('saveShift'))&&cloudState.storage?.scheduleNormalized===true&&!cloudState.historyReadOnly&&cloudState.status==='synced'&&!cloudState.pending,canAttendanceWrite:!cloudState.store||(!cloudState.liveScope||cloudState.liveScope.commands.includes('saveManagedAttendance')||cloudState.liveScope.commands.includes('saveStaffAttendance'))&&cloudState.storage?.attendanceNormalized===true&&!cloudState.historyReadOnly&&cloudState.status==='synced'&&!cloudState.pending,canWrite:!cloudState.store||(!cloudState.liveScope||cloudState.liveScope.commands.includes('savePayrollDraft')||cloudState.liveScope.commands.includes('saveStaffPayrollDraft'))&&cloudState.storage?.relationalNormalized===true&&!cloudState.historyReadOnly&&cloudState.status==='synced'&&!cloudState.pending}):'')+(!modal.ledger&&!modal.result?.day?renderMasterCatalogLookup(modal)+renderConfigRuleLookup(modal)+renderStoreConfigLookup(modal):''),null,{style:'ops-modal'});return;
   }
@@ -4034,7 +4070,7 @@ function paintDialog(layoutFileInput) {
         present('体験クエスト','<p class="form-copy">体験クエストの練習中です。</p>' + button('練習を終了','practice-stop'),null,{style:'ops-modal'});
         return;
       }
-      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('歩合・成績を試す','demo-commission',{glyph:'users'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('付け回しを試す','demo-rotation',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('ボトルキープを試す','demo-bottles',{glyph:'box'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
+      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('レジ締めを試す','demo-register',{glyph:'wallet'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('歩合・成績を試す','demo-commission',{glyph:'users'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('付け回しを試す','demo-rotation',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('ボトルキープを試す','demo-bottles',{glyph:'box'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
         <section aria-labelledby="demo-role-label"><h3 id="demo-role-label">デモの権限</h3><p class="form-copy">現在の権限は${escape(currentRoleLabel())}です。同じデモデータで役割を切り替えて確認できます。</p><div class="ops-actions">${['admin','manager','staff','cast'].map((role) =>
           button(`${cloudLabels[role]}で試す`,'demo-role',{id:role,tone:!currentProfileId()&&role===demoRole?'primary':'secondary'})).join('')}
           ${Object.entries(state.rolePolicy?.custom ?? {}).map(([id,{label}]) => button(`${escape(label)}で試す`,'demo-role',
@@ -4436,7 +4472,7 @@ function paintDialog(layoutFileInput) {
         present('閉店処理','<p class="form-copy">この営業日は締め済みです。</p>',null,{style:'ops-modal'});
         return;
       }
-      if(today&&['sales','tickets','guests','expectedCash','openingCash','cashIn','cashOut','expenses','cash'].some(key=>today[key]===null)){
+      if(!Number.isSafeInteger(totals.expectedCash)||today&&['sales','tickets','guests','openingCash','cashIn','cashOut','expenses','cash'].some(key=>today[key]===null)){
         present('閉店処理','<p class="notice">本営業日の金額の取得を確認できません。店舗の同期を確認してから閉店してください。</p>',null,{style:'ops-modal'});return;
       }
       const canViewAttendance = canOpenPage('attendance') && currentRoleAllows('staffing');
@@ -4444,14 +4480,12 @@ function paintDialog(layoutFileInput) {
         present('閉店処理',`<p class="form-copy">会計または退店が完了していない伝票があります。卓を開いて処理を完了してください。</p><ul class="outstanding">${outstanding.map((row)=>`<li>${button(`${escape(titles(row))} · ${row.status==='paid'?'退店待ち':'未会計'}`,'open-ticket',{glyph:'chevron-right',id:row.id,cls:'btn-block'})}</li>`).join('')}</ul>`,null,{style:'ops-modal'});
         return;
       }
-      if (!modal.closeCountStep) {
-        const attendanceButton = button('勤怠を開く','navigate',{id:'attendance',glyph:'clock',tone:'secondary'});
-        present('閉店処理',renderCloseReview(state,totals,{escape,yen,attendanceVisible:canViewAttendance,attendanceButton}) + offlineNote,
-          'レジ金確認へ進む',{style:'ops-modal cash-dialog'});
-        return;
-      }
+      const attendanceButton = button('勤怠を開く','navigate',{id:'attendance',glyph:'clock',tone:'secondary'});
+      const review = renderCloseReview(state,totals,{escape,yen,icon,attendanceVisible:canViewAttendance,attendanceButton});
       modal.expectedCash = totals.expectedCash;
-      present('閉店処理',renderRegisterClose(totals) + offlineNote,offline ? '閉店の送信待ちを保存' : '閉店を確定',{style:'ops-modal cash-dialog'});
+      present('閉店処理',renderRegisterClose(totals) + offlineNote + review,offline ? '閉店の送信待ちを保存' : '閉店を確定',
+        {style:'ops-modal cash-dialog np-register-dialog'});
+      updateCashCloseDifference(dialog.querySelector('[name=actualCash]'));
       return;
     }
     case 'record-cash':
@@ -4485,7 +4519,7 @@ function paintDialog(layoutFileInput) {
       if(!record||record.date!==modal.closeDate||modal.scopedCloseHeader&&modal.scopedCloseHistoryRevision!==cloudState.historyRevision){present('閉店時の実残高を訂正','<p class="notice">締め済みレジの情報が更新されています。履歴を開き直してください。</p>',null,{style:'ops-modal cash-dialog'});return;}
       modal.expectedCash = record.expectedCash;
       present('閉店時の実残高を訂正',renderRegisterClose({expectedCash:record.expectedCash},record),'訂正を保存',
-        {style:'ops-modal cash-dialog'});
+        {style:'ops-modal cash-dialog np-register-dialog'});
       if (record.cashDenominations) {
         dialog.querySelector('[name=countByDenomination]').checked = true;
         updateCashDenominations();
@@ -4898,15 +4932,21 @@ function renderRegisterClose(totals, archived) {
     ['その他の現金入金',totals.cashIn + totals.recoveries.cash],
     ['出金・経費',-totals.cashOut],
   ];
-  return `${archived ? `<p class="form-copy">営業日 ${escape(archived.date)}</p>` : `<dl class="cash-close-breakdown">${rows.map(([name,amount]) => `<div><dt>${name}</dt><dd>${yen(amount)}</dd></div>`).join('')}</dl>`}
-    <div class="result-bar"><span>レジの理論残高</span><strong>${yen(totals.expectedCash)}</strong></div>
+  const date = archived?.date ?? state.day.date;
+  const breakdown = rows.length ? cashDisclosure('register-breakdown','理論残高の内訳',
+    `<dl class="cash-close-breakdown">${rows.map(([name,amount]) => `<div><dt>${name}</dt><dd>${registerAmount(amount,yen)}</dd></div>`).join('')}</dl>`,{icon}) : '';
+  return `<p class="np-register-note">営業日 <time datetime="${escape(date)}">${escape(date)}</time></p>
+    ${renderRegisterBalances({...archived,expectedCash:totals.expectedCash},{yen},{live:true})}
+    ${label('実際のレジ残高（円）',`<input name="actualCash" type="number" min="0" max="${cashEntryMaximum}" step="1" value="${archived?.actualCash ?? ''}" required inputmode="numeric" placeholder="数えた現金を入力">`)}
     <label class="inline-check"><input name="countByDenomination" type="checkbox" aria-controls="cash-denominations">金種別に数える</label>
     <div id="cash-denominations" class="cash-denominations" hidden>${cashDenominations.map((denomination) =>
       label(`${yen(denomination)}の枚数`,`<input data-cash-denomination="${denomination}" type="number" min="0" max="${Math.floor(cashEntryMaximum / denomination)}" step="1" inputmode="numeric" value="${archived?.cashDenominations?.[denomination] ?? ''}" placeholder="0" disabled>`)).join('')}</div>
-    ${label('実際のレジ残高（円）',`<input name="actualCash" type="number" min="0" max="${cashEntryMaximum}" step="1" value="${archived?.actualCash ?? ''}" required inputmode="numeric" placeholder="数えた現金を入力">`)}
-    <div id="cash-close-difference" class="result-bar" role="status"><span>差額（実残高 − 理論残高）</span><strong>—</strong></div>
-    ${operationReason({title:archived ? '実残高を訂正する理由' : '差額の理由（差額がある場合は必須）',required:Boolean(archived)})}
-    <p class="field-help">${archived?'訂正を保存すると、その営業日の実残高・差額と訂正理由を記録します。当初の締め証跡は残ります。':'閉店を確定すると、内訳と差額が営業日の日報に保存されます。'}</p>`;
+    <details class="np-cash-options" data-register-reason${archived?' open data-required':''}>
+      <summary>締めメモ（任意）${icon('chevron-down',15)}</summary>
+      <div class="np-cash-options-body">${operationReason({title:archived?'実残高を訂正する理由':'締めメモ',required:Boolean(archived)})}</div>
+    </details>
+    ${archived?'<p class="field-help">当初の締め記録を保持し、今回の訂正を履歴に追加します。</p>':''}
+    ${breakdown}`;
 }
 
 function readCashDenominations() {
@@ -4929,14 +4969,23 @@ function updateCashDenominations() {
 }
 
 function updateCashCloseDifference(input) {
-  const row = dialog.querySelector('#cash-close-difference');
-  if (!row) return;
+  const variance = dialog.querySelector('#cash-close-difference');
+  if (!variance) return;
   const actual = input.valueAsNumber;
-  const difference = actual - modal.expectedCash;
-  const valid = input.validity.valid && Number.isFinite(difference);
-  row.querySelector('strong').textContent = valid ? `${difference > 0 ? '+' : ''}${yen(difference)}` : '—';
-  row.classList.toggle('result-warn',valid && difference !== 0);
-  dialog.querySelector('[name=reason]').required = modal.type === 'correct-register-count' || (valid && difference !== 0);
+  const valid = input.validity.valid && Number.isSafeInteger(actual);
+  const difference = valid && Number.isSafeInteger(modal.expectedCash) ? actual-modal.expectedCash : null;
+  dialog.querySelector('[data-register-actual]').textContent = registerAmount(valid?actual:null,yen);
+  variance.querySelector('dd').textContent = registerAmount(difference,yen,{signed:true});
+  const hasVariance = difference !== null && difference !== 0;
+  variance.classList.toggle('np-register-variance',hasVariance);
+  const reason = dialog.querySelector('[data-register-reason]');
+  const requiresReason = modal.type === 'correct-register-count' || hasVariance;
+  reason.toggleAttribute('data-required',requiresReason);
+  if (requiresReason) reason.open = true;
+  const field = reason.querySelector('[name=reason]');
+  field.required = requiresReason;
+  if (modal.type === 'close') reason.querySelector('.field > span').textContent = hasVariance?'差額の理由（必須）':'締めメモ';
+  if (!requiresReason && !field.value.trim()) reason.open = false;
 }
 
 function renderProducts() {
@@ -6126,6 +6175,19 @@ function clickAction(target) {
     if(action==='archive-payroll-range-next'&&(modal.page+1)*25<modal.result.rows.length)modal.page++;
     paintDialog();return;
   }
+  if(action==='archive-register-open'){
+    if(!isReportDate(id)||!cloudState.liveScope?.closedDates.includes(id))return;
+    openDialog('archive-history',{registerOnly:true,liveScope:true});
+    void loadArchiveLedger({date:id,reset:true});
+    return;
+  }
+  if(action==='register-history-clear'||action==='register-history-more'){
+    if(action==='register-history-clear'){registerHistoryDate='';registerHistoryCount=registerHistoryLimit;}
+    else registerHistoryCount+=registerHistoryLimit;
+    render({preserveFocus:true});
+    if(action==='register-history-clear')app.querySelector('[name=registerHistoryDate]')?.focus();
+    return;
+  }
   if(action==='archive-cash-open-day'){
     const date=app.querySelector('[name=cashArchiveDate]')?.value;
     if(!isReportDate(date)||!cloudState.liveScope?.closedDates.includes(date)){
@@ -6196,7 +6258,7 @@ function clickAction(target) {
     if(action==='archive-register-correct'){
       const header=modal.ledger?.header,record=permittedAction(action)&&scopedRegisterRecord(cloudState.liveScope,state,header,cloudState.historyRevision);
       if(!record||modal.failed||modal.ledger.kind!=='tickets'||record.date!==id){toast('締め済みレジの情報が更新されています。履歴を再取得してください。',{error:true});return;}
-      openDialog('correct-register-count',{closeDate:record.date,scopedCloseHeader:structuredClone(header),scopedCloseHistoryRevision:cloudState.historyRevision});return;
+      openDialog('correct-register-count',{closeDate:record.date,scopedCloseHeader:structuredClone(header),scopedCloseHistoryRevision:cloudState.historyRevision,registerOnly:modal.registerOnly});return;
     }
     if(action==='archive-ledger-open'&&result?.day){void loadArchiveLedger({date:result.day.date,reset:true});return;}
     if(action.startsWith('archive-ledger-')&&modal.ledger){
@@ -7140,9 +7202,10 @@ function clickAction(target) {
     return;
   }
   if (['demo','open','seat','close'].includes(action)) {openDialog(action); return;}
-  if (['demo-start','demo-live','demo-cash','demo-reports','demo-commission','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-bottles','demo-customer-insights'].includes(action)) {
+  if (['demo-start','demo-live','demo-cash','demo-register','demo-reports','demo-commission','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-bottles','demo-customer-insights'].includes(action)) {
     const fromOpening = action === 'demo-start';
-    const cashSample = action === 'demo-cash';
+    const registerSample = action === 'demo-register';
+    const cashSample = action === 'demo-cash' || registerSample;
     const reportSample = action === 'demo-reports';
     const commissionSample = action === 'demo-commission';
     const analyticsSample = action === 'demo-analytics';
@@ -7187,7 +7250,7 @@ function clickAction(target) {
     announcedVisitEnds.clear();
     selected = fromOpening || cashSample || reportSample || analyticsSample || customerInsightsSample ? null : 'a1';
     area=null; filter='all'; showHiddenStock=false; mobileDetails=false; rotationSearch=''; rotationLimit=rotationPageSize;
-    reportDate = ''; resetCashView(); resetCommissionView(); customersQuery = ''; bottleSearch=''; bottleLimits={}; customerFilters = {}; customerListPage = 0; customerInsightView = {rank:'',page:0};
+    reportDate = ''; resetCashView(); resetCommissionView(); registerHistoryDate=''; registerHistoryCount=registerHistoryLimit; customersQuery = ''; bottleSearch=''; bottleLimits={}; customerFilters = {}; customerListPage = 0; customerInsightView = {rank:'',page:0};
     analyticsRange = analyticsSample ? {start:getReportDates(sample)[0],end:sample.day.date} : {};
     payrollMonth = ''; payrollCastId = ''; payrollNameQueries = {}; staffPayrollMonth = ''; staffPayrollPersonKey = ''; scopedStaffPages={roster:0,attendance:0};
     teamRange = {}; teamRole = 'all'; shiftDate = ''; shiftMode = 'week';shiftSearch='';shiftRequestsOnly=false;shiftListPage=0;
@@ -7197,7 +7260,7 @@ function clickAction(target) {
     if (!fromOpening) setFloorView('list',getLayoutAreas(state)[0]);
     if(carrySample){payrollMonth=sample.day.date.slice(0,7);payrollCastId='cast2';}
     const laborPage=page==='attendance' ? 'attendance' : 'labor';
-    go(bottleSample?'bottles':commissionSample?'commission':rotationSample?'rotation':carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : shiftSample ? 'shifts' : helpSample || payrollSample ? 'payroll' : reportSample ? 'reports' : cashSample ? 'cash' : 'floor');
+    go(bottleSample?'bottles':commissionSample?'commission':rotationSample?'rotation':carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : shiftSample ? 'shifts' : helpSample || payrollSample ? 'payroll' : reportSample ? 'reports' : registerSample ? 'register' : cashSample ? 'cash' : 'floor');
     if (fromOpening) openDialog('open');
     else if (bookingSample) {
       openFloorQueue();
@@ -7207,7 +7270,7 @@ function clickAction(target) {
       toast(bottleSample?'ボトルキープのサンプルを読み込みました。':rotationSample?'付け回しのサンプルを読み込みました。':carrySample?'前月の返金と給与繰越調整のサンプルを読み込みました。':customerInsightsSample?'顧客分析・ランクのサンプルを読み込みました。':helpSample?'ヘルプ接客30分の承認待ちサンプルを読み込みました。':alertSample?'営業確認のサンプルを読み込みました。':analyticsSample ? '滞在・指名分析のサンプルを読み込みました。' : customerNoticeSample ? '顧客のお知らせのサンプルを読み込みました。' : laborSample ? '役職別の勤怠と人件費のサンプルを読み込みました。' : shiftSample ? '確定シフトと勤務希望のサンプルを読み込みました。' : dutySample ? 'A-01の注文では、勤務中の美月を担当に選べます。' : payrollSample ? '給与と日払いのサンプルを読み込みました。' : billingSample ? 'A-01は約30秒後に自動延長。A-02の自動延長はオフです。'
         : commissionSample ? '歩合のサンプルを読み込みました。'
         : reportSample ? '期間集計のサンプルを読み込みました。'
-        : cashSample ? '入出金と日報のサンプルを読み込みました。' : '営業中のサンプルを読み込みました。');
+        : registerSample ? 'レジ締めのサンプルを読み込みました。' : cashSample ? '入出金と日報のサンプルを読み込みました。' : '営業中のサンプルを読み込みました。');
     }
     return;
   }
@@ -8260,17 +8323,16 @@ function submitDialog(form) {
       const counts = data.has('countByDenomination') ? readCashDenominations() : undefined;
       const actualCash = counts ? getCashCountTotal(counts) : numeric('actualCash');
       if (actualCash === null) throw new Error('金種別の合計金額を確認してください。');
-      commit({type:'correctRegisterCount',date:modal.closeDate,actualCash,reason:value('reason'),
-        ...(counts && {cashDenominations:counts})},'日報の実残高を訂正しました。');
+      const {registerOnly,closeDate}=modal;
+      void commit({type:'correctRegisterCount',date:closeDate,actualCash,reason:value('reason'),
+        ...(counts && {cashDenominations:counts})},'日報の実残高を訂正しました。').then(next=>{
+        if(!next||!registerOnly||dialog.open||!permittedAction('archive-register-open'))return;
+        openDialog('archive-history',{registerOnly:true,liveScope:true});
+        void loadArchiveLedger({date:closeDate,reset:true});
+      });
       break;
     }
     case 'close': {
-      if (!modal.closeCountStep) {
-        modal.closeCountStep = true;
-        paintDialog();
-        dialog.querySelector('[name=actualCash]')?.focus();
-        break;
-      }
       const cashDenominations = data.has('countByDenomination') ? readCashDenominations() : undefined;
       const actualCash = cashDenominations ? getCashCountTotal(cashDenominations) : numeric('actualCash');
       if (actualCash === null) throw new Error('金種別の枚数と合計金額を確認してください。');
@@ -8278,7 +8340,9 @@ function submitDialog(form) {
         '閉店しました。締め結果を日報に保存しました。',()=>{
         selected = null; mobileDetails = false; reportDate = ''; resetCommissionView();
         reportInterval.mode = 'day'; reportExportError = '';
-        page = canOpenPage('reports')?'reports':'floor'; history.replaceState(null, '', `#${page}`);
+        if(page==='register'){registerHistoryDate='';registerHistoryCount=registerHistoryLimit;}
+        page = page==='register'&&canOpenPage('register')?'register':canOpenPage('reports')?'reports':'floor';
+        history.replaceState(null,'',`#${page}`);
       });
       window.scrollTo(0,0);
       break;
@@ -8391,6 +8455,11 @@ function updateWorkspaceSearch(event) {
 app.addEventListener('input',updateWorkspaceSearch);
 app.addEventListener('compositionend',updateWorkspaceSearch);
 app.addEventListener('change',(event)=> {
+  if(page==='register'&&event.target.name==='registerHistoryDate'){
+    registerHistoryDate=isReportDate(event.target.value)?event.target.value:'';
+    registerHistoryCount=registerHistoryLimit;
+    render();app.querySelector('[name=registerHistoryDate]')?.focus({preventScroll:true});return;
+  }
   if(page==='cash'&&event.target.name==='cashFilterKind'){
     const value=event.target.value;
     cashFilters.kind=Object.hasOwn(cashMovementKinds,value)?value:'';
