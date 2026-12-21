@@ -1,5 +1,6 @@
 import {encodeCsv} from './csv-file.mjs';
 import {renderReportOptions,renderReportOverview} from './reports.mjs';
+import {renderInventory} from './inventory-view.mjs';
 import {cashMovementCategoryLabel,cashMovementKinds,getCashMovements,totalCashMovements} from './cash-ledger.mjs';
 
 const salesFields=[['sales','確定売上'],['tickets','会計済み組数'],['guests','会計済み人数']];
@@ -96,16 +97,7 @@ export function renderScopedTodayReport(page,state,scope,revision,api){
 // Quantities and reorder thresholds are live master values. The scoped view
 // deliberately omits lifetime purchase/cost aggregates and past movement rows.
 export function renderScopedInventory(state,scope,revision,api){
-  const {escape,button,yen,query='',lowOnly=false}=api;
-  const format=new Intl.NumberFormat('ja-JP',{maximumFractionDigits:6});
-  const search=query.trim().toLocaleLowerCase('ja-JP');
-  const items=(state.stock??[]).filter(row=>!row.hidden&&typeof row.name==='string'&&(!search||[row.name,row.category,row.barcode].some(text=>typeof text==='string'&&text.toLocaleLowerCase('ja-JP').includes(search)))&&(!lowOnly||Number.isFinite(row.quantity)&&Number.isFinite(row.minimum)&&row.quantity<=row.minimum));
-  const index=Math.max(0,Math.min(Math.max(0,Math.ceil(items.length/30)-1),api.listPage??0)),rows=items.slice(index*30,(index+1)*30);
-  const money=value=>Number.isFinite(value)&&value>=0?yen(value):'—';
-  const qty=value=>Number.isFinite(value)?escape(format.format(value)):'—';
-  const cost=scope.role!=='staff';
-  const intro=`<section class="lr-panel"><div class="lr-panel-head"><h2>現在の在庫残高</h2></div><p class="form-copy">保存版 ${escape(revision)} の在庫・下限値です。仕入れ累計、過去の入出庫履歴、品目設定はこの画面で集計しません。</p><div class="form-grid"><label class="field"><span>品目で絞り込み</span><input type="search" name="stockSearch" value="${escape(query)}"></label><label class="inline-check"><input type="checkbox" name="stockLowOnly"${lowOnly?' checked':''}>下限に達した品目のみ</label></div></section>`;
-  const headers=['品目','現在庫','在庫下限',...(cost?['平均単価']:[]),'操作'];
-  const body=rows.length?table(headers,rows.map(row=>[escape(row.name),`${qty(row.quantity)} ${escape(row.unit??'')}`,`${qty(row.minimum)} ${escape(row.unit??'')}`,...(cost?[money(row.unitCost)]:[]),button('入出庫','stock-adjust',{id:row.id,tone:'quiet'})||'—']),api):'<p class="notice">条件に一致する品目がありません。</p>';
-  return `<div class="lr-view">${intro}${panel('在庫品目',body+`<p class="form-hint">${items.length}件</p><div class="actions">${index?button('前の30件','scope-report-prev',{tone:'quiet',id:index-1}):''}${(index+1)*30<items.length?button('次の30件','scope-report-next',{tone:'quiet',id:index+1}):''}</div>`)}</div>`;
+  const stockContext = `<p class="form-hint">保存版 ${api.escape(revision)} の在庫残高・下限値です。</p>`;
+  return renderInventory(state.stock,{...api,scoped:true,canViewStockCost:scope.role!=='staff',
+    stockExtras:(api.stockExtras ?? '')+stockContext});
 }

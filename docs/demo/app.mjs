@@ -209,6 +209,7 @@ let demoPractice = null;
 const castNoticesSeen = new Map();
 let state = loadState();
 let stockSearch = '';
+let stockCategory = '';
 let stockBarcodeExact = false;
 let activeBarcodeScan;
 let stockLowOnly = false;
@@ -928,13 +929,13 @@ function renderTop() {
     cashReportInterval.mode === 'day' && (!cashReportInterval.date || cashReportInterval.date === state.day.date));
   const date = prettyDate.format(new Date(`${state.day.date}T12:00:00+09:00`));
   return `<div class="workspace-top"><div class="workspace-top-leading">${renderWorkspaceMenuTrigger()}<div class="open-meta"><span class="workspace-store">${icon('store',15)}<span class="store-label">${escape(cloudState.store?.name ?? '銀座店')}</span><span class="mobile-wordmark"><img src="np-pos.svg" width="20" height="20" alt="">NP POS</span></span><span class="meta-sep"></span><span class="business-date">${icon('calendar',15)}<span>${date} 営業日</span></span></div></div><div class="workspace-time"><span class="live ${isOpen ? '' : 'closed'}"><span class="dot"></span>${isOpen ? '営業中' : '営業時間外'}</span><span class="meta-sep"></span><time id="workspace-time">${dateTime.format(Date.now())}</time><span>JST</span></div></div>
-    <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div>${['reports','tickets'].includes(page) ? '' : `<div class="actions">
+    <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div>${['reports','tickets','stock'].includes(page) ? '' : `<div class="actions">
     ${page === 'floor' ? renderFloorActions(isOpen) : ''}
     ${isOpen && activeCashReport ? button('閉店処理','close',{glyph:'checkout'}) : ''}
     ${page==='commission'?button('期間別歩合','commission-campaigns',{glyph:'settings'}):''}
     ${page==='cash'&&!cloudState.liveScope?button('締め済み期間集計','archive-open-period',{glyph:'calendar'}):''}
     ${page==='cash'?button('決済明細照合','merchant-open',{glyph:'wallet'}):''}
-    ${page === 'stock' ? button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'}) + button('発注・仕入先','procurement',{glyph:'box'}) + button('品目設定', 'stock-settings', { glyph: 'settings' }) : ''}${demoPractice || page==='floor' ? '' : renderCloudEntry(cloudModel(), {escape, icon})}</div>`}</header>`;
+    ${demoPractice || page==='floor' ? '' : renderCloudEntry(cloudModel(), {escape, icon})}</div>`}</header>`;
 }
 
 function renderFloorActions(isOpen) {
@@ -1387,6 +1388,37 @@ function operationLinks() {
       data:page === key ? 'aria-current="page"' : ''})).join('');
 }
 
+function syncStockAdjustment() {
+  const kind=dialog.querySelector('[name=stockAdjustmentMode]').value;
+  const purchase=kind === 'purchase';
+  const adjust=kind === 'adjust';
+  const quantity=dialog.querySelector('[name=quantity]');
+  quantity.min=adjust ? '-1000000' : '0.000001';
+  quantity.closest('label').querySelector('span').textContent=`${adjust ? '数量の増減' : purchase ? '入庫数量' : '出庫数量'}（${quantity.dataset.stockUnit}）`;
+  dialog.querySelector('[data-stock-purchase]').hidden=!purchase;
+  dialog.querySelector('[name=purchaseUnitCost]').disabled=!purchase;
+  const payment=dialog.querySelector('[name=stockCashPayment]');
+  if (payment) {
+    payment.disabled=!purchase;
+    const fields=dialog.querySelector('#stock-cash-fields');
+    fields.hidden=fields.disabled=payment.disabled || !payment.checked;
+  }
+}
+
+function inventoryUI(previousWorkspace) {
+  const management=button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'})
+    + button('発注・仕入先','procurement',{glyph:'box'})
+    + button('品目設定','stock-settings',{glyph:'settings'});
+  const approvals=cloudState.liveScope ? '' : renderStocktakeApprovals(state,{escape,button,actor:refundActor(),
+    demo:!cloudState.store&&!demoPractice,canReview:permittedAction('stocktake-review'),
+    canSettings:permittedAction('stocktake-settings')});
+  return {escape,icon,yen,button,stockSearch,stockCategory,stockBarcodeExact,stockLowOnly,stockHistoryId,stockHistoryLimit,showHiddenStock,
+    canAdjustStock:permittedAction('stock-adjust'),canStocktake:permittedAction('stocktake'),listPage:scopedReportPages.stock,
+    stockOptionsOpen:previousWorkspace?.querySelector('[data-stock-options]')?.open,
+    openStockItems:new Set([...previousWorkspace?.querySelectorAll('[data-stock-item-options][open]') ?? []].map((row)=>row.dataset.stockItemOptions)),
+    stockExtras:(management ? `<div class="ops-tools">${management}</div>` : '')+approvals};
+}
+
 function ticketHistoryUI() {
   const scope = cloudState.liveScope;
   return {escape,icon,yen,button,role:currentRole(),workspaceId:cloudState.store?.id,scoped:Boolean(scope),
@@ -1477,7 +1509,7 @@ function render({ preserveFocus = false } = {}) {
   const focusId = focused?.dataset.id;
   const focusProduct=focused?.dataset.product;
   const focusDock=Boolean(focused?.closest('.detail-dock'));
-  const searchFocus = focused?.name === 'customerSearch'
+  const searchFocus = ['customerSearch','stockSearch'].includes(focused?.name)
     ? { name:focused.name, start:focused.selectionStart, end:focused.selectionEnd } : null;
   const now=Date.now();
   const floorLookup=page==='floor'?createFloorLookup(state,now):null;
@@ -1492,7 +1524,7 @@ function render({ preserveFocus = false } = {}) {
   const scopeBanner=cloudState.liveScope?`<section class="panel" aria-label="営業限定モード"><h3>営業限定モード（履歴は分割取得）</h3><p>営業に必要な最新データを取得しています。対応操作はオンラインで確定できます。締め済み履歴は保持されています。${cloudState.liveScope.omittedFields?.includes('masters.active-extra')?' 有効マスターの追加詳細はID別に取得します。':''}${cloudState.liveScope.omittedFields?.includes('settings.legacy-details')?' 共通設定の旧拡張項目は個別閲覧から確認できます。':''}${cloudState.liveScope.omittedFields?.includes('settings.rule-history')?' 料金・歩合は適用中の設定だけを取得します。以前の版と予約の取消は、料金・歩合設定の個別閲覧をご利用ください。':''}${cloudState.liveScope.omittedFields?.includes('movements')?' 入出庫履歴も独立台帳に保存し、必要なページだけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('cashMovements.history')?' 入出金履歴は営業日単位で取得しています。':''}${cloudState.liveScope.omittedFields?.includes('attendance.history')?' 勤怠は直近・未退勤・確認待ちのみ表示し、履歴の検索と訂正・対象月の給与試算は業務台帳の個別閲覧から行います。':''}${cloudState.liveScope.omittedFields?.includes('masters.archived-details')?' 退役マスターの詳細は対象IDごとに取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.active-details')?' 利用中の卓一覧は要約表示し、選択した伝票の明細だけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.completed-history')?' 退店済み伝票は全件取得せず、売上・決済・レジ残高を独立集計しています。管理者は業務台帳の「本日完了伝票一覧」から明細を選択できます。':''}${cloudState.liveScope.omittedFields?.includes('tickets.closed-cache')?' 締め済みの大容量伝票を別保存しています。履歴から個別に確認でき、開店すると通常営業を再開できます。閉店伝票の一括取得が必要な変更は制限しています。':''}${cloudState.liveScope.omittedFields?.includes('work-schedule.history')?' 日別勤務集計と過去・将来のシフトは業務台帳で対象日を指定して取得できます。':''}${cloudState.liveScope.omittedFields?.includes('payroll.records.history')?' 給与履歴は全件取得せず、締め済み履歴の「業務台帳の個別閲覧」から対象者・月の閲覧と下書き・確定ができます。一部の履歴全量を必要とする操作は制限されます。':''}</p>
     ${cloudState.status==='synced'?'<p class="form-hint">端末PINを設定すると、通信断の際に通常注文を送信待ちとして保持できます。</p>':`<p class="notice" role="status">表示は最後に取得した保存版です。${cloudState.scopedOfflineReady&&navigator.onLine===false?'通常注文のみ送信待ちに保存できます。売上・在庫・会計の確定は再接続後です。':'同期が完了するまで営業操作はできません。'}</p>`}
     ${cloudState.coldOffline?'':`<div class="actions">${page==='floor'&&canOpenPage('reports')?button('本営業日の日報','navigate',{id:'reports',glyph:'chart',tone:'primary'}):''}${button('締め済み履歴を分割表示','archive-open',{glyph:'history'})}${page==='floor'?button('締め済み期間集計','archive-open-period',{glyph:'calendar',tone:'primary'}):''}${currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.liveScope?.omittedFields?.includes('payroll.records.history')?button('日付指定の給与集計','archive-payroll-range-open',{glyph:'calendar'}):''}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'})}</div>`}</section>`:'';
-  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + (['reports','tickets'].includes(page) ? '' : scopeBanner) + offlineRestartNotice();
+  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + (['reports','tickets','stock'].includes(page) ? '' : scopeBanner) + offlineRestartNotice();
   let floorNotices = [];
   let visitEndNotices = [];
   const historyUI = page === 'tickets' && hasWorkspace() ? ticketHistoryUI() : null;
@@ -1521,6 +1553,7 @@ function render({ preserveFocus = false } = {}) {
     const reportUI = {button,icon,escape,yen,canOpenCash:canOpenPage('cash'),
       reportOptionsOpen:app.querySelector('[data-report-options]')?.open,
       reportExtras:reportExtras ? `<div class="ops-tools">${reportExtras}</div>` : ''};
+    const stockUI = page === 'stock' ? inventoryUI(previousWorkspace) : null;
     let view;
     const laborReport = page === 'analytics' && currentRole() === 'admin' ? getLaborReport(state,analyticsRange) : null;
     if (page === 'floor') {
@@ -1531,7 +1564,7 @@ function render({ preserveFocus = false } = {}) {
       view = renderFloor(floorNotices,visitEndNotices,now,floorLookup,amountBreakdownOpen);
     }
     else if(cloudState.liveScope&&['reports','cash'].includes(page))view=renderScopedTodayReport(page,state,cloudState.liveScope,cloudState.revision,{...reportUI,reportContext:scopeBanner,listPage:scopedReportPages[page],cancelledPage:scopedReportPages.cancelled,canEditCash:row=>scopedEditableCash(state,row.id)});
-    else if(cloudState.liveScope&&page==='stock')view=renderScopedInventory(state,cloudState.liveScope,cloudState.revision,{escape,yen,button,query:stockSearch,lowOnly:stockLowOnly,listPage:scopedReportPages.stock});
+    else if(cloudState.liveScope&&page==='stock')view=renderScopedInventory(state,cloudState.liveScope,cloudState.revision,stockUI);
     else if(page==='customers'&&cloudState.liveScope)view=customerUI.renderScopedCustomers(customerWorkspaceState(),{...customerUIApi(),query:customersQuery,listPage:scopedCustomerPage});
     else if (page === 'customers') view = customerUI.renderCustomers(customerWorkspaceState(),
       {...customerUIApi(),query:customersQuery,filter:customerFilters});
@@ -1566,19 +1599,18 @@ function render({ preserveFocus = false } = {}) {
       + renderCastAttendance(state,listCastAttendance(state),{escape,icon,yen,canEdit:permittedAction('attendance-editor')});
     else if (page === 'labor') view = renderLaborReport(state,laborRange,{escape,icon,yen});
     else if (page === 'team-performance') view = renderTeamPerformance(state,{escape,icon,yen,range:teamRange,role:teamRole});
-    else view = renderReport(page,state,{...reportUI,summary,quote,showHiddenStock,canAdjustStock:permittedAction('stock-adjust'),
+    else view = renderReport(page,state,{...reportUI,...stockUI,summary,quote,
       canCorrectRegister:currentRole() === 'admin',canAuditRegister:permittedAction('audit-log'),canRecordCash:permittedAction('record-cash'),
       canEditCash:(item) => permittedAction('edit-cash-movement') && Boolean(editableCashMovement(state,item.id))
         && (currentRole() === 'admin' || (state.day.date === item.date && state.day.status === 'open')),
-      reportDate,commissionCast,commissionPeriod,canViewCommissionCost:currentRoleAllows('inventory'),reportInterval:currentReportInterval(),cashReportInterval,reportExportError,stockSearch,stockBarcodeExact,stockLowOnly,stockHistoryId,stockHistoryLimit});
-    if(page==='stock'&&!cloudState.liveScope)view=renderStocktakeApprovals(state,{escape,button,actor:refundActor(),demo:!cloudState.store&&!demoPractice,canReview:permittedAction('stocktake-review'),canSettings:permittedAction('stocktake-settings')})+view;
+      reportDate,commissionCast,commissionPeriod,canViewCommissionCost:currentRoleAllows('inventory'),reportInterval:currentReportInterval(),cashReportInterval,reportExportError});
     if(page==='analytics'&&currentRole()==='admin')view+=renderSalesForecast(state,{escape,yen});
     if (!cloudState.liveScope&&currentRole() === 'admin' && (page === 'analytics' || page === 'reports')) {
       const filters = page === 'analytics' ? analyticsRange : getReportPeriod(state,currentReportInterval());
       if (page === 'analytics' || filters.valid) view += renderLaborHighlights(state,filters,{escape,icon,yen,report:laborReport});
     }
     const practice = demoPractice ? renderPracticeProgress(getPracticeStatus(state),{button,escape,icon}) : '';
-    content = renderTop() + banner + practice + renderOperationsNav() + view + (page === 'tickets' ? scopeBanner : '');
+    content = renderTop() + banner + practice + renderOperationsNav() + view + (['tickets','stock'].includes(page) ? scopeBanner : '');
   }
   app.innerHTML = `<div class="shell">${renderSide()}<main class="workspace" id="workspace" data-page="${escape(page)}" tabindex="-1">${content}</main></div>`;
   fitDetailViewport();
@@ -1735,7 +1767,7 @@ function cloudUpdated(next) {
   if (contextChanged) {
     scopedReportPages={reports:0,cash:0,stock:0};
     activeBarcodeScan?.close();
-    stockSearch = ''; stockBarcodeExact = false;stockHistoryId='';stockHistoryLimit=50;
+    stockSearch = ''; stockCategory = ''; stockBarcodeExact = false;stockLowOnly=false;stockHistoryId='';stockHistoryLimit=50;
     announcedAutoExtensions.clear();
     announcedVisitEnds.clear();
     cloudMembers = {members: [], invites: []};
@@ -2180,7 +2212,9 @@ async function scanStockBarcode(action) {
     } else if (page === 'stock' && canOpenPage('stock')) {
       stockSearch = value;
       stockBarcodeExact = true;
+      stockCategory = '';
       stockLowOnly = false;
+      scopedReportPages.stock = 0;
       if (state.stock.some(({barcode,hidden}) => hidden && barcode?.toLowerCase() === value.toLowerCase())) showHiddenStock = true;
       render();
       app.querySelector('[name=stockSearch]')?.focus({preventScroll:true});
@@ -4199,13 +4233,14 @@ function paintDialog(layoutFileInput) {
       present('在庫の入出庫',`<p class="form-copy">${escape(stock.name)} · 現在庫 <strong>${number.format(stock.quantity)} ${unit}</strong></p>
         <div class="form-grid">${label('入出庫の種類', `<select name="stockAdjustmentMode">
           <option value="purchase">仕入れ・入庫</option><option value="loss">廃棄・破損（ロス）</option>
-          <option value="usage">店舗消費</option><option value="adjust">その他の数量調整</option></select>`)}
+          <option value="usage"${modal.stockMode === 'usage' ? ' selected' : ''}>店舗消費</option><option value="adjust">その他の数量調整</option></select>`)}
         ${label(`入庫数量（${unit}）`, `<input name="quantity" type="number" min="0.000001" max="1000000" step="0.000001" inputmode="decimal" data-stock-unit="${unit}" required>`)}
         </div><div data-stock-purchase>${label(`今回の仕入単価（円 / ${unit}）`,
           `<input name="purchaseUnitCost" type="number" min="0" max="100000000" step="0.000001" inputmode="decimal" value="${cost}" required>`,
           'この単価で入庫し、在庫の平均原価を更新します。')}
           <label class="inline-check"><input type="checkbox" name="adoptStockUnitCost">この単価を次回の参考単価にする</label>${cashFields}</div>
         ${operationReason()}`,'入出庫を記録',{style:'ops-modal'});
+      syncStockAdjustment();
       return;
     }
     case 'stocktake-settings':
@@ -5434,7 +5469,7 @@ function modalFromAction(target) {
   if (action === 'settle') openSettlement(id);
   if (action === 'stock-adjust' || action === 'stocktake') {
     const stock = state.stock.find((item) => item.id === id);
-    if (stock) openDialog(action,{stockId:id,bookQuantity:stock.quantity,...(action==='stocktake'&&stocktakeApprovalEnabled(state)&&{stocktakeBasis:stocktakeBasis(state,id)})});
+    if (stock) openDialog(action,{stockId:id,stockMode:target.dataset.stockMode,bookQuantity:stock.quantity,...(action==='stocktake'&&stocktakeApprovalEnabled(state)&&{stocktakeBasis:stocktakeBasis(state,id)})});
   }
   if (action === 'cancel-line') openDialog(action,{ticketId:target.dataset.ticket,lineId:id});
 }
@@ -6443,6 +6478,7 @@ function clickAction(target) {
   if (action === 'filter') { filter=id; render({preserveFocus:true}); return; }
   if (action === 'toggle-hidden-stock') {
     showHiddenStock = !showHiddenStock;
+    scopedReportPages.stock = 0;
     render({ preserveFocus: true });
     return;
   }
@@ -7591,16 +7627,18 @@ workspaceMenu.addEventListener('close',()=> {
   }
   workspaceMenu.replaceChildren(); workspaceMenuContent = '';
 });
-function updateCustomerPageSearch(event) {
+function updateWorkspaceSearch(event) {
   if (event.isComposing) return;
   const {name,value} = event.target;
   if (name === 'customerSearch' && customersQuery !== value) {customersQuery = value;scopedCustomerPage=0;}
-  else return;
+  else if (page === 'stock' && name === 'stockSearch' && (stockSearch !== value || stockBarcodeExact)) {
+    stockSearch = value;stockBarcodeExact=false;scopedReportPages.stock=0;
+  } else return;
   render({preserveFocus:true});
 }
 
-app.addEventListener('input',updateCustomerPageSearch);
-app.addEventListener('compositionend',updateCustomerPageSearch);
+app.addEventListener('input',updateWorkspaceSearch);
+app.addEventListener('compositionend',updateWorkspaceSearch);
 app.addEventListener('change',(event)=> {
   if(page==='payroll'&&event.target.matches('[data-payroll-month],[data-payroll-cast]')){
     const field=event.target.matches('[data-payroll-month]')?'month':'cast';
@@ -7617,10 +7655,10 @@ app.addEventListener('change',(event)=> {
     app.querySelector(`[data-staff-payroll-${field}]`)?.focus({preventScroll:true});
     return;
   }
-  if (page === 'stock' && ['stockSearch','stockLowOnly','stockHistoryId'].includes(event.target.name)) {
-    if(cloudState.liveScope)scopedReportPages.stock=0;
+  if (page === 'stock' && ['stockCategory','stockLowOnly','stockHistoryId'].includes(event.target.name)) {
+    if(event.target.name !== 'stockHistoryId')scopedReportPages.stock=0;
     const {name,value,checked} = event.target;
-    if (name === 'stockSearch') { stockSearch = value; stockBarcodeExact = false; }
+    if (name === 'stockCategory') stockCategory = value;
     if (name === 'stockLowOnly') stockLowOnly = checked;
     if (name === 'stockHistoryId'){stockHistoryId=value;stockHistoryLimit=50;}
     render();
@@ -7814,24 +7852,7 @@ dialog.addEventListener('change', (event) => {
     dialog.querySelector('[name=csvMode]')?.focus();
     return;
   }
-  if (modal?.type === 'stock-adjust' && event.target.name === 'stockAdjustmentMode') {
-    const kind = event.target.value;
-    const purchase = kind === 'purchase';
-    const adjust = kind === 'adjust';
-    const quantity = dialog.querySelector('[name=quantity]');
-    quantity.min = adjust ? '-1000000' : '0.000001';
-    quantity.closest('label').querySelector('span').textContent = `${adjust ? '数量の増減' : purchase ? '入庫数量' : '出庫数量'}（${quantity.dataset.stockUnit}）`;
-    dialog.querySelector('[data-stock-purchase]').hidden = !purchase;
-    dialog.querySelector('[name=purchaseUnitCost]').disabled = !purchase;
-  }
-  if (modal?.type === 'stock-adjust' && ['stockAdjustmentMode','stockCashPayment'].includes(event.target.name)) {
-    const payment = dialog.querySelector('[name=stockCashPayment]');
-    if (payment) {
-      payment.disabled = dialog.querySelector('[name=stockAdjustmentMode]').value !== 'purchase';
-      const fields = dialog.querySelector('#stock-cash-fields');
-      fields.hidden = fields.disabled = payment.disabled || !payment.checked;
-    }
-  }
+  if (modal?.type === 'stock-adjust' && ['stockAdjustmentMode','stockCashPayment'].includes(event.target.name)) syncStockAdjustment();
   if (['payroll-settings','payroll-template-editor'].includes(modal?.type) && event.target.name === 'payrollRuleBasis') {
     const group = dialog.querySelector('[data-payroll-rules]');
     const index = [...group.querySelectorAll('[name=payrollRuleBasis]')].indexOf(event.target);

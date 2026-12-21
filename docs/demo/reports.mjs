@@ -8,7 +8,7 @@ import { getCommissionReport } from './commission-report.mjs';
 import { operationBusinessDate, registerCutoff } from './register-config.mjs';
 import { getInventoryCostSummary, purchaseCancellationBlocker } from './inventory-operations.mjs';
 import { getReportDay, getReportPeriod } from './report-period.mjs';
-import { barcodeScannerAvailable } from './barcode-scanner.mjs';
+import { renderInventory, stockNumber, stockValuation } from './inventory-view.mjs';
 
 const formatDay = new Intl.DateTimeFormat('ja-JP', {
   month: 'short', day: 'numeric', weekday: 'short', timeZone: 'Asia/Tokyo',
@@ -21,7 +21,6 @@ const movementTime = new Intl.DateTimeFormat('ja-JP', {
 });
 const number = new Intl.NumberFormat('ja-JP', {maximumFractionDigits: 3});
 const commissionQuantity = new Intl.NumberFormat('ja-JP', {maximumFractionDigits: 4});
-const stockNumber = new Intl.NumberFormat('ja-JP', {maximumFractionDigits: 6});
 const asNumber = (value) => Number(value) || 0;
 const byId = (items) => new Map(items.map((item) => [item.id, item]));
 const total = (items, field) => items.reduce((sum, item) => sum + asNumber(item[field]), 0);
@@ -182,34 +181,9 @@ function renderCommission(state, api) {
 }
 
 function renderStock(state, api) {
-  const {yen, escape, icon, showHiddenStock = false, canAdjustStock = true} = api;
+  const {yen, escape, canAdjustStock = true} = api;
   const names = byId([...(state.archivedStock ?? []), ...state.stock]);
   const tickets = byId(state.tickets);
-  const low = state.stock.filter(({quantity, minimum}) => quantity <= minimum);
-  const valuation = (item) => item.value ?? item.quantity * asNumber(item.unitCost);
-  const shown = state.stock.filter((item) => item.hidden !== true);
-  const hiddenCount = state.stock.length - shown.length;
-  const query = (api.stockSearch ?? '').trim().normalize('NFKC').toLowerCase();
-  const rows = (showHiddenStock ? state.stock : shown).filter((item) => (!api.stockLowOnly || item.quantity <= item.minimum)
-    && (api.stockBarcodeExact
-      ? item.barcode?.toLowerCase() === query
-      : [item.name,item.itemCode,item.barcode].some((value) => String(value ?? '').normalize('NFKC').toLowerCase().includes(query)))).map((item) => {
-    const isLow = item.quantity <= item.minimum;
-    const status = item.quantity === 0 ? '在庫なし' : isLow ? '残りわずか' : '在庫あり';
-    const restockCost = stockNumber.format(item.defaultUnitCost ?? item.unitCost);
-    const unit = escape(item.unit);
-    const reorder = item.maximum == null ? '' : `<small class="lr-row-note">発注目安 ${stockNumber.format(Math.max(0,item.maximum - item.quantity))}${unit}</small>`;
-    return `<tr><td><span class="lr-stock-name"><strong>${escape(item.name)}</strong>${item.hidden ? '<span class="lr-badge">非表示</span>' : ''}</span>
-      ${item.itemCode || item.barcode ? `<small class="lr-row-note">${escape([item.itemCode,item.barcode].filter(Boolean).join(' ／ '))}</small>` : ''}</td><td class="lr-numeric"><span class="lr-mobile-label" aria-hidden="true">現在庫</span><strong>${stockNumber.format(item.quantity)}</strong><span class="lr-unit"> ${unit}</span>${reorder}</td>
-      <td class="lr-numeric lr-muted"><span class="lr-mobile-label" aria-hidden="true">下限</span>${stockNumber.format(item.minimum)} ${unit}</td>
-      <td class="lr-numeric"><span class="lr-mobile-label" aria-hidden="true">仕入原価</span>¥${restockCost}<span class="lr-unit"> / ${unit}</span></td>
-      <td class="lr-numeric"><span class="lr-mobile-label" aria-hidden="true">評価額</span>${yen(Math.round(valuation(item)))}</td>
-      <td><span class="lr-badge${isLow ? ' lr-badge-warning' : ''}">${status}</span></td>
-      ${canAdjustStock ? `<td><div class="lr-stock-actions">
-        <button class="lr-link" type="button" data-action="stock-adjust" data-id="${escape(item.id)}" aria-label="${escape(item.name)}の入出庫">${icon('plus', 15)}入出庫</button>
-        <button class="lr-link" type="button" data-action="stocktake" data-id="${escape(item.id)}" aria-label="${escape(item.name)}の棚卸">棚卸</button>
-        </div></td>` : ''}</tr>`;
-  });
   const movements = (state.movements || []).filter(({stockId}) => !api.stockHistoryId || api.stockHistoryId === stockId)
     .sort((a, b) => asNumber(b.at) - asNumber(a.at));
   const visibleMovements=movements.slice(0,api.stockHistoryLimit??50),wanted=new Set(visibleMovements.map(row=>row.ticketId).filter(Boolean));
@@ -237,29 +211,17 @@ function renderStock(state, api) {
       <td>${receipt}${canAdjustStock && entry.kind === 'purchase' && !purchaseCancellationBlocker(state,entry)
         ? `<button type="button" class="lr-link" data-action="stock-cancel-purchase" data-id="${escape(entry.id)}">入庫を取消</button>` : ''}</td></tr>`;
   });
-  const stockValue = state.stock.reduce((sum, item) => sum + valuation(item), 0);
-  const visibility = hiddenCount ? `<button type="button" class="btn lr-stock-filter" data-action="toggle-hidden-stock"
-    aria-pressed="${showHiddenStock}" aria-label="非表示を含む">${icon('filter', 15)}非表示を含む${panelCount(hiddenCount, '件')}</button>` : '';
-  const control = `<div class="ops-actions"><label class="field"><span>品目検索</span><input name="stockSearch" type="search" value="${escape(api.stockSearch ?? '')}" placeholder="品目名・コード・バーコード"></label>
-    ${barcodeScannerAvailable() ? '<button type="button" class="btn btn-secondary" data-action="stock-barcode-search">カメラでバーコードを読む</button>' : ''}
-    <label class="inline-check"><input name="stockLowOnly" type="checkbox"${api.stockLowOnly ? ' checked' : ''}>在庫不足のみ</label>${visibility}</div>`;
   const historyPicker = `<label class="field"><span>品目別の履歴</span><select name="stockHistoryId"><option value="">すべて</option>
     ${[...names.values()].map(({id,name}) => `<option value="${escape(id)}"${id === api.stockHistoryId ? ' selected' : ''}>${escape(name)}</option>`).join('')}</select></label>`;
   const cutoff = registerCutoff(state);
   const costs = getInventoryCostSummary(state.movements,operationBusinessDate(state).slice(0,7),(at)=>businessDate(at,cutoff));
-  const balanceColumns = ['品目', '現在庫', '下限', '仕入原価', '評価額', '在庫状態'];
-  if (canAdjustStock) balanceColumns.push('操作');
-  const balance = rows.length ? table(api, balanceColumns, rows, 'lr-stock-table')
-    : query ? empty(api,'search','検索条件に一致する品目がありません','品目名・コード・バーコードを確認してください。')
-      : empty(api, 'box', hiddenCount ? '表示中の在庫品目はありません' : '在庫品目がありません',
-        hiddenCount ? '「非表示を含む」で品目を確認できます。' : '「品目設定」から品目を追加できます。');
-  return `<div class="lr-view"><div class="lr-stats">
-    ${stat(api, 'box', '管理品目', `${state.stock.length}<small> 品目</small>`)}
-    ${stat(api, 'alert', '下限に達した品目', `${low.length}<small> 品目</small>`, low.length ? 'warning' : '')}
+  const stockValue = state.stock.reduce((sum,item)=>sum+stockValuation(item),0);
+  const metrics = `<div class="lr-stats">
     ${stat(api, 'wallet', '現在庫評価額', yen(Math.round(stockValue)), 'accent')}
     ${stat(api,'box','今月の消費原価',yen(Math.round(costs.consumption)))}
     ${stat(api,'alert','今月のロス原価',yen(Math.round(costs.losses)))}
-    </div>${panel('在庫残高', balance, control)}
+    </div>`;
+  return `<div class="lr-view">${renderInventory(state.stock,{...api,stockExtras:(api.stockExtras ?? '') + metrics})}
     ${panel('在庫の入出庫履歴', movementRows.length ? table(api, ['時刻', '品目', '種別', '増減', '伝票'], movementRows, 'lr-stock-history')+(movementRows.length<movements.length?'<div class="actions"><button type="button" class="btn btn-secondary" data-action="stock-history-more">さらに50件表示</button></div>':'')
       : empty(api, 'history', '入出庫の記録はまだありません', '在庫連動のメニューを注文すると、出庫がここに表示されます。'), historyPicker + panelCount(movements.length, '件'))}</div>`;
 }
