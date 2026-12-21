@@ -1,3 +1,4 @@
+import { renderPayrollSelection, workOptions } from './work-pay-ui.mjs';
 import { renderHelpCompensation } from './help-compensation-ui.mjs';
 import { getDailyPayLimit, getPayrollDailyPays, getPayrollDraft, getPayrollRates, getPayrollSettings,
   getPayrollTemplateAssignment, getPayrollTemplates, isPayrollMonth, MissingPayrollRateError, previewPayroll } from './payroll.mjs';
@@ -94,15 +95,14 @@ export function renderPayroll(state, api) {
   const {escape,icon,yen} = api;
   const selection = getPayrollPageSelection(state,api.month,api.castId);
   const {month,castId,list} = selection;
-  const filters = `<section class="lr-period-tools" aria-label="給与の対象"><div class="lr-period-controls"><div class="lr-period-dates">
-    <label class="lr-period-field"><span>給与月</span><input type="month" data-payroll-month value="${escape(month)}" required></label>
-    <label class="lr-period-field"><span>キャスト</span><select data-payroll-cast>${list.map((person) =>
-      `<option value="${escape(person.id)}"${person.id === castId ? ' selected' : ''}>${escape(person.name)}${person.enabled === false ? '（非表示）' : ''}</option>`).join('')}</select></label></div></div>
-    <div class="lr-period-exports">${button('給与設定','payroll-settings',icon,'settings')}${button('確定給与の繰越設定','payroll-carry-setting',icon,'settings')}${button('計算テンプレート','payroll-templates',icon,'ticket')}
-      ${button('給与の個人別変数','payroll-variables',icon,'settings')}
-      ${button('日付指定で集計','payroll-range',icon,'calendar')}${button('確定明細を一括出力','payroll-batch',icon,'printer')}
-      ${button('勤怠項目','payroll-attendance-items',icon,'clock')}${castId ? button('時給を登録','payroll-rate',icon,'wallet')
-        + button('従業員台帳','payroll-employee',icon,'user') : ''}</div></section>`;
+  const control=(label,action,glyph)=>api.button ? api.button(label,action,{glyph}) : button(label,action,icon,glyph);
+  const settings=control('給与設定','payroll-settings','settings')+control('確定給与の繰越設定','payroll-carry-setting','settings')
+    +control('計算テンプレート','payroll-templates','ticket')+control('給与の個人別変数','payroll-variables','settings')
+    +control('確定明細を一括出力','payroll-batch','printer')+control('勤怠項目','payroll-attendance-items','clock')
+    +(castId ? control('時給を登録','payroll-rate','wallet')+control('従業員台帳','payroll-employee','user') : '');
+  const filters=renderPayrollSelection({month,selected:castId,people:list,
+    periodAction:control('日付指定で集計','payroll-range','calendar')},api)
+    +workOptions(settings ? `<div class="ops-actions">${settings}</div>` : '',api,'cast-payroll','給与のその他');
   if (!castId) return `<div class="lr-view">${filters}<p class="notice">給与を計算するキャストを店舗設定で登録してください。</p></div>`;
   const record = getPayrollDraft(state,month,castId);
   const finalized = record?.status === 'final';
@@ -517,15 +517,15 @@ export function renderScopedCastPayroll(state,api){
   const record=getPayrollDraft(state,month,castId);
   const final=record?.status==='final';
   const pay=final?record.snapshot:api.result?.pay;
-  const filters=`<section class="lr-period-tools" aria-label="給与の対象"><div class="lr-period-controls"><div class="lr-period-dates">
-    <label class="lr-period-field"><span>給与月</span><input type="month" data-payroll-month max="${escape(state.day.date.slice(0,7))}" value="${escape(month)}" required></label>
-    <label class="lr-period-field"><span>キャスト</span><select data-payroll-cast>${list.map(person=>
-      `<option value="${escape(person.id)}"${person.id===castId?' selected':''}>${escape(person.name)}${person.enabled===false?'（非表示）':''}</option>`).join('')}</select></label></div></div>
-    <div class="lr-period-exports">${castId?button('給与を最新データで集計','scope-cast-payroll-preview',icon,'refresh-cw'):''}
-    ${castId?button('時給を登録','payroll-rate',icon,'wallet')+button('既存テンプレートを割り当て','scope-cast-payroll-template',icon,'ticket'):''}
-    ${button('日付指定で集計','archive-payroll-range-open',icon,'calendar')}${button('確定明細を一括出力','payroll-batch',icon,'printer')}</div></section>`;
+  const control=(label,action,glyph)=>api.button ? api.button(label,action,{glyph}) : button(label,action,icon,glyph);
+  const filters=renderPayrollSelection({month,selected:castId,people:list,maxMonth:state.day.date.slice(0,7),
+    periodAction:control('日付指定で集計','archive-payroll-range-open','calendar')},api);
+  const preview=castId ? control('給与を最新データで集計','scope-cast-payroll-preview','refresh') : '';
+  const settings=(castId ? control('時給を登録','payroll-rate','wallet')
+    +control('既存テンプレートを割り当て','scope-cast-payroll-template','ticket') : '')+control('確定明細を一括出力','payroll-batch','printer');
+  const other=workOptions(settings ? `<div class="ops-actions">${settings}</div>` : '',api,'cast-payroll','給与のその他');
   const notice='<p class="notice">分割営業モードのキャスト給与です。選択月の正本から給与を計算します。実際の支給・日払い、共有計算設定の編集はここでは行いません。</p>';
-  if(!castId)return `<div class="lr-view">${notice}${filters}<p class="notice">給与の対象キャストを登録してください。</p></div>`;
+  if(!castId)return `<div class="lr-view">${filters}${other}${notice}<p class="notice">給与の対象キャストを登録してください。</p></div>`;
   const rates=getPayrollRates(state,castId);
   const actions=final?button('支給明細を印刷・PDF保存','payroll-print',icon,'printer','btn-secondary'):
     button(record?'下書きを編集':'下書きを作成','payroll-draft',icon,'ticket','btn-secondary')+
@@ -541,7 +541,7 @@ export function renderScopedCastPayroll(state,api){
     ${!final&&pay.helpCompensation?.pendingCount?`<p class="ops-highlight">未確認のヘルプ ${pay.helpCompensation.pendingCount}件があります。先にヘルプ手当の確認が必要です。</p>`:''}
     ${pay.carryForwardAdjustments?.length?panel('前月会計訂正の繰越明細',listAmounts(pay.carryForwardAdjustments.map(row=>[`${row.sourceMonth} · 伝票 No.${row.ticketNumber}`,row.amount]),api)):''}`:
       `<section class="lr-panel"><p class="ops-highlight" role="status">${escape(missing)}</p><div class="ops-actions">${actions}</div></section>`;
-  return `<div class="lr-view payroll-view">${notice}${filters}${readOnly}${panel('登録済みの時給',rates.length?listAmounts(rates.map(({effectiveDate,hourlyRate})=>[effectiveDate,hourlyRate]),api):'<p class="field-help">時給が未登録です。</p>')}</div>`;
+  return `<div class="lr-view payroll-view">${filters}${preview ? `<div class="ops-actions">${preview}</div>` : ''}${other}${notice}${readOnly}${panel('登録済みの時給',rates.length?listAmounts(rates.map(({effectiveDate,hourlyRate})=>[effectiveDate,hourlyRate]),api):'<p class="field-help">時給が未登録です。</p>')}</div>`;
 }
 export function renderScopedCastPayrollTemplate(state,selection,{escape}){
   const templates=getPayrollTemplates(state),selected=getPayrollTemplateAssignment(state,selection.castId);

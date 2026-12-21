@@ -1,3 +1,5 @@
+import { renderPunchCard, workOptions } from './work-pay-ui.mjs';
+
 const timestamp = new Intl.DateTimeFormat('ja-JP',{
   timeZone:'Asia/Tokyo',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',
 });
@@ -23,32 +25,25 @@ function shiftTime(minute) {
 
 function attendanceList(entries,api,people) {
   const {escape} = api;
-  return entries.length ? `<ul class="cast-self-list">${entries.map((entry) => `<li><div>
-      <strong>${escape(people?.get(entry.castId) ?? entry.date)}</strong>
+  return entries.length ? `<ul class="cast-self-list work-attendance-list">${entries.map((entry) => {
+    const name=escape(people?.get(entry.castId) ?? entry.date);
+    const edit=people && api.canEdit !== false ? api.button('訂正する','attendance-editor',{id:entry.id,glyph:'edit'}) : '';
+    return `<li><div>
+      <strong>${name}</strong>
       <small>${people ? `${escape(entry.date)} ／ ` : ''}${escape(displayTime(entry.clockInAt))} ～ ${escape(displayTime(entry.clockOutAt))}</small>
       ${entry.reviewReason ? `<small>${escape(entry.reviewReason)}</small>` : ''}</div><div class="cast-self-status">
       <span class="lr-badge">${attendanceNames[entry.status]}</span><small>${duration(entry.minutes)}</small>
       ${entry.timeUnitMinutes > 1 ? `<small>${entry.timeUnitMinutes}分単位で集計</small>` : ''}
       ${entry.classification && entry.classification !== 'worked' ? `<small>${classes[entry.classification]}</small>` : ''}
       ${entry.breakMinutes ? `<small>休憩 ${entry.breakMinutes}分</small>` : ''}
-      ${people && api.canEdit !== false ? button('訂正する','attendance-editor',api,'clock',{id:escape(entry.id)}) : ''}</div></li>`).join('')}</ul>`
-    : '<p class="field-help">勤怠の記録はありません。</p>';
+      ${people && ['open','pending'].includes(entry.status) ? api.button('確認する','attendance-review',{id:entry.id,glyph:'check'}) : ''}
+      ${edit ? workOptions(edit,api,`cast-attendance-${escape(entry.id)}`,`${name}の勤怠のその他`) : ''}</div></li>`;
+  }).join('')}</ul>` : '<p class="field-help">勤怠の記録はありません。</p>';
 }
 
 export function renderCastAttendance(state,entries,api) {
-  const {escape} = api;
   const people = new Map([...state.cast,...(state.archivedCast ?? [])].map(({id,name})=>[id,name]));
-  const pending = entries.filter(({status})=>['pending','open'].includes(status));
-  const complete = entries.filter(({status})=>['approved','rejected','absent'].includes(status));
-  const reviewRows = pending.map((entry) => `<li><div><strong>${escape(people.get(entry.castId) ?? entry.castId)}</strong>
-      <small>${escape(entry.date)} ／ ${escape(displayTime(entry.clockInAt))} ～ ${escape(displayTime(entry.clockOutAt))}</small></div>
-      <div class="cast-self-status"><span class="lr-badge">${attendanceNames[entry.status]}</span>
-      ${api.canEdit !== false ? button('確認する','attendance-review',api,'check',{id:escape(entry.id)})
-        + button('訂正する','attendance-editor',api,'clock',{id:escape(entry.id)}) : ''}</div></li>`).join('');
-  return `<div class="lr-view"><p class="form-copy">承認した実働時間は給与計算に反映されます。</p>
-    ${api.canEdit !== false ? `<div class="ops-actions">${button('勤怠を代理登録','attendance-editor',api,'plus')}</div>` : ''}
-    ${panel('勤務中・確認待ち',reviewRows ? `<ul class="cast-self-list">${reviewRows}</ul>` : '<p class="field-help">確認が必要な勤怠はありません。</p>')}
-    ${panel('確認済みの勤怠',attendanceList(complete,api,people))}</div>`;
+  return panel(api.title ?? 'キャストの勤怠',attendanceList(entries,api,people));
 }
 
 function jtValue(at) {
@@ -70,7 +65,7 @@ export function renderManagedAttendance(state,entry,api) {
   const items = new Map([...(state.attendanceItems ?? []),...previous].map((row)=>[row.id,row]));
   return `<div class="form-grid">
     <label class="field"><span>勤務者</span><select name="attendanceCast" required>${people.map(({id,name})=>`<option value="${escape(id)}">${escape(name)}</option>`).join('')}</select></label>
-    <label class="field"><span>営業日</span><input type="date" name="attendanceDate" value="${escape(entry?.date ?? state.day.date)}" required></label>
+    <label class="field"><span>営業日</span><input type="date" name="attendanceDate" value="${escape(entry?.date ?? api.date ?? state.day.date)}" required></label>
     <label class="field"><span>区分</span><select name="attendanceClass">${Object.entries(classes).map(([value,title])=>`<option value="${value}"${entry?.classification === value ? ' selected' : ''}>${title}</option>`).join('')}</select></label>
     </div><div data-attendance-clock${entry?.status === 'absent' ? ' hidden' : ''}>
     <div class="form-grid">
@@ -152,10 +147,12 @@ export function renderCastWorkspace(model,api,{seenPayrollMonths = new Set()} = 
     : payroll.previewPending ? '<p class="field-help">時給設定を管理者が確認すると、試算を表示できます。</p>' : '';
   const statements = payroll.finals.map((row)=>payslip(row,api,true)).join('');
   const locked = payroll.finals.some(({month})=>month === payroll.month);
+  const current = openClock ?? attendances.find(row=>row.date===date);
   return `<div class="lr-view cast-workspace">
-    <section class="lr-panel payroll-total"><div><span class="lr-badge">${escape(date)}</span><h2>${escape(cast.name)}</h2>
-      <p>${openClock ? `出勤 ${escape(displayTime(openClock.clockInAt))}` : '出勤前'}</p></div>
-      ${button(openClock ? '退勤を打刻' : '出勤を打刻',openClock ? 'cast-clock-out' : 'cast-clock-in',{icon},'clock',{tone:'btn-primary'})}</section>
+    ${renderPunchCard({date,name:cast.name,entry:current,
+      status:openClock ? '勤務中' : attendanceNames[current?.status] ?? '未打刻',
+      control:api.button ? api.button(openClock ? '退勤を打刻' : '出勤を打刻',openClock ? 'cast-clock-out' : 'cast-clock-in',{glyph:'clock',tone:'primary'})
+        : button(openClock ? '退勤を打刻' : '出勤を打刻',openClock ? 'cast-clock-out' : 'cast-clock-in',{icon},'clock',{tone:'btn-primary'})},api)}
     ${payrollNotices(payroll,seenPayrollMonths,api)}
     ${castPerformance(performance,api)}
     <div class="lr-split">${panel('シフト',`<div class="ops-actions">${button('勤務希望を送る','cast-request-shift',api,'calendar')}</div>${schedule}`)}

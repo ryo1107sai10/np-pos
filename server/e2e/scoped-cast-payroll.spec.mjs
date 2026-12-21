@@ -47,7 +47,13 @@ test('mobile large-store admin selects a prior month, checks server evidence, fi
  await expect(page.getByText('分割営業モードのキャスト給与です。',{exact:false})).toBeVisible();
  await page.locator('[data-payroll-month]').fill(month);await page.locator('[data-payroll-cast]').selectOption(castId);
  const modal=page.locator('#dialog');
- const click=name=>page.getByRole('button',{name,exact:true}).click();
+ const click=async name=>{
+  if (['時給を登録'].includes(name)) {
+   const other=page.locator('[data-work-options="cast-payroll"]');
+   if (!await other.evaluate(el=>el.open)) await other.locator('summary').first().click();
+  }
+  await page.getByRole('button',{name,exact:true}).click();
+ };
  const confirm=async name=>{await modal.getByRole('button',{name,exact:true}).click();await expect(modal).not.toBeVisible();};
  await click('時給を登録');await modal.locator('[name=payrollRateDate]').fill(date);await modal.locator('[name=payrollHourlyRate]').fill('3000');await confirm('時給を保存');
  await click('下書きを作成');await modal.locator('[name=workDate]').fill(date);await modal.locator('[name=workMinutes]').fill('120');

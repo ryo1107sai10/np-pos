@@ -1,6 +1,7 @@
 import { getStaffLabor, staffRoles } from './labor-workspace.mjs';
 import { formatLaborHours, getLaborReport } from './labor-report.mjs';
 import { roleLabel } from './role-policy.mjs';
+import { workOptions } from './work-pay-ui.mjs';
 
 const timestamp = new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const time = (value) => value ? timestamp.format(value) : '—';
@@ -106,19 +107,18 @@ export function renderLaborReport(state,filters,api) {
 }
 
 export function renderStaffAttendance(state,api) {
-  const {escape,canEdit} = api;
-  const {people,attendance} = getStaffLabor(state);
-  const rows = attendance.slice().sort((a,b)=>b.date.localeCompare(a.date) || b.clockInAt-a.clockInAt);
+  const {escape,requestedRows,canEdit} = api;
+  const {attendance} = getStaffLabor(state);
+  const rows = (requestedRows ?? attendance).slice().sort((a,b)=>b.date.localeCompare(a.date) || b.clockInAt-a.clockInAt);
   const page=scopedLaborPage(rows,api,'attendance');
-  return `<div class="lr-view">${panel('管理者・マネージャー・スタッフ・体入の勤怠',`
-    <div class="ops-actions">${canEdit && people.some(({enabled})=>enabled) ? button('勤務を記録','attendance-staff-editor',api) : ''}</div>
-    ${!people.length ? '<p class="field-help">店舗管理者が勤務者台帳で勤務者を登録すると、ここで勤怠を記録できます。</p>' : ''}
-    ${rows.length ? `<ul class="cast-self-list">${page.rows.map((row)=>`<li><div><strong>${escape(row.personName)}</strong>
+  const controls=api.button ?? ((label,action,options)=>button(label,action,api,options));
+  return panel(api.title ?? '従業員の勤怠',rows.length ? `<ul class="cast-self-list work-attendance-list">${page.rows.map((row)=>`<li><div><strong>${escape(row.personName)}</strong>
       <small>${escape(row.roleName)} ／ ${escape(row.date)}</small><small>${time(row.clockInAt)} 〜 ${row.clockOutAt === null ? '勤務中' : time(row.clockOutAt)} ／ 休憩 ${row.breakMinutes}分</small>
       ${row.clockOutAt !== null && row.timeUnitMinutes > 1 ? `<small>集計 ${row.minutes}分 ／ ${row.timeUnitMinutes}分単位</small>` : ''}
       ${row.voidedAt ? `<small>取消済み　${escape(row.voidReason)}</small>` : ''}</div>
-      ${canEdit && !row.voidedAt ? `<div class="ops-actions">${button('勤務を訂正','attendance-staff-editor',api,{id:row.id,glyph:'edit'})}
-        ${button('勤務を取消','attendance-staff-void',api,{id:row.id,glyph:'x'})}</div>` : ''}</li>`).join('')}</ul>` : ''}${page.controls}`)}</div>`;
+      ${canEdit && !row.voidedAt ? workOptions(controls('勤務を訂正','attendance-staff-editor',{id:row.id,glyph:'edit'})
+        + controls('勤務を取消','attendance-staff-void',{id:row.id,glyph:'x'}),api,`staff-attendance-${escape(row.id)}`,`${escape(row.personName)}の勤怠のその他`) : ''}</li>`).join('')}</ul>${page.controls}`
+    : '<p class="field-help">表示する勤務記録はありません。</p>');
 }
 
 export function renderStaffPersonForm(state,person,api) {
@@ -141,11 +141,11 @@ export function renderStaffRateForm(state,person,api) {
     </div>`;
 }
 
-export function renderStaffAttendanceForm(state,row,{escape}) {
+export function renderStaffAttendanceForm(state,row,{escape,date=state.day.date}) {
   const choices = getStaffLabor(state).people.filter(({id,enabled})=>row ? id === row.personId : enabled);
   return `<div class="form-grid">${field('勤務者',`<select name="staffAttendancePerson" required>${choices.map((person)=>
     `<option value="${escape(person.id)}">${escape(person.name)} ／ ${escape(roleLabel(state,person.role,person.profileId))}</option>`).join('')}</select>`)}
-    ${field('営業日',`<input name="staffAttendanceDate" type="date" value="${escape(row?.date ?? state.day.date)}" required>`)}
+    ${field('営業日',`<input name="staffAttendanceDate" type="date" value="${escape(row?.date ?? date)}" required>`)}
     ${field('出勤日時',`<input name="staffClockIn" type="datetime-local" step="0.001" value="${timeInput(row?.clockInAt)}" required>`)}
     ${field('退勤日時',`<input name="staffClockOut" type="datetime-local" step="0.001" value="${timeInput(row?.clockOutAt)}">`)}
     ${field('休憩分数',`<input name="staffBreak" type="number" min="0" max="1440" step="1" inputmode="numeric" value="${row?.breakMinutes ?? 0}" required>`)}</div>

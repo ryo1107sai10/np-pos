@@ -32,7 +32,13 @@ test('mobile large-store admin registers internal staff, records wage and attend
  await page.getByRole('button',{name:'メニューを開く',exact:true}).click();await page.locator('#workspace-menu summary').filter({hasText:/^スタッフ管理$/}).click();await page.locator('#workspace-menu [data-id=staff-payroll]').click();
  await expect(page.getByText('分割営業モードの従業員専用給与です。',{exact:false})).toBeVisible();
  const modal=page.locator('#dialog');
- const click=name=>page.getByRole('button',{name,exact:true}).click();
+ const click=async name=>{
+  if (['勤務者を登録', '時給を登録・訂正', '計算テンプレート'].includes(name)) {
+   const other=page.locator('[data-work-options="staff-payroll"]');
+   if (!await other.evaluate(el=>el.open)) await other.locator('summary').first().click();
+  }
+  await page.getByRole('button',{name,exact:true}).click();
+ };
  const confirm=async name=>{await modal.getByRole('button',{name,exact:true}).click();await expect(modal).not.toBeVisible();};
  await click('勤務者を登録');
  await modal.locator('[name=staffName]').fill('合成内勤A');await modal.locator('[name=staffRole]').selectOption('staff');await confirm('勤務者を保存');

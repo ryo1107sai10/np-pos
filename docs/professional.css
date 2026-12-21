@@ -318,6 +318,30 @@
   .np-customer-tabs .btn[aria-pressed="true"] { color: var(--np-brand); background: var(--np-brand-soft); border-color: var(--np-brand-line); }
   .np-customer-view:not([hidden]) { display: grid; gap: 8px; min-width: 0; }
   .np-customer-visit-totals { padding: 0 12px 9px; color: var(--np-subtle); font-size: 12px; }
+  .work-pay-selection { display: grid; gap: 7px; }
+  .work-pay-fields { display: grid; grid-template-columns: minmax(0,1.1fr) minmax(0,1fr) minmax(120px,.65fr) auto; align-items: end; gap: 8px; }
+  .work-pay-fields .field { min-width: 0; }
+  .work-pay-fields :is(input,select) { min-width: 0; width: 100%; min-height: 44px; }
+  .work-pay-fields .btn { min-height: 44px; }
+  .work-punch { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; }
+  .work-punch h2 { font-size: 15px; }
+  .work-punch p { color: var(--np-subtle); font-size: 12px; margin-top: 4px; }
+  .work-punch strong { display: block; margin-top: 5px; font-size: 17px; }
+  .work-punch .btn { min-height: 44px; }
+  .work-attendance-today .lr-panel-head > span { color: var(--np-subtle); font-size: 12px; }
+  .work-attendance-today dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(78px,1fr)); gap: 7px; margin: 0 12px 9px; }
+  .work-attendance-today dl > div { padding: 7px 9px; border: 1px solid var(--np-divider); border-radius: 8px; background: var(--np-raised); }
+  .work-attendance-today dt { color: var(--np-subtle); font-size: 11px; }
+  .work-attendance-today dd { margin: 3px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .work-attendance-today .ops-actions { margin: 0 12px; }
+  .work-attendance-today, .work-attendance-list { padding-bottom: 10px; }
+  .work-attendance-list { margin: 0; padding-inline: 12px; }
+  .work-attendance .lr-panel > .field-help { padding: 8px 12px; }
+  .payroll-view .work-options, .lr-view > .work-options { margin-bottom: 0; }
+  .work-attendance .work-options, .work-attendance .work-attendance-history, .work-attendance-list .work-options { margin: 0; }
+  .work-attendance-list .work-options { min-width: 82px; }
+  .work-attendance-list .work-options > summary { padding-inline: 7px; font-size: 12px; }
+  .work-attendance-list .work-options-body .btn { min-height: 44px; }
   .inventory-workspace { display: grid; gap: 10px; min-width: 0; }
   .inventory-toolbar, .inventory-results {
     min-width: 0; border: 1px solid var(--np-stroke); border-radius: 12px; background: var(--np-surface);
@@ -442,6 +466,11 @@
     .np-directory .np-customer-row .np-directory-avatar { grid-row: 1 / span 2; }
     .np-directory .np-customer-row .np-directory-account { grid-column: 2 / -1; grid-row: 3; }
     .np-customer-row .np-customer-destination { grid-column: 3; grid-row: 1 / span 2; }
+    .work-pay-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .work-pay-fields .field:first-child, .work-pay-fields > .btn { grid-column: 1 / -1; }
+    .work-pay-fields :is(input,select) { font-size: 16px; }
+    .work-punch .btn { min-height: 48px; }
+    .work-attendance-today .ops-actions { justify-content: flex-start; }
     .inventory-toolbar { grid-template-columns: minmax(0,1fr) auto; }
     .inventory-search { grid-column: 1 / -1; }
     .inventory-toolbar :is(input[type="search"],select) { font-size: 16px; }
@@ -467,7 +496,7 @@
     .page-head p { font-size: 11px; margin-top: 3px; }
     .workspace[data-page="floor"] .page-head { display: grid; grid-template-columns: minmax(0,1fr); }
     .workspace[data-page="floor"] .page-head p { display: none; }
-    .workspace:is([data-page="reports"],[data-page="tickets"],[data-page="stock"],[data-page="customers"]) .page-head { align-items: flex-start; }
+    .workspace:is([data-page="reports"],[data-page="tickets"],[data-page="stock"],[data-page="customers"],[data-page="attendance"],[data-page="payroll"],[data-page="staff-payroll"],[data-page="staff-payroll-own"]) .page-head { align-items: flex-start; }
     .workspace[data-page="floor"] .page-head .actions {
       display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px;
     }
