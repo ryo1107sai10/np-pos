@@ -1,3 +1,4 @@
+import {visitAmount} from './visit-workflow.mjs';
 import {cashEntryMaximum} from './register-cash.mjs';
 
 const methodChoices = [
@@ -6,7 +7,7 @@ const methodChoices = [
 
 export function renderCheckoutTotal({due,fee=0,deposit=0,context},yen){
   return `<section class="np-checkout-total" aria-label="お支払い総額">
-    <div><h3>お支払い総額</h3><strong class="money" data-checkout-total aria-live="polite">${yen(due+fee)}</strong></div>
+    ${visitAmount('お支払い総額',due+fee,yen,{attr:'data-checkout-total aria-live="polite"',heading:true})}
     <div class="np-checkout-total-meta">${deposit>0?`<span>前受金 ${yen(deposit)} 充当済み</span>`:''}
       <span data-checkout-fee${fee===0?' hidden':''}>決済加算 ${yen(fee)} 込み</span></div>
     ${context??''}</section>`;

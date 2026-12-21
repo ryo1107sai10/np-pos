@@ -224,3 +224,38 @@ test('scoped mobile report corrects the tender and reopens a cancelled current-d
  await expect(modal).toContainText('隔離会計取消');await expect(modal).toContainText('隔離再オープン');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
 });
+
+test('scoped departure preserves the released table when the updated workspace omits its receipt',async({page,baseURL})=>{
+ const at=Date.now();
+ let current=apply(createDemo('closed',at),{type:'open',openingCash:15000},at,actor),revision=70;
+ current=apply(current,{type:'seat',tableIds:['a1','a2'],guests:2,setId:'set60'},at,actor);
+ const ticketId=current.tickets[0].id;
+ current=apply(current,{type:'settle',ticketId,payments:[{method:'cash',amount:quote(current,ticketId).remaining}]},at,actor);
+ const commands=[];
+ const response=()=>({role:'admin',revision,historyRevision:60,
+   state:{...current,closedDays:[],tickets:current.tickets.filter(row=>['open','paid'].includes(row.status)),floorMonthSales:summary(current).sales},
+   liveScope:{commands:['depart'],closedDates:[],openingCashHints:[],omittedFields:['closedDays','tickets.completed-history'],todayReport:currentDayFacts(current)}});
+ await mockCloud(page,baseURL,{state:response,commands:body=>{
+   commands.push(body.command);
+   current=apply(current,body.command,Date.now(),actor);
+   delete current.auditLog;
+   revision++;
+   return response();
+ }});
+ await page.setViewportSize({width:390,height:820});
+ await page.goto('/#floor');
+ const table=page.locator('.floor-content [data-action=table][data-id=a2]'),modal=page.locator('#dialog');
+ await expect(page.getByRole('region',{name:'クラウド店舗'})).toContainText('同期済み');
+ await table.click();
+ const detail=page.getByRole('complementary',{name:'伝票詳細'});
+ await expect(detail.getByRole('heading',{name:'A-02',exact:true})).toBeVisible();
+ await detail.getByRole('button',{name:'退店・卓を解放',exact:true}).click();
+ await modal.getByRole('button',{name:'退店・卓を解放',exact:true}).click();
+ await expect(modal).not.toBeVisible();
+ await expect(page.getByRole('region',{name:'直前に操作した卓'})).toContainText('退店を確定しました。');
+ await expect(table).toHaveAttribute('aria-pressed','true');
+ await expect(table).toBeDisabled();
+ await expect(page.getByRole('heading',{name:'座席一覧',exact:true})).toBeFocused();
+ expect(commands).toEqual([{type:'depart',ticketId}]);
+ expect(response().state.tickets).toEqual([]);
+});

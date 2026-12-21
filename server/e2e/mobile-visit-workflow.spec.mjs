@@ -1,0 +1,101 @@
+import {test,expect} from '@playwright/test';
+import {quote,summary,yen} from '../../docs/engine.mjs';
+
+for(const width of [320,390])test(`mobile workflow keeps the selected linked table through order, checkout and departure at ${width}px`,async({page,baseURL})=>{
+  const url=new URL(baseURL);
+  url.hash='floor';
+  await page.route('**/*',route=>new URL(route.request().url()).origin===url.origin?route.continue():route.abort());
+  await page.setViewportSize({width,height:780});
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  const press=(scope,name)=>scope.getByRole('button',{name,exact:true}).click();
+  const modal=page.locator('#dialog'),menu=page.locator('#workspace-menu');
+  const detail=page.getByRole('complementary',{name:'伝票詳細',exact:true}),dock=detail.getByRole('group',{name:'主要操作'});
+  const pinned=page.getByRole('region',{name:'直前に操作した卓'});
+  const grid=page.locator('.floor-content');
+  const card=id=>grid.locator(`[data-action=table][data-id=${id}]`);
+  const snapshot=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')??localStorage.getItem('np-pos-preview.demo.v1')));
+  const expectAnchor=async()=>{
+    await expect(detail.getByRole('heading',{name:'A-02',exact:true})).toBeVisible();
+    await expect(card('a2')).toHaveAttribute('aria-pressed','true');
+    await expect(card('a1')).toHaveAttribute('aria-pressed','false');
+  };
+
+  await page.goto(url.href);
+  await press(page,'メニューを開く');await press(menu,'サンプル操作');await press(modal,'来店から退店まで試す');
+  await expect(modal).not.toBeVisible();
+  const initial=await snapshot(),ticket=initial.tickets.find(row=>row.tableIds.includes('a2'));
+  const before=quote(initial,ticket.id).remaining;
+  await expect(card('a2')).toContainText('利用中');
+  await expect(card('a2').locator('[data-ends]')).toHaveText(/残り \d\d:\d\d/);
+  await expect(card('a2').locator('[data-seat-next]')).toHaveText('注文へ');
+  const areaLine=card('a2').locator('.seat-area');
+  await expect(areaLine).toContainText('2卓共有');
+  expect(await areaLine.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await expect(card('a2').locator('[data-seat-balance]')).toHaveText(yen(before));
+  await expect(card('a3')).toContainText('退店待ち');
+  await expect(card('a4')).toContainText('終了間近');
+  await expect(card('a4').locator('[data-seat-next]')).toHaveText('延長・会計へ');
+  await expect(card('a5').locator('[data-seat-next]')).toHaveText('来店登録');
+
+  if(width===390){
+    await press(page.getByRole('group',{name:'ホールの表示形式'}),'レイアウト');
+    await expect(grid.getByRole('region',{name:'フロアAの卓配置'})).toBeVisible();
+    await expect(card('a2').locator('[data-seat-next]')).toHaveText('注文へ');
+  }
+  await card('a2').click();
+  await expectAnchor();
+  await expect(dock.locator('[data-visit-detail-amount]')).toHaveText(yen(before));
+  await press(dock,'注文');
+  await expect(modal.locator('.np-visit-header')).toContainText('A-02');
+  await press(modal,'伝票に戻る');
+  await expectAnchor();
+  await press(dock,'注文');
+  await modal.locator('button.product[data-id=highball]').click();
+  await expect(modal.locator('[data-order-summary] .money')).toContainText('¥');
+  await press(modal,'注文を確定');
+  await expect(modal).not.toBeVisible();
+  await expectAnchor();
+  await expect(detail.locator('[data-visit-result=order]')).toContainText('注文を確定しました。');
+  await expect(detail.locator('[data-visit-result=order]')).toContainText('1点');
+
+  await press(detail,'伝票詳細を閉じる');
+  await expect(pinned).toContainText('A-02');
+  const navigation=page.getByRole('navigation',{name:'下部メニュー'});
+  await press(navigation,'日報');
+  await press(navigation,'ホール');
+  await expect(pinned).toContainText('A-02');
+  await press(pinned,'伝票を開く');await expectAnchor();
+  const ordered=await snapshot(),due=quote(ordered,ticket.id).remaining;
+  await expect(dock.locator('[data-visit-detail-amount]')).toHaveText(yen(due));
+  await press(dock,'会計へ進む');
+  await expect(modal.locator('.np-visit-header')).toContainText('A-02');
+  await expect(modal.locator('[data-checkout-total]')).toHaveText(yen(due));
+  await expect(modal).not.toContainText('売掛');
+  await press(modal,'伝票に戻る');
+  await expectAnchor();
+  await press(dock,'会計へ進む');await press(modal,'会計を確定');
+  await expect(modal).not.toBeVisible();
+  await expectAnchor();
+  await expect(detail.locator('[data-visit-result=settle]')).toContainText(yen(due));
+  await expect(dock.getByRole('button',{name:'退店・卓を解放'})).toBeFocused();
+  await expect(card('a2').locator('[data-seat-next]')).toHaveText('退店へ');
+
+  await press(detail,'伝票詳細を閉じる');
+  await page.locator('[data-action=filter][data-id=urgent]').click();
+  await press(pinned,'伝票を開く');
+  await press(dock,'退店・卓を解放');
+  await expect(modal.locator('.np-visit-header')).toContainText('A-02');
+  await press(modal,'退店・卓を解放');
+  await expect(detail).not.toBeVisible();
+  await expect(card('a2')).toBeFocused();
+  await expect(card('a2')).toHaveAttribute('aria-pressed','true');
+  await expect(pinned).toContainText('退店を確定しました。');
+  await expect(card('a2').locator('[data-seat-next]')).toHaveText('来店登録');
+  await expect(card('a1').locator('[data-seat-next]')).toHaveText('来店登録');
+  const completed=await snapshot();
+  expect(completed.tickets.find(row=>row.id===ticket.id).status).toBe('departed');
+  expect(summary(completed).sales).toBe(summary(initial).sales+due);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  expect(errors).toEqual([]);
+});

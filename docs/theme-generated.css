@@ -771,4 +771,28 @@
   @media (forced-colors: active) {
     :where(html[data-theme="dark"]) .btn:disabled, :where(html[data-theme="dark"]) button:disabled { color: GrayText; border-color: GrayText; }
   }
+  /* visit-workflow.css */
+  @media screen {
+    :where(html[data-theme="dark"]) .np-floor-return { background: var(--np-brand-soft); }
+    :where(html[data-theme="dark"]) .np-floor-return > div > span { color: var(--np-subtle); }
+    :where(html[data-theme="dark"]) .np-floor-return .np-visit-result { background: transparent; }
+    :where(html[data-theme="dark"]) .table-grid > .seat.is-selected, :where(html[data-theme="dark"]) .layout-tile > .seat.is-selected { border-color: var(--np-focus); background: var(--np-brand-soft); }
+    :where(html[data-theme="dark"]) .np-seat-timing { color: var(--np-ink); }
+    :where(html[data-theme="dark"]) .seat-available .np-seat-timing { color: var(--np-subtle); }
+    :where(html[data-theme="dark"]) .seat-soon .np-seat-timing { color: var(--np-warning); }
+    :where(html[data-theme="dark"]) .seat-overtime .np-seat-timing { color: var(--np-danger); }
+    :where(html[data-theme="dark"]) .seat-paid .np-seat-timing { color: var(--np-paid); }
+    :where(html[data-theme="dark"]) .np-seat-next > span:last-child { color: var(--np-subtle); }
+    :where(html[data-theme="dark"]) .np-seat-next > [data-seat-next] { color: var(--np-brand); }
+    :where(html[data-theme="dark"]) :is(.seat-paid,.seat-soon,.seat-overtime) .np-seat-next > [data-seat-next] { color: var(--np-ink); }
+    :where(html[data-theme="dark"]) .np-visit-result { background: var(--np-raised); color: var(--np-ink); }
+    :where(html[data-theme="dark"]) .np-visit-result .icon { color: var(--np-positive); }
+    :where(html[data-theme="dark"]) .np-visit-result[data-visit-save=pending], :where(html[data-theme="dark"]) .np-visit-result[data-visit-save=pending] .icon, :where(html[data-theme="dark"]) .toast-pending .icon { color: var(--np-warning); }
+    :where(html[data-theme="dark"]) .np-visit-header strong { color: var(--np-ink); }
+    :where(html[data-theme="dark"]) .np-visit-header span { color: var(--np-subtle); }
+    :where(html[data-theme="dark"]) .np-visit-amount { color: var(--np-subtle); }
+    :where(html[data-theme="dark"]) .np-visit-amount > strong { color: var(--np-ink); }
+    :where(html[data-theme="dark"]) .np-visit-amount > h3 { color: var(--np-ink); }
+    :where(html[data-theme="dark"]) .np-order-review-button > small > strong { color: var(--np-ink); }
+  }
 }

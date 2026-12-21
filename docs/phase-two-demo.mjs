@@ -8,6 +8,19 @@ const demoAdmin = { id: 'demo-admin', label: 'デモの店舗管理者', role: '
 const demoCustomer = {name:'山本 花子', kana:'やまもと はなこ',
   castId:'cast1', creditEnabled:true, creditLimit:30_000};
 
+export function createVisitWorkflowDemo(now = Date.now()) {
+  const minute=60_000;
+  let state=createDemo('closed',now);
+  const step=(command,minutesAgo)=>{state=apply(state,command,now-minutesAgo*minute,demoAdmin);};
+  step({type:'open',openingCash:20_000},68);
+  step({type:'seat',tableIds:['a4'],guests:2,setId:'set60'},52);
+  step({type:'seat',tableIds:['a1','a2'],guests:4,setId:'set60'},19);
+  step({type:'seat',tableIds:['a3'],guests:2,setId:'set60'},12);
+  const ticketId=state.tickets.at(-1).id;
+  step({type:'settle',ticketId,payments:[{method:'cash',amount:quote(state,ticketId).remaining}]},3);
+  return state;
+}
+
 export function createPhaseTwoDemo(mode = 'live', now = Date.now()) {
   let state = createDemo(mode, now);
   const step = (command, at = now) => { state = apply(state, command, at, demoAdmin); };
