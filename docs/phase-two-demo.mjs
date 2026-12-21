@@ -50,6 +50,26 @@ export function createCustomerNoticeDemo(now = Date.now()) {
     bottleKeeps:[{name:'サンプル焼酎',quantity:0.4,unit:'本',expiresAt:date(-1)}]}}, now, demoAdmin);
 }
 
+export function createRotationDemo(now = Date.now()) {
+  let state = createPhaseTwoDemo('live',now);
+  const assign = (tableId,castId,minutesAgo,assignmentKind='main',start=false) => {
+    const ticketId = state.tickets.find(ticket=>ticket.status==='open'&&ticket.tableIds.includes(tableId)).id;
+    const at = now - minutesAgo * 60_000;
+    const command = {type:'changeCastRotation',ticketId};
+    state = apply(state,{...command,mode:'enqueue',castId,assignmentKind},at,demoAdmin);
+    if(start){
+      const assignmentId = state.tickets.find(ticket=>ticket.id===ticketId).castRotation.at(-1).id;
+      state = apply(state,{...command,mode:'start',assignmentId},at,demoAdmin);
+    }
+  };
+  assign('a1','cast1',12,'main',true);
+  assign('a2','cast4',10,'main',true);
+  assign('a1','cast2',6);
+  assign('a1','cast3',3,'help');
+  assign('b1','cast4',2);
+  return state;
+}
+
 export function createCashDemo(now = Date.now()) {
   const minute = 60_000;
   let state = createDemo('closed', now);

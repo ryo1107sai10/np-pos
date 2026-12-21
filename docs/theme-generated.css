@@ -565,6 +565,11 @@
   :where(html[data-theme="dark"]) .ops-practice-steps li[aria-current="step"] { border-color: #2763af; color: #b5d4ff; }
   :where(html[data-theme="dark"]) .ops-practice-steps .is-complete { color: #a0e5cb; border-color: #3a6e60; }
   :where(html[data-theme="dark"]) .rotation-list small { color: var(--muted); }
+  :where(html[data-theme="dark"]) .rotation-heading > span, :where(html[data-theme="dark"]) .rotation-person small, :where(html[data-theme="dark"]) .rotation-empty { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .rotation-card, :where(html[data-theme="dark"]) .rotation-tables { background: var(--np-surface,var(--panel)); color: var(--np-ink,var(--text)); }
+  :where(html[data-theme="dark"]) .rotation-card > header .btn { color: var(--np-brand,var(--accent)); }
+  :where(html[data-theme="dark"]) .rotation-options > summary { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .rotation-tables > summary > span { color: var(--np-subtle,var(--muted)); }
   :where(html[data-theme="dark"]) .individual-checkout-panel { background: var(--panel); }
   /* checkout.css */
   :where(html[data-theme="dark"]) .np-checkout-total, :where(html[data-theme="dark"]) .np-checkout-cash, :where(html[data-theme="dark"]) .np-checkout-details, :where(html[data-theme="dark"]) .np-checkout-extra, :where(html[data-theme="dark"]) .np-checkout-split { background: var(--np-surface,var(--panel)); }

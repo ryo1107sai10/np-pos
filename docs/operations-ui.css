@@ -160,6 +160,40 @@
 .rotation-history { margin-block: 10px; }
 .rotation-history summary { cursor: pointer; padding-block: 8px; }
 
+.rotation-workspace, .rotation-detail { display: grid; align-content: start; gap: 12px; min-width: 0; }
+.rotation-search { position: relative; width: min(100%, 520px); margin: 0; }
+.rotation-search > .icon { position: absolute; inset: 14px auto auto 10px; pointer-events: none; }
+.rotation-search input { min-height: 44px; padding-inline-start: 32px; font-size: 16px; }
+.rotation-workspace .rotation-section, .rotation-detail .rotation-section { margin: 0; min-width: 0; }
+.rotation-heading, .rotation-card > header, .rotation-tables > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rotation-heading h2 { margin: 0; font-size: 16px; }
+.rotation-heading > span, .rotation-person small, .rotation-empty {
+  color: var(--np-subtle,var(--muted)); font-size: 12px;
+}
+.rotation-empty { margin: 0; padding-block: 6px; }
+.rotation-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,260px),1fr)); align-items: start; gap: 7px; }
+.rotation-card, .rotation-tables { min-width: 0; padding: 0 10px; border: 1px solid var(--np-stroke,var(--line));
+  border-radius: 12px; background: var(--np-surface,var(--panel)); color: var(--np-ink,var(--text)); }
+.rotation-card > header { min-height: 44px; font-size: 15px; overflow-wrap: anywhere; }
+.rotation-card > header .btn { border: 0; color: var(--np-brand,var(--accent)); font-size: 12px; }
+.rotation-people { display: grid; margin: 0; list-style: none; padding: 0; }
+.rotation-person { display: grid; gap: 6px; padding-block: 8px; border-top: 1px solid var(--np-stroke,var(--line)); overflow-wrap: anywhere; }
+.rotation-person > div:first-child { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; }
+.rotation-person strong { font-size: 14px; }
+.rotation-actions, .rotation-locations { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rotation-workspace .btn, .rotation-detail .btn, .rotation-options > summary, .rotation-tables > summary { min-height: 44px; }
+.rotation-actions .btn { flex: 1; justify-content: center; padding-inline: 8px; min-width: 0; font-size: 12px; white-space: normal; }
+.rotation-options > summary, .rotation-tables > summary { display: flex; align-items: center; cursor: pointer; gap: 6px; font-size: 13px; font-weight: 650; }
+.rotation-options > summary { width: fit-content; color: var(--np-subtle,var(--muted)); }
+.rotation-options > summary::-webkit-details-marker, .rotation-tables > summary::-webkit-details-marker { display: none; }
+.rotation-tables > summary > span { margin-inline-start: auto; color: var(--np-subtle,var(--muted)); font-size: 12px; }
+.rotation-options[open] > summary .icon, .rotation-tables[open] > summary .icon { transform: rotate(180deg); }
+.rotation-locations { padding-bottom: 10px; }
+.rotation-workspace > .btn { justify-self: start; }
+@media(max-width: 550px) {
+  .rotation-grid { grid-template-columns: minmax(0,1fr); }
+}
+
 /* Full-ticket per-person checkout: let the dialog body scroll without clipping controls. */
 .individual-checkout-dialog .modal-body { grid-auto-rows:max-content; align-content:start; }
 .individual-checkout-panel { display:grid; gap:10px; min-width:0; min-height:min-content; padding:12px; border:1px solid var(--line); border-radius:14px; background:var(--panel); }

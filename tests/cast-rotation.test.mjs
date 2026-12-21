@@ -9,7 +9,7 @@ import { projectState, validateSnapshot, verifyCommand } from '../server/policy.
 const at = Date.parse('2026-11-17T20:00:00+09:00');
 const admin = {id:'owner',label:'管理者',role:'admin'};
 const staff = {id:'staff',label:'スタッフ',role:'staff'};
-const api = {escape:String,button:(label)=>`<button>${label}</button>`,ticketLabel:(ticket)=>ticket.tableIds.join('・')};
+const api = {escape:String,icon:()=>'',button:(label)=>`<button>${label}</button>`,ticketLabel:(ticket)=>ticket.tableIds.join('・')};
 
 function hall() {
   let state = apply(createDemo('closed',at),{type:'open',date:'2026-11-17',openingCash:0},at,admin);
@@ -33,7 +33,7 @@ test('wait order, swap and explicit transfer enforce one active visit per cast a
   const [one,two,three] = splitCastRotation(state.tickets[0]).waiting;
   assert.throws(()=>rotate(state,a,'enqueue',{castId:'cast2'}),/同じ伝票/);
   state = rotate(state,a,'start',{assignmentId:one.id},4);
-  state = rotate(state,a,'next',{assignmentId:three.id},5);
+  state = rotate(state,a,'next',{assignmentId:three.id},5,admin);
   assert.deepEqual(state.auditLog[0].after.waitingOrder,[three.castName,two.castName]);
   assert.throws(()=>rotate(state,a,'swap',{assignmentId:one.id,nextId:two.id},6),/待機順/);
   state = rotate(state,a,'swap',{assignmentId:one.id,nextId:three.id},6);
@@ -53,6 +53,37 @@ test('wait order, swap and explicit transfer enforce one active visit per cast a
   assert.equal(state.auditLog[0].actor.id,staff.id);
   assert.deepEqual(quote(state,a.id),initial);
   assert.equal(state.movements.length,0);
+  assert.doesNotThrow(()=>validateSnapshot(state));
+});
+
+test('only managers with adjustment permission can correct or cancel waiting assignments', () => {
+  let state=hall();
+  const [ticket]=state.tickets;
+  state=rotate(state,ticket,'enqueue',{castId:'cast1'});
+  state=rotate(state,ticket,'enqueue',{castId:'cast2'});
+  const [first,second]=state.tickets[0].castRotation;
+  const fields={assignmentId:first.id,castId:'cast3',assignmentKind:'help'};
+  const profileId='role-764b5ca6-ef6a-4323-9d2a-ce33289fda11';
+  const manager={id:'manager',label:'限定マネージャー',role:'manager',profileId};
+  state.rolePolicy={custom:{[profileId]:{base:'manager',label:manager.label,allowed:['castRotation']}}};
+  assert.throws(()=>rotate(state,ticket,'correct',fields),{code:'forbidden'});
+  assert.throws(()=>rotate(state,ticket,'remove',{assignmentId:first.id}),{code:'forbidden'});
+  assert.throws(()=>rotate(state,ticket,'correct',fields,2,manager),{code:'forbidden'});
+  state.rolePolicy.custom[profileId].allowed.push('editCastRotation');
+  assert.throws(()=>rotate(state,ticket,'correct',{...fields,castId:second.castId},2,manager),/同じ伝票/);
+  state=rotate(state,ticket,'correct',fields,2,manager);
+  const waiting=splitCastRotation(state.tickets[0]).waiting;
+  assert.deepEqual(waiting.map(row=>row.id),[first.id,second.id]);
+  assert.equal(waiting[0].queuedAt,first.queuedAt);
+  assert.equal(waiting[0].castId,'cast3');
+  assert.equal(waiting[0].assignmentKind,'help');
+  assert.equal(state.auditLog[0].before[0].assignment.castId,'cast1');
+  assert.equal(state.auditLog[0].after[0].assignment.castId,'cast3');
+  state=rotate(state,ticket,'start',{assignmentId:first.id},3);
+  assert.throws(()=>rotate(state,ticket,'correct',fields,4,manager),/待機中/);
+  assert.throws(()=>rotate(state,ticket,'remove',{assignmentId:first.id},4,manager),/現在の付け回し状態/);
+  state=rotate(state,ticket,'remove',{assignmentId:second.id},4,manager);
+  assert.equal(splitCastRotation(state.tickets[0]).history[0].endReason,'removed');
   assert.doesNotThrow(()=>validateSnapshot(state));
 });
 

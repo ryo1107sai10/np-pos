@@ -10,7 +10,6 @@ export function renderWorkspaceMenu({pages, page, ready, isOpen, hasTables, stor
     {group:'営業', title:isOpen?'閉店処理':'開店する', glyph:isOpen?'checkout':'power', action:isOpen?'close':'open'},
     ...(isOpen && hasTables ? [{group:'営業', title:'来店登録', glyph:'plus', action:'seat'}] : []),
     {group:'営業', title:'予約・待機', glyph:'users', action:'floor-queue'},
-    ...(isOpen ? [{group:'営業', title:'付け回し一覧', glyph:'users', action:'rotation-board'}] : []),
     {group:'営業', title:'印刷結果管理', glyph:'printer', action:'print-history'},
     {group:'営業', title:'営業のお知らせ', glyph:'alert', action:'ops-notices'},
     {group:'営業', title:'本日の売切設定', glyph:'box', action:'menu-sold-out'},

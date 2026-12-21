@@ -605,7 +605,7 @@ export function buildOperationAudit(before, after, action, at, actor) {
       return sameValue(previous,entry) ? [] : [{ticketNumber:row.number,before:previous ?? null,after:entry}];
     }));
     const values = (key) => changes.map(({ticketNumber,[key]:row}) => ({ticketNumber,assignment:row}));
-    const reasons = {enqueue:'待機に追加',start:action.sourceId ? '接客先を移動' : '接客を開始',swap:'次の待機と交代',finish:'接客を終了',remove:'待機を取消'};
+    const reasons = {enqueue:'待機に追加',start:action.sourceId ? '接客先を移動' : '接客を開始',swap:'次の待機と交代',finish:'接客を終了',remove:'待機を取消',correct:'待機の割当を訂正'};
     if (ticket && changes.length) details = {target:target('ticket',ticket.id,`伝票 No. ${ticket.number}`),
       before:values('before'),after:values('after'),reason:reasons[action.mode]};
   } else if (['saveTicketNote','adjustTicketEnd','adjustTicketGuests','adjustPersonalSales'].includes(action.type)) {

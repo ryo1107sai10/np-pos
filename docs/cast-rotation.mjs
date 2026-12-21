@@ -5,6 +5,7 @@ export const castRotationEndLabels = Object.freeze({finished:'終了',removed:'�
   moved:'別の伝票へ移動',checkout:'会計',voided:'伝票取消',departed:'退店',unavailable:'在籍設定の変更'});
 
 export const castRotationAssignmentLabels = Object.freeze({main:'通常接客',help:'ヘルプ'});
+export const isCastRotationAdjustment = mode => ['correct','next','remove'].includes(mode);
 const rowFields = new Set(['id','castId','castName','queuedAt','startedAt','endedAt','endReason','assignmentKind']);
 const id = (value) => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 128;
 const instant = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15;
@@ -41,6 +42,7 @@ export function isValidCastRotationCommand(action) {
   if (!id(action?.ticketId)) return false;
   switch (action.mode) {
     case 'enqueue': return id(action.castId) && (action.assignmentKind === undefined || Object.hasOwn(castRotationAssignmentLabels,action.assignmentKind));
+    case 'correct': return id(action.assignmentId) && id(action.castId) && Object.hasOwn(castRotationAssignmentLabels,action.assignmentKind);
     case 'start': return id(action.assignmentId) && (action.sourceId === undefined || id(action.sourceId));
     case 'swap': return id(action.assignmentId) && id(action.nextId);
     case 'next':
@@ -74,10 +76,17 @@ export function applyCastRotation(state, action, at, actor, allocateId) {
   const ticket = state.tickets.find(({id:ticketId,status}) => ticketId === action.ticketId && status === 'open');
   check(state.day.status === 'open' && ticket,'営業中・会計前の伝票を選択してください。');
   const rows = ticket.castRotation ??= [];
-  if (action.mode === 'enqueue') {
+  if (action.mode === 'enqueue' || action.mode === 'correct') {
+    const entry = action.mode === 'correct' ? rows.find(({id:entryId}) => entryId === action.assignmentId) : null;
+    check(action.mode === 'enqueue' || entry && live(entry) && !assigned(entry), '訂正できるのは待機中の割当です。');
     const cast = state.cast.find(({id:castId,enabled}) => castId === action.castId && enabled !== false);
     check(cast,'在籍キャストを選択してください。');
-    check(!rows.some((entry) => entry.castId === cast.id && live(entry)), 'このキャストは同じ伝票で待機または接客中です。');
+    check(!rows.some((row) => row !== entry && row.castId === cast.id && live(row)), 'このキャストは同じ伝票で待機または接客中です。');
+    if (entry) {
+      check(entry.castId !== cast.id || (entry.assignmentKind ?? 'main') !== action.assignmentKind, '変更するキャストまたは担当区分を選択してください。');
+      Object.assign(entry,{castId:cast.id,castName:cast.name,assignmentKind:action.assignmentKind});
+      return;
+    }
     check(rows.length < castRotationLimit, 'この伝票に登録できる付け回しは200件までです。');
     rows.push({id:allocateId('rotation'),castId:cast.id,castName:cast.name,queuedAt:at,startedAt:null,endedAt:null,
       ...(action.assignmentKind && {assignmentKind:action.assignmentKind})});

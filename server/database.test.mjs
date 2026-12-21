@@ -2357,6 +2357,24 @@ test('cloud initial companion seating and cast rotation persist in one revision 
   assert.equal(result.state.tickets[1].castRotation[0].endedAt,null);
   const audit = (await listAudit(db,owner,tenant)).events.find(({reason})=>reason === '接客先を移動');
   assert.equal(audit.after.length,2);
+  const queued = await run(helper,result.revision,'queue-correction',change(b.id,'enqueue',{castId:'cast2'}));
+  const assignmentId = queued.state.tickets[1].castRotation.at(-1).id;
+  const correct = change(b.id,'correct',{assignmentId,castId:'cast3',assignmentKind:'help'});
+  const remove = change(b.id,'remove',{assignmentId});
+  await assert.rejects(run(helper,queued.revision,'staff-correction',correct),{code:'forbidden'});
+  await assert.rejects(run(helper,queued.revision,'staff-cancellation',remove),{code:'forbidden'});
+  const corrected = await run(owner,queued.revision,'owner-correction',correct);
+  await assert.rejects(run(owner,queued.revision,'stale-cancellation',remove),{code:'revision-conflict'});
+  await run(owner,corrected.revision,'owner-cancellation',remove);
+  const [,reloaded] = (await readState(db,owner,tenant)).state.tickets;
+  assert.equal(reloaded.castRotation[0].endedAt,null);
+  assert.equal(reloaded.castRotation[1].id,assignmentId);
+  assert.equal(reloaded.castRotation[1].castId,'cast3');
+  assert.equal(reloaded.castRotation[1].endReason,'removed');
+  const correction = (await listAudit(db,owner,tenant)).events.find(({reason})=>reason === '待機の割当を訂正');
+  assert.equal(correction.actor.id,owner.uid);
+  assert.equal(correction.before[0].assignment.castId,'cast2');
+  assert.equal(correction.after[0].assignment.castId,'cast3');
   await assert.rejects(readState(db,outsider,tenant),{code:'store-access'});
 });
 
