@@ -566,6 +566,15 @@
   :where(html[data-theme="dark"]) .ops-practice-steps .is-complete { color: #a0e5cb; border-color: #3a6e60; }
   :where(html[data-theme="dark"]) .rotation-list small { color: var(--muted); }
   :where(html[data-theme="dark"]) .individual-checkout-panel { background: var(--panel); }
+  /* checkout.css */
+  :where(html[data-theme="dark"]) .np-checkout-total, :where(html[data-theme="dark"]) .np-checkout-cash, :where(html[data-theme="dark"]) .np-checkout-details, :where(html[data-theme="dark"]) .np-checkout-extra, :where(html[data-theme="dark"]) .np-checkout-split { background: var(--np-surface,var(--panel)); }
+  :where(html[data-theme="dark"]) .np-checkout-total { background: var(--np-brand-soft,var(--panel)); border-color: var(--np-brand-line,var(--line)); }
+  :where(html[data-theme="dark"]) .np-checkout-total [data-checkout-total] { color: var(--np-ink,var(--text)); }
+  :where(html[data-theme="dark"]) .np-checkout-total-meta, :where(html[data-theme="dark"]) .np-checkout-cash-due, :where(html[data-theme="dark"]) .np-checkout-context { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-checkout-methods .btn[aria-pressed="true"] { color: var(--np-brand,var(--accent)); background: var(--np-brand-soft,var(--panel)); border-color: var(--np-brand,var(--accent)); }
+  :where(html[data-theme="dark"]) .np-checkout-cash [data-checkout-cash-due], :where(html[data-theme="dark"]) .np-checkout-cash .result-bar strong { color: var(--np-ink,var(--text)); }
+  :where(html[data-theme="dark"]) .np-checkout-cash .result-warn strong { color: var(--np-warning,var(--text)); }
+  :where(html[data-theme="dark"]) .np-checkout-helper { color: var(--np-subtle,var(--muted)); }
   /* customer-ui.css */
   :where(html[data-theme="dark"]) .customer-workspace-nav { border-color: #405e87; background: #202b40ad; box-shadow: 0 4px 15px #060c180e; }
   :where(html[data-theme="dark"]) .customer-workspace-nav .btn:not([aria-current]) { background: transparent; border-color: transparent; box-shadow: none; }

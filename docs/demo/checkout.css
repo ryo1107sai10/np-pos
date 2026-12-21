@@ -1,0 +1,68 @@
+.np-checkout-dialog .modal-body { align-content: start; gap: 10px; }
+.np-checkout-dialog :is(.btn,input,select) { min-height: 44px; }
+.np-checkout-dialog :is(fieldset,input,select,.field) { min-width: 0; }
+.np-checkout-dialog .field { margin: 0; }
+.np-checkout-dialog .modal-foot { flex: none; }
+.np-checkout-dialog :is(#payment-note,#cash-tender,#card-fee-preview,[data-checkout-terminal-note],[data-checkout-fee])[hidden] { display: none; }
+.np-checkout-total, .np-checkout-cash, .np-checkout-details, .np-checkout-extra, .np-checkout-split {
+  min-width: 0;
+  border: 1px solid var(--np-stroke,var(--line));
+  border-radius: 12px;
+  background: var(--np-surface,var(--panel));
+}
+.np-checkout-total {
+  display: grid;
+  gap: 4px;
+  padding: 13px 12px;
+  background: var(--np-brand-soft,var(--panel));
+  border-color: var(--np-brand-line,var(--line));
+}
+.np-checkout-total > div:first-child, .np-checkout-total-meta, .np-checkout-cash-due {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px;
+}
+.np-checkout-total h3 { margin: 0; font-size: 14px; }
+.np-checkout-total [data-checkout-total] {
+  color: var(--np-ink,var(--text)); font-size: clamp(24px,7vw,34px); line-height: 1.15; overflow-wrap: anywhere;
+}
+.np-checkout-total-meta, .np-checkout-cash-due, .np-checkout-context {
+  color: var(--np-subtle,var(--muted)); font-size: 12px;
+}
+.np-checkout-total-meta:has(> :only-child[hidden]) { display: none; }
+.np-checkout-context { overflow-wrap: anywhere; }
+.np-checkout-methods { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; }
+.np-checkout-methods .btn {
+  min-width: 0; min-height: 48px; padding: 4px; justify-content: center; gap: 4px;
+  white-space: nowrap; font-size: 13px;
+}
+.np-checkout-methods .btn[aria-pressed="true"] {
+  color: var(--np-brand,var(--accent)); background: var(--np-brand-soft,var(--panel)); border-color: var(--np-brand,var(--accent));
+}
+.np-checkout-cash:not([hidden]), .np-checkout-split { display: grid; gap: 8px; padding: 9px 10px; }
+.np-checkout-cash-input { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 6px; }
+.np-checkout-cash-input .btn { padding-inline: 8px; white-space: nowrap; }
+.np-checkout-cash [data-checkout-cash-due], .np-checkout-cash .result-bar strong { color: var(--np-ink,var(--text)); }
+.np-checkout-cash .result-bar strong { font-size: 19px; }
+.np-checkout-cash .result-warn strong { color: var(--np-warning,var(--text)); }
+.np-checkout-cash input, .np-checkout-dialog .payment-row :is(input,select) { width: 100%; }
+.np-checkout-cash input { appearance: textfield; }
+.np-checkout-cash input::-webkit-inner-spin-button, .np-checkout-cash input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.np-checkout-one-payment { display: block; margin: 0; }
+.np-checkout-one-payment [data-payment-brand-fields]:empty { display: none; }
+.np-checkout-dialog #payment-rows:has(.np-checkout-one-payment [data-payment-brand-fields]:empty) { display: none; }
+.np-checkout-details, .np-checkout-extra { padding: 0 10px; }
+.np-checkout-dialog :is(.np-checkout-details,.np-checkout-extra) > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  min-height: 44px; padding: 5px 0; font-size: 13px; font-weight: 680; cursor: pointer;
+}
+.np-checkout-dialog :is(.np-checkout-details,.np-checkout-extra) > summary::-webkit-details-marker { display: none; }
+.np-checkout-dialog :is(.np-checkout-details,.np-checkout-extra)[open] > summary > .icon { transform: rotate(180deg); }
+.np-checkout-details[open] > dl, .np-checkout-extra[open] > div { padding-bottom: 8px; }
+.np-checkout-extra > div { display: grid; gap: 6px; }
+.np-checkout-helper { margin: 0; color: var(--np-subtle,var(--muted)); font-size: 12px; }
+.np-checkout-split .payment-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; }
+@media (max-width: 480px) {
+  .np-checkout-dialog .modal-body { padding: 10px; }
+  .np-checkout-dialog .modal-foot { display: grid; grid-template-columns: auto minmax(0,1fr); padding-inline: 10px; }
+  .np-checkout-dialog :is(input,select) { font-size: 16px; }
+  .np-checkout-methods .btn { flex-wrap: wrap; }
+}
