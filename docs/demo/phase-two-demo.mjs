@@ -123,6 +123,16 @@ export function createCashDemo(now = Date.now()) {
   return state;
 }
 
+export function createAuditDemo(now = Date.now()) {
+  let state=createCashDemo(now);
+  const manager={id:'audit-demo-manager',label:'佐伯マネージャー',role:'manager'};
+  state=apply(state,{type:'recordCashMovement',kind:'expense',category:'supplies',amount:900,
+    reason:'備品を購入',destination:'文具店'},now,manager);
+  const movement=state.cashMovements.at(-1);
+  return apply(state,{type:'editCashMovement',movementId:movement.id,kind:movement.kind,category:movement.category,
+    amount:1200,destination:movement.destination,reason:movement.reason,correctionReason:'レシートの金額を照合'},now,demoAdmin);
+}
+
 export function createPeriodReportDemo(now = Date.now(), {commission=false} = {}) {
   const minute = 60_000;
   const day = 86_400_000;

@@ -1532,7 +1532,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
         (kind==='day'?!result.day:!Array.isArray(result.records)))throw new CloudError('invalid-response','締め済み伝票の取得結果を確認できませんでした。');
       return result;
     },
-    async listAudit({ before, limit, ticketId, registerDate } = {}) {
+    async listAudit({before,limit,ticketId,registerDate,date,actorQuery,actionQuery} = {}) {
       const scope = activeScope;
       assertScope(scope);
       const roleSerial = scope.roleSerial;
@@ -1547,10 +1547,15 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       if (limit != null) query.set('limit', limit);
       if (ticketId != null) query.set('ticketId',ticketId);
       if (registerDate != null) query.set('registerDate',registerDate);
+      for (const [key,value] of Object.entries({date,actorQuery,actionQuery})) if (value) query.set(key,value);
       const suffix = query.size ? `?${query}` : '';
       const result = await request(`${storePath(scope)}/audit${suffix}`);
       assertScope(scope);
       assertAdmin();
+      if(!Array.isArray(result.events)||!(result.nextBefore===null||Number.isSafeInteger(result.nextBefore)
+        &&result.nextBefore>0&&(before==null||result.nextBefore<before))){
+        throw new CloudError('invalid-response','監査ログの取得結果を確認できませんでした。');
+      }
       return result;
     },
     async listSecurityAudit({groupId,before,limit=30}={}) {

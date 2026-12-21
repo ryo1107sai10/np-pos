@@ -68,6 +68,8 @@ import { formatVisitEndCountdown, getVisitEndNotices, recordVisitEndAnnouncement
 import { canWaivePaymentFee, depositGrossAmount, getCardFee, getCardFeeSettings, getDepositPaymentTerms } from './card-fee.mjs';
 import { getSettlementPaymentFees } from './engine.mjs';
 import { getMonthlyReportSales, getReportDates, getReportPeriod, isReportDate } from './report-period.mjs';
+import { auditQueryLimit, matchesAuditFilters } from './audit-filters.mjs';
+import { encodeCsv } from './csv-file.mjs';
 import { buildDailyReportCsv, buildRegisterCloseCsv } from './report-export.mjs';
 import { buildFreeeCsv, buildFreeeExpenseCsv, getFreeeExpenses, readFreeeExpenseFields, renderFreeeExpenseFields } from './freee-export.mjs';
 import { accountingCsvColumns, accountingCsvEditor, accountingCsvPreview, buildCustomAccountingCsv, readAccountingCsvEditor } from './accounting-csv.mjs';
@@ -100,11 +102,11 @@ import { findPrintableTicket, getPrintAutoKind, getPrintDocuments, printVersion,
 import { printDocumentTitles, printSettingsDocumentKinds, renderDailyPayReceipt, renderExtensionQuote, renderPrintOptions, renderPrintPreview, renderPrintSettings, renderPrintTest } from './print-ui.mjs';
 import { eposReceiptDocuments, epsonAssistantLink, makeEposReceipt, readReceiptPrinter, receiptPrinterFromForm,
   renderReceiptPrinterFields, saveReceiptPrinter, sendEposLan } from './receipt-printer.mjs';
-import { createPayrollCarryDemo,createHelpCompensationDemo, createCustomerInsightsDemo, createOperationalReviewDemo, createBillingDemo, createBookingDemo, createBottleKeepDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createRotationDemo, createShiftDemo, createVisitAnalyticsDemo } from './phase-two-demo.mjs';
+import { createPayrollCarryDemo,createHelpCompensationDemo, createCustomerInsightsDemo, createOperationalReviewDemo, createAuditDemo, createBillingDemo, createBookingDemo, createBottleKeepDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createRotationDemo, createShiftDemo, createVisitAnalyticsDemo } from './phase-two-demo.mjs';
 import * as customerUI from './customer-ui.mjs';
 import { buildCustomerCohortCsv, customerRankLabels, getCustomerInsights } from './customer-insights.mjs';
 import { renderCustomerInsights, renderCustomerRankSettings, readCustomerRankSettings } from './customer-insights-ui.mjs';
-import { operationReason, renderAuditLog, renderDiscountForm, renderPersonalSalesAdjustment } from './operations-ui.mjs';
+import { auditCsvHeaders, auditCsvRows, operationReason, renderAuditLog, renderDiscountForm, renderPersonalSalesAdjustment, visibleAuditEntries } from './operations-ui.mjs';
 import { getAdjustablePersonalSalesPeople, personalSalesDiscountModes } from './personal-sales.mjs';
 import { getOperationsGuideTopic, getPracticeStatus, renderGuideResults, renderPracticeProgress } from './practice-guide.mjs';
 import { paymentCorrectionModel, readPaymentCorrection, renderPaymentCorrection, updatePaymentCorrection } from './payment-correction-ui.mjs';
@@ -203,7 +205,7 @@ const dateTime = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', hour
 const prettyDate = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', month: 'long', day: 'numeric', weekday: 'short' });
 const number = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 6 });
 const ownerActions = new Set(['coupon-new','coupon-apply','coupon-revoke','coupon-remove','coupon-history','coupon-csv','alert-thresholds','profit-inputs','profit-csv','settlement-facts-export','store-settings', 'stock-settings','menu-price-settings','menu-price-cancel','menu-price-history-more','cast-rate-settings','cast-rate-cancel','cast-rate-history-more', 'edit-layout', 'layout-transfer', 'layout-export',
-  'discount-review', 'discount-reject', 'cancel-settlement', 'partial-refund', 'partial-refund-line', 'reopen-ticket', 'audit-log', 'audit-more', 'ops-settings', 'print-settings', 'billing-settings', 'billing-settings-tab', 'calculation-settings', 'customer-merge', 'customer-link', 'customer-import', 'settled-ticket-customer', 'settled-ticket-payment', 'set-schedule',
+  'discount-review', 'discount-reject', 'cancel-settlement', 'partial-refund', 'partial-refund-line', 'reopen-ticket', 'ops-settings', 'print-settings', 'billing-settings', 'billing-settings-tab', 'calculation-settings', 'customer-merge', 'customer-link', 'customer-import', 'settled-ticket-customer', 'settled-ticket-payment', 'set-schedule',
   'accounting-settings', 'accounting-add-column', 'accounting-remove-column','correct-register-count','role-policy',
   'cash-accounts','cash-account-add','cash-account-remove-new','settled-ticket-companions','demo-backup','demo-backup-download']);
 const managerActions = new Set(['ticket-split','ticket-merge','ticket-partial-settle','open', 'close', 'stock-adjust', 'stocktake', 'stock-cancel-purchase', 'discount', 'cancel-line', 'cancel-deposit', 'customer-detail', 'customer-new', 'customer-edit', 'customer-visit',
@@ -733,6 +735,8 @@ async function openRefundApproval(action,approvalId,decision){
 function approvalPage(){page='refund-approvals';history.replaceState(null,'','#refund-approvals');window.scrollTo(0,0);}
 function permittedAction(action) {
   if (isDeviceLocked()) return false;
+  if(['audit-log','audit-more','audit-today','audit-export'].includes(action))return currentRole()==='admin'
+    &&(!cloudState.store||cloudState.store.hasState&&cloudState.status==='synced'&&!cloudState.pending&&!cloudState.coldOffline&&!cloudState.historyReadOnly);
   if(['register-history-clear','register-history-more','archive-register-open'].includes(action))return page==='register'&&canOpenPage(page)
     &&(action!=='archive-register-open'||Boolean(cloudState.liveScope)&&permittedAction('archive-search'));
   if(action==='cash-more')return page==='cash'&&canOpenPage(page);
@@ -781,7 +785,6 @@ function permittedAction(action) {
         &&['staff-payroll','attendance'].includes(page)&&roleAllowsAction(state,currentRole(),action,currentProfileId())
         &&(!Object.hasOwn(scopedStaffPayrollActions,action)||cloudState.liveScope.commands.includes(scopedStaffPayrollActions[action]));
     }
-    if(['audit-log','audit-more'].includes(action))return currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.pending;
     if(['cancelled-receipt','scope-cancelled-page'].includes(action))return currentRole()==='admin'&&cloudState.status==='synced'&&Boolean(cloudState.liveScope.todayReport);
     if(action.startsWith('refund-approval-')){
       const command={'refund-approval-enable':'enableRefundApproval','refund-approval-disable':'requestRefundApproval','refund-approval-review':'reviewRefundApproval','refund-approval-execute':'executeRefundApproval','refund-approval-export':'reviewRefundApproval'}[action];
@@ -3230,34 +3233,104 @@ async function loadSecurityAuditPage() {
   finally { active.loading=false; if (modal===active&&dialog.open) paintDialog(); }
 }
 
-async function loadAuditPage() {
-  const active = modal;
-  if (active?.type !== 'audit-log' || active.loading) return;
-  active.loading = true; active.failed = '';
+const auditPageSize=30;
+
+function openAuditLog({ticketAuditId,registerAuditDate,filters}={}) {
+  if(!permittedAction('audit-log'))return;
+  const today=businessDate(Date.now(),0);
+  openDialog('audit-log',{entries:[],more:false,today,ticketAuditId,registerAuditDate,uid:cloudState.user?.uid,
+    filters:ticketAuditId||registerAuditDate?undefined:filters??{date:today}});
+  void loadAuditPage();
+}
+
+function canReadAudit(active) {
+  return active.storeId===cloudState.store?.id&&active.uid===cloudState.user?.uid&&permittedAction('audit-log');
+}
+
+function activeAudit(active) {
+  return active?.type==='audit-log'&&modal===active&&dialog.open&&canReadAudit(active);
+}
+
+function refreshAuditDialog(active) {
+  if(!activeAudit(active))return;
+  const body=dialog.querySelector('.modal-body'),scroll=body?.scrollTop;
+  const fields=[...dialog.querySelectorAll('[name=auditDate],[name=auditActor],[name=auditAction]')];
+  const focus=document.activeElement;
+  const focusedName=fields.includes(focus)?focus.name:null;
+  const focusedAction=dialog.contains(focus)?focus.dataset.action:null;
+  const selection=focusedName?[focus.selectionStart,focus.selectionEnd]:null;
+  const rows=[...dialog.querySelectorAll('[data-audit-entry]')];
+  active.openRows=rows.length?new Set(rows.filter(row=>row.open).map(row=>row.dataset.auditEntry)):undefined;
+  active.openOptions=new Set([...dialog.querySelectorAll('[data-work-options][open]')].map(row=>row.dataset.workOptions));
   paintDialog();
-  try {
-    if (cloudState.store) {
-      const { events, nextBefore, integrity } = await cloud.listAudit({before:active.before, limit:30,ticketId:active.ticketAuditId,
-        registerDate:active.registerAuditDate});
-      if (modal !== active || !dialog.open) return;
-      active.entries.push(...events);
-      if (integrity && active.integrity?.status !== 'mismatch') active.integrity = integrity;
-      active.before = nextBefore;
-      active.more = nextBefore != null;
-    } else {
-      const entries = (state.auditLog ?? []).filter((entry)=> (!active.ticketAuditId
-        || (entry.target?.kind === 'ticket' && (entry.target.id === active.ticketAuditId || entry.relatedTicketIds?.includes(active.ticketAuditId))))
-        && (!active.registerAuditDate || (entry.businessDate === active.registerAuditDate
-          && ['close','correctRegisterCount'].includes(entry.action))));
-      active.entries.push(...entries.slice(active.entries.length, active.entries.length + 30));
-      active.more = active.entries.length < entries.length;
+  for(const field of fields) {
+    const replacement=dialog.querySelector(`[name=${field.name}]`);
+    if(!replacement)continue;
+    replacement.value=field.value;
+    if(field.name===focusedName){
+      replacement.focus({preventScroll:true});
+      if(selection[0]!==null)replacement.setSelectionRange(...selection);
     }
-  } catch (error) {
-    active.failed = error.message;
-  } finally {
-    active.loading = false;
-    if (modal === active && dialog.open) paintDialog();
   }
+  if(focusedAction)dialog.querySelector(`[data-action=${focusedAction}]`)?.focus({preventScroll:true});
+  if(body)dialog.querySelector('.modal-body').scrollTop=scroll;
+}
+
+async function readAuditPage(active,before=active.before) {
+  const filters={...active.filters,ticketId:active.ticketAuditId,registerDate:active.registerAuditDate};
+  const select=entries=>visibleAuditEntries(entries).filter(entry=>matchesAuditFilters(entry,filters));
+  if(cloudState.store) {
+    const result=await cloud.listAudit({...filters,before,limit:auditPageSize});
+    return {...result,events:select(result.events)};
+  }
+  const entries=active.localEntries??=select(state.auditLog??[]).sort((a,b)=>b.at-a.at);
+  const start=before??0,end=start+auditPageSize;
+  return {events:entries.slice(start,end),nextBefore:end<entries.length?end:null};
+}
+
+async function loadAuditPage() {
+  const active=modal;
+  if(!activeAudit(active)||active.loading)return;
+  active.loading=true;
+  active.failed='';
+  refreshAuditDialog(active);
+  try{
+    // Old API releases ignore the new query fields. Keep looking through
+    // pages until the selected day and filters return visible records.
+    do {
+      const {events,nextBefore,integrity}=await readAuditPage(active);
+      if(!activeAudit(active))return;
+      active.entries.push(...events);
+      active.before=nextBefore;
+      active.more=nextBefore!==null;
+      if(integrity&&active.integrity?.status!=='mismatch')active.integrity=integrity;
+      if(events.length)break;
+    } while(active.more);
+  }catch(error){active.failed=error.message;}
+  finally{active.loading=false;refreshAuditDialog(active);}
+}
+
+async function exportAuditLog() {
+  const active=modal;
+  if(!activeAudit(active)||!permittedAction('audit-export')||active.loading||active.exporting||!active.entries.length)return;
+  active.exporting=true;
+  active.exportProgress='CSVを作成しています…';
+  refreshAuditDialog(active);
+  try{
+    const chunks=[encodeCsv([auditCsvHeaders,...auditCsvRows(active.entries)])];
+    let cursor=active.more?active.before:null;
+    while(cursor!==null){
+      const {events,nextBefore}=await readAuditPage(active,cursor);
+      if(!activeAudit(active)||!permittedAction('audit-export'))return;
+      if(events.length)chunks.push(encodeCsv(auditCsvRows(events)).slice(1));
+      cursor=nextBefore;
+    }
+    if(!activeAudit(active)||!permittedAction('audit-export'))return;
+    const date=active.filters?.date??active.registerAuditDate??active.today;
+    downloadFile(`np-pos-audit-${date}.csv`,new Blob(chunks,{type:'text/csv;charset=utf-8'}));
+    active.exportProgress='CSVを書き出しました。';
+  }catch(error){active.exportProgress=error.message;}
+  finally{active.exporting=false;refreshAuditDialog(active);}
 }
 
 function label(title, control, help = '') {
@@ -3799,12 +3872,16 @@ function paintDialog(layoutFileInput) {
     case 'security-audit':
       present('権限変更履歴',renderSecurityAudit(modal,{escape,button}),null,{style:'ops-modal'}); return;
     case 'review-operational-alert': {const alert=getOperationalAlerts(state).alerts.find(row=>row.id===modal.alertId);present('確認した内容を記録',`<p class="form-copy">${escape(alert?.title??'確認候補')} · ${escape(alert?.detail??'')}</p>${operationReason({title:'確認結果・対応内容'})}`,'確認を記録');return;}
-    case 'audit-log':
-      present(modal.registerAuditDate ? 'レジ締めの操作履歴' : modal.ticketAuditId ? '伝票の操作履歴' : '監査ログ',
-        (modal.registerAuditDate ? `<p class="form-copy">営業日 ${escape(modal.registerAuditDate)}</p>` : '')
-          + (cloudState.store && currentRole()==='admin' && !modal.ticketAuditId && !modal.registerAuditDate ? button('権限変更履歴','security-audit',{tone:'quiet'}) : '')
-          + renderAuditLog(modal,{escape,icon}),null,{style:'ops-modal'});
-      return;
+    case 'audit-log': {
+      const title=modal.registerAuditDate?'レジ締めの操作履歴':modal.ticketAuditId?'伝票の操作履歴':'監査ログ';
+      const securityTools=cloudState.store&&modal.filters?button('権限変更履歴','security-audit',{tone:'quiet'}):'';
+      const options={...modal,canExport:permittedAction('audit-export')};
+      const body=canReadAudit(modal)
+        ? (modal.registerAuditDate?`<p class="form-copy">対象の営業日 ${escape(modal.registerAuditDate)}</p>`:'')
+          +renderAuditLog(options,{escape,icon,button,securityTools})
+        :'<p class="notice">監査ログを表示するには店舗管理者の権限が必要です。</p>';
+      present(title,body,null,{style:'ops-modal np-audit-dialog'});return;
+    }
     case 'ops-settings': {
       const register = getRegisterSettings(state);
       present('運用設定',`<p class="form-copy">マネージャーが承認なしで適用できる、小計に対する値引きの上限です。</p>
@@ -4070,7 +4147,7 @@ function paintDialog(layoutFileInput) {
         present('体験クエスト','<p class="form-copy">体験クエストの練習中です。</p>' + button('練習を終了','practice-stop'),null,{style:'ops-modal'});
         return;
       }
-      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('レジ締めを試す','demo-register',{glyph:'wallet'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('歩合・成績を試す','demo-commission',{glyph:'users'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('付け回しを試す','demo-rotation',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('ボトルキープを試す','demo-bottles',{glyph:'box'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
+      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('レジ締めを試す','demo-register',{glyph:'wallet'})}${button('監査ログを試す','demo-audit',{glyph:'history'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('歩合・成績を試す','demo-commission',{glyph:'users'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('付け回しを試す','demo-rotation',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('ボトルキープを試す','demo-bottles',{glyph:'box'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
         <section aria-labelledby="demo-role-label"><h3 id="demo-role-label">デモの権限</h3><p class="form-copy">現在の権限は${escape(currentRoleLabel())}です。同じデモデータで役割を切り替えて確認できます。</p><div class="ops-actions">${['admin','manager','staff','cast'].map((role) =>
           button(`${cloudLabels[role]}で試す`,'demo-role',{id:role,tone:!currentProfileId()&&role===demoRole?'primary':'secondary'})).join('')}
           ${Object.entries(state.rolePolicy?.custom ?? {}).map(([id,{label}]) => button(`${escape(label)}で試す`,'demo-role',
@@ -6421,12 +6498,14 @@ function clickAction(target) {
   if (action === 'security-audit-more') { void loadSecurityAuditPage(); return; }
   if (action === 'audit-log') {
     const registerAuditDate = target.dataset.registerAudit ? id : undefined;
-    if (registerAuditDate && !state.closedDays.some(({date}) => date === registerAuditDate)) return;
-    openDialog(action,{entries:[],more:false,ticketAuditId:target.dataset.ticketAudit ? id : undefined,registerAuditDate});
-    void loadAuditPage();
+    if(registerAuditDate&&!state.closedDays.some(({date})=>date===registerAuditDate)
+      &&!cloudState.liveScope?.closedDates.includes(registerAuditDate))return;
+    openAuditLog({ticketAuditId:target.dataset.ticketAudit?id:undefined,registerAuditDate});
     return;
   }
   if (action === 'audit-more') { void loadAuditPage(); return; }
+  if (action === 'audit-today' && activeAudit(modal) && modal.filters) {openAuditLog();return;}
+  if (action === 'audit-export') {void exportAuditLog();return;}
   if (action === 'ops-guide') { void openOperationsGuide(); return; }
   if (action === 'ops-guide-explain') { void explainGuideTopic(id,target); return; }
   if (action.startsWith('line-notifications')) { void handleLineSettings(action,target); return; }
@@ -7202,8 +7281,9 @@ function clickAction(target) {
     return;
   }
   if (['demo','open','seat','close'].includes(action)) {openDialog(action); return;}
-  if (['demo-start','demo-live','demo-cash','demo-register','demo-reports','demo-commission','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-bottles','demo-customer-insights'].includes(action)) {
+  if (['demo-start','demo-live','demo-cash','demo-register','demo-audit','demo-reports','demo-commission','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-bottles','demo-customer-insights'].includes(action)) {
     const fromOpening = action === 'demo-start';
+    const auditSample = action === 'demo-audit';
     const registerSample = action === 'demo-register';
     const cashSample = action === 'demo-cash' || registerSample;
     const reportSample = action === 'demo-reports';
@@ -7223,9 +7303,9 @@ function clickAction(target) {
     const customerNoticeSample = action === 'demo-customer-notices';
     const bottleSample = action === 'demo-bottles';
     const customerInsightsSample = action === 'demo-customer-insights';
-    let sample = carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : bottleSample ? createBottleKeepDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : shiftSample ? createShiftDemo() : bookingSample ? createBookingDemo() : rotationSample ? createRotationDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample || commissionSample ? createPeriodReportDemo(Date.now(),{commission:commissionSample})
+    let sample = auditSample?createAuditDemo():carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : bottleSample ? createBottleKeepDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : shiftSample ? createShiftDemo() : bookingSample ? createBookingDemo() : rotationSample ? createRotationDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample || commissionSample ? createPeriodReportDemo(Date.now(),{commission:commissionSample})
       : cashSample ? createCashDemo() : createPhaseTwoDemo(fromOpening ? 'closed' : 'live');
-    if (carrySample || helpSample || alertSample || cashSample || reportSample || commissionSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || bookingSample || rotationSample || dutySample || customerNoticeSample || bottleSample || customerInsightsSample) demoRole = 'admin';
+    if (auditSample || carrySample || helpSample || alertSample || cashSample || reportSample || commissionSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || bookingSample || rotationSample || dutySample || customerNoticeSample || bottleSample || customerInsightsSample) demoRole = 'admin';
     if (fromOpening) {
       sample.tables = structuredClone(state.tables);
       sample.layoutAreas = getLayoutAreas(state);
@@ -7260,8 +7340,9 @@ function clickAction(target) {
     if (!fromOpening) setFloorView('list',getLayoutAreas(state)[0]);
     if(carrySample){payrollMonth=sample.day.date.slice(0,7);payrollCastId='cast2';}
     const laborPage=page==='attendance' ? 'attendance' : 'labor';
-    go(bottleSample?'bottles':commissionSample?'commission':rotationSample?'rotation':carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : shiftSample ? 'shifts' : helpSample || payrollSample ? 'payroll' : reportSample ? 'reports' : registerSample ? 'register' : cashSample ? 'cash' : 'floor');
+    go(bottleSample?'bottles':commissionSample?'commission':rotationSample?'rotation':carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : shiftSample ? 'shifts' : helpSample || payrollSample ? 'payroll' : reportSample || auditSample ? 'reports' : registerSample ? 'register' : cashSample ? 'cash' : 'floor');
     if (fromOpening) openDialog('open');
+    else if(auditSample)openAuditLog();
     else if (bookingSample) {
       openFloorQueue();
       toast('予約と来店待ちのサンプルを読み込みました。');
@@ -7570,6 +7651,14 @@ function submitDialog(form) {
     return;
   }
   switch(modal.type) {
+    case 'audit-log': {
+      if(!activeAudit(modal)||!modal.filters)return;
+      const date=value('auditDate')||modal.today;
+      if(!isReportDate(date)||date>businessDate(Date.now(),0))throw new Error('操作日を確認してください。');
+      openAuditLog({filters:{date,actorQuery:(value('auditActor')??'').trim().slice(0,auditQueryLimit),
+        actionQuery:(value('auditAction')??'').trim().slice(0,auditQueryLimit)}});
+      break;
+    }
     case 'commission-campaign-add':
       if(permittedAction(modal.type)) void commitCommissionCampaign({type:'addCommissionCampaign',rule:{
         name:value('campaignName'),menuId:value('campaignMenuId'),castId:value('campaignCastId')||null,
@@ -8944,7 +9033,7 @@ window.addEventListener('beforeunload',event=>{
 dialog.addEventListener('close',()=> {
   if (!dialog.open) {
     if(modal?.type==='cloud'&&!visibleDeviceLock){cloud.cancelMfa();dialog.replaceChildren();}
-    if(['merchant-reconciliation','active-records'].includes(modal?.type))dialog.replaceChildren();
+    if(['merchant-reconciliation','active-records','audit-log'].includes(modal?.type))dialog.replaceChildren();
     if(modal?.scopedCustomer)dialog.replaceChildren();
     activeBarcodeScan?.close();
     const wasOrder=modal?.type==='order';
