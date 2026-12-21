@@ -59,7 +59,7 @@ const groups = {
   },
   staffing:{
     title:'シフト・勤怠', detail:'シフト一覧、勤務希望と打刻の確認・訂正',
-    commands:['saveShift','removeShift','reviewCastAttendance','saveManagedAttendance','saveStaffAttendance','voidStaffAttendance','saveAttendanceBatch'],
+    commands:['saveShift','removeShift','saveShiftBatch','reviewCastAttendance','saveManagedAttendance','saveStaffAttendance','voidStaffAttendance','saveAttendanceBatch'],
     actions:[], pages:['shifts','attendance'],
   },
 };
@@ -102,7 +102,7 @@ const permissions = {
   editHourlyRates:{title:'勤務者・キャストの時給を登録・訂正',commands:['saveStaffRate','savePayrollRate'],actions:[]},
   staffing:{...groups.staffing,commands:[],actions:[]},
   editStaffing:{title:'シフト・勤怠の登録・承認',commands:groups.staffing.commands,
-    actions:['shift-new','shift-edit','shift-remove','attendance-editor','attendance-review','attendance-break-add','attendance-break-remove',
+    actions:['shift-new','shift-edit','shift-remove','shift-approve','shift-batch','attendance-editor','attendance-review','attendance-break-add','attendance-break-remove',
       'attendance-staff-editor','attendance-staff-void','attendance-batch','attendance-batch-back']},
 };
 const managerOnly = new Set(['transferTickets','serviceHours','editOrders','discounts','voidTickets','editCustomers','editInventory',

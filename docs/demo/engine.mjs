@@ -2175,7 +2175,7 @@ function reduce(state, action, now, actor, context = null) {
     if(pricing!==undefined)next.seatPricing=pricing;
     return next;
   }
-  if (action.type === 'saveShift' || action.type === 'removeShift') {
+  if (['saveShift','removeShift','saveShiftBatch'].includes(action.type)) {
     applyShiftCommand(next, action, actor, now, () => createId(next, 'shift'));
     return next;
   }

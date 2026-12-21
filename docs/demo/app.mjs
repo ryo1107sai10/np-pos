@@ -96,7 +96,7 @@ import { findPrintableTicket, getPrintAutoKind, getPrintDocuments, printVersion,
 import { printDocumentTitles, printSettingsDocumentKinds, renderDailyPayReceipt, renderExtensionQuote, renderPrintOptions, renderPrintPreview, renderPrintSettings, renderPrintTest } from './print-ui.mjs';
 import { eposReceiptDocuments, epsonAssistantLink, makeEposReceipt, readReceiptPrinter, receiptPrinterFromForm,
   renderReceiptPrinterFields, saveReceiptPrinter, sendEposLan } from './receipt-printer.mjs';
-import { createPayrollCarryDemo,createHelpCompensationDemo, createCustomerInsightsDemo, createOperationalReviewDemo, createBillingDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createVisitAnalyticsDemo } from './phase-two-demo.mjs';
+import { createPayrollCarryDemo,createHelpCompensationDemo, createCustomerInsightsDemo, createOperationalReviewDemo, createBillingDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createShiftDemo, createVisitAnalyticsDemo } from './phase-two-demo.mjs';
 import * as customerUI from './customer-ui.mjs';
 import { buildCustomerCohortCsv, customerRankLabels, getCustomerInsights } from './customer-insights.mjs';
 import { renderCustomerInsights, renderCustomerRankSettings, readCustomerRankSettings } from './customer-insights-ui.mjs';
@@ -124,7 +124,7 @@ import { demoClosedPeriod,validClosedPeriodRange,buildClosedPeriodCsv,closedPeri
 import {buildScopedPayrollRange,renderScopedPayrollRange,buildScopedPayrollRangeCsv,validPayrollRangeRequest} from './scoped-payroll-range.mjs';
 import {scopedOpeningCash,scopedRegisterRecord,scopedEditableCash} from './live-scope.mjs';
 import {renderScopedTodayReport,renderScopedInventory,scopedTodayReportCsv,scopedTodayCashCsv,scopedTodayCashRows,scopedTodayReceipts} from './scoped-today-report.mjs';
-import { readShiftForm, renderShiftEditor, renderShifts } from './shifts-ui.mjs';
+import { readShiftBatch, readShiftForm, renderShiftBatch, renderShiftEditor, renderShiftReview, renderShifts } from './shifts-ui.mjs';
 import { castDutyModes, getAssignableCast, getCastDutyMode } from './cast-duty.mjs';
 import { activeCastAssignments, splitCastRotation } from './cast-rotation.mjs';
 import { renderCastRotationBoard, renderCastRotationHistory, renderCastRotationTicket } from './cast-rotation-ui.mjs';
@@ -241,6 +241,9 @@ let laborRange = {};
 let teamRole = 'all';
 let shiftDate = '';
 let shiftMode = 'week';
+let shiftSearch = '';
+let shiftRequestsOnly = false;
+let shiftListPage = 0;
 let reportExportError = '';
 let commissionCast = '';
 let commissionPeriod = {mode:'day'};
@@ -587,6 +590,8 @@ function canOpenPage(key) {
     if(key==='payroll')return !cloudState.liveScope.omittedFields?.includes('work-schedule.history')&&!cloudState.liveScope.omittedFields?.includes('attendance.history')&&!cloudState.liveScope.omittedFields?.includes('payroll.records.history')&&role==='admin'&&scopedCastPayrollAvailable(cloudState.liveScope)&&roleAllowsPage(state,role,key);
     if(key==='attendance')return !cloudState.liveScope.omittedFields?.includes('attendance.history')&&role==='admin'&&scopedStaffPayrollAvailable(cloudState.liveScope)&&roleAllowsPage(state,role,key);
     if(key==='staff-payroll')return !cloudState.liveScope.omittedFields?.includes('attendance.history')&&!cloudState.liveScope.omittedFields?.includes('payroll.records.history')&&role==='admin'&&scopedStaffPayrollAvailable(cloudState.liveScope)&&roleAllowsPage(state,role,key);
+    if(key==='shifts')return role!=='staff'&&!cloudState.liveScope.omittedFields?.includes('work-schedule.history')
+      && Array.isArray(state.shifts)&&roleAllowsPage(state,role,key,currentProfileId());
     if(key==='refund-approvals')return role==='admin'&&cloudState.liveScope.commands.includes('reviewRefundApproval');
     if(key==='customers')return cloudState.liveScope.commands.includes('saveCustomer')&&['admin','manager'].includes(role)&&roleGroupAllowed(state,role,'customers')&&roleAllowsPage(state,role,key);
     return (key==='reports'||key==='cash'&&role!=='staff')&&Boolean(cloudState.liveScope.todayReport)&&roleGroupAllowed(state,role,'reports');
@@ -659,6 +664,7 @@ const scopedActionCommand=Object.freeze({
   'edit-ticket-line':'editTicketLine','cancel-line':'cancelLine','cancel-ticket-extension':'cancelTicketExtension','ticket-end':'adjustTicketEnd','ticket-set-time':'adjustTicketEnd','ticket-guests':'adjustTicketGuests',
   discount:'discount','discount-review':'approveDiscount','discount-reject':'rejectDiscount',void:'void','edit-deposit':'editDeposit','cancel-deposit':'cancelDeposit',
   'ticket-split':'splitTicket','ticket-merge':'mergeTicket','ticket-partial-settle':'partialSettleTicket','menu-sold-out':'setMenuSoldOut','menu-sold-out-change':'setMenuSoldOut',
+  'shift-new':'saveShift','shift-edit':'saveShift','shift-approve':'saveShift','shift-remove':'removeShift',
   'stock-adjust':'recordStockOperation','correct-register-count':'correctRegisterCount',
   'role-policy':'saveRolePolicy','role-custom-add':'saveRolePolicy','role-custom-remove':'saveRolePolicy','ops-settings':'saveControls','calculation-settings':'saveCalculationSettings','menu-price-settings':'saveMenuPrice','menu-price-cancel':'cancelMenuPrice','menu-price-history-more':'saveMenuPrice','cast-rate-settings':'saveCastRateSchedule','cast-rate-cancel':'cancelCastRateSchedule','cast-rate-history-more':'saveCastRateSchedule',
   'customer-new':'saveCustomer','customer-edit':'saveCustomer','customer-detail':'saveCustomer','customer-anniversary-add':'saveCustomer','customer-anniversary-remove':'saveCustomer',
@@ -695,6 +701,7 @@ async function openRefundApproval(action,approvalId,decision){
 function approvalPage(){page='refund-approvals';history.replaceState(null,'','#refund-approvals');window.scrollTo(0,0);}
 function permittedAction(action) {
   if (isDeviceLocked()) return false;
+  if (['shift-today','shift-period','shift-navigate','shift-requests','shift-page'].includes(action)) return page==='shifts'&&canOpenPage(page);
   if (['floor-more','ticket-more','line-more'].includes(action)) return page === 'floor' && hasWorkspace() && !cloudState.historyReadOnly;
   if(action.startsWith('active-record-'))return currentRole()==='admin'&&!currentProfileId()&&!cloudState.coldOffline&&(!cloudState.store||cloudState.liveScope?.streamedArchiveMode===true&&cloudState.status==='synced'&&!cloudState.pending&&!cloudState.restricted);
   if(action.startsWith('stock-ledger-'))return currentRole()==='admin'&&!cloudState.coldOffline&&(!cloudState.store||(cloudState.status==='synced'||(cloudState.historyReadOnly||cloudState.liveScope)&&cloudState.status==='conflict')&&cloudState.store.hasState);
@@ -931,7 +938,7 @@ function renderTop() {
     cashReportInterval.mode === 'day' && (!cashReportInterval.date || cashReportInterval.date === state.day.date));
   const date = prettyDate.format(new Date(`${state.day.date}T12:00:00+09:00`));
   return `<div class="workspace-top"><div class="workspace-top-leading">${renderWorkspaceMenuTrigger()}<div class="open-meta"><span class="workspace-store">${icon('store',15)}<span class="store-label">${escape(cloudState.store?.name ?? '銀座店')}</span><span class="mobile-wordmark"><img src="np-pos.svg" width="20" height="20" alt="">NP POS</span></span><span class="meta-sep"></span><span class="business-date">${icon('calendar',15)}<span>${date} 営業日</span></span></div></div><div class="workspace-time"><span class="live ${isOpen ? '' : 'closed'}"><span class="dot"></span>${isOpen ? '営業中' : '営業時間外'}</span><span class="meta-sep"></span><time id="workspace-time">${dateTime.format(Date.now())}</time><span>JST</span></div></div>
-    <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div>${['reports','tickets','stock','customers','attendance','payroll','staff-payroll','staff-payroll-own'].includes(page) ? '' : `<div class="actions">
+    <header class="page-head"><div><h1>${pages[page].title}</h1><p>${pages[page].help}</p></div>${['reports','tickets','stock','customers','attendance','payroll','staff-payroll','staff-payroll-own','shifts'].includes(page) ? '' : `<div class="actions">
     ${page === 'floor' ? renderFloorActions(isOpen) : ''}
     ${isOpen && activeCashReport ? button('閉店処理','close',{glyph:'checkout'}) : ''}
     ${page==='commission'?button('期間別歩合','commission-campaigns',{glyph:'settings'}):''}
@@ -1560,7 +1567,7 @@ function render({ preserveFocus = false } = {}) {
   const focusId = focused?.dataset.id;
   const focusProduct=focused?.dataset.product;
   const focusDock=Boolean(focused?.closest('.detail-dock'));
-  const searchFocus = ['customerSearch','stockSearch'].includes(focused?.name)
+  const searchFocus = ['customerSearch','stockSearch','shiftSearch'].includes(focused?.name)
     ? { name:focused.name, start:focused.selectionStart, end:focused.selectionEnd } : null;
   const now=Date.now();
   const floorLookup=page==='floor'?createFloorLookup(state,now):null;
@@ -1575,7 +1582,7 @@ function render({ preserveFocus = false } = {}) {
   const scopeBanner=cloudState.liveScope?`<section class="panel" aria-label="営業限定モード"><h3>営業限定モード（履歴は分割取得）</h3><p>営業に必要な最新データを取得しています。対応操作はオンラインで確定できます。締め済み履歴は保持されています。${cloudState.liveScope.omittedFields?.includes('masters.active-extra')?' 有効マスターの追加詳細はID別に取得します。':''}${cloudState.liveScope.omittedFields?.includes('settings.legacy-details')?' 共通設定の旧拡張項目は個別閲覧から確認できます。':''}${cloudState.liveScope.omittedFields?.includes('settings.rule-history')?' 料金・歩合は適用中の設定だけを取得します。以前の版と予約の取消は、料金・歩合設定の個別閲覧をご利用ください。':''}${cloudState.liveScope.omittedFields?.includes('movements')?' 入出庫履歴も独立台帳に保存し、必要なページだけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('cashMovements.history')?' 入出金履歴は営業日単位で取得しています。':''}${cloudState.liveScope.omittedFields?.includes('attendance.history')?' 勤怠は直近・未退勤・確認待ちのみ表示し、履歴の検索と訂正・対象月の給与試算は業務台帳の個別閲覧から行います。':''}${cloudState.liveScope.omittedFields?.includes('masters.archived-details')?' 退役マスターの詳細は対象IDごとに取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.active-details')?' 利用中の卓一覧は要約表示し、選択した伝票の明細だけ取得します。':''}${cloudState.liveScope.omittedFields?.includes('tickets.completed-history')?' 退店済み伝票は全件取得せず、売上・決済・レジ残高を独立集計しています。管理者は業務台帳の「本日完了伝票一覧」から明細を選択できます。':''}${cloudState.liveScope.omittedFields?.includes('tickets.closed-cache')?' 締め済みの大容量伝票を別保存しています。履歴から個別に確認でき、開店すると通常営業を再開できます。閉店伝票の一括取得が必要な変更は制限しています。':''}${cloudState.liveScope.omittedFields?.includes('work-schedule.history')?' 日別勤務集計と過去・将来のシフトは業務台帳で対象日を指定して取得できます。':''}${cloudState.liveScope.omittedFields?.includes('payroll.records.history')?' 給与履歴は全件取得せず、締め済み履歴の「業務台帳の個別閲覧」から対象者・月の閲覧と下書き・確定ができます。一部の履歴全量を必要とする操作は制限されます。':''}</p>
     ${cloudState.status==='synced'?'<p class="form-hint">端末PINを設定すると、通信断の際に通常注文を送信待ちとして保持できます。</p>':`<p class="notice" role="status">表示は最後に取得した保存版です。${cloudState.scopedOfflineReady&&navigator.onLine===false?'通常注文のみ送信待ちに保存できます。売上・在庫・会計の確定は再接続後です。':'同期が完了するまで営業操作はできません。'}</p>`}
     ${cloudState.coldOffline?'':`<div class="actions">${page==='floor'&&canOpenPage('reports')?button('本営業日の日報','navigate',{id:'reports',glyph:'chart',tone:'primary'}):''}${button('締め済み履歴を分割表示','archive-open',{glyph:'history'})}${page==='floor'?button('締め済み期間集計','archive-open-period',{glyph:'calendar',tone:'primary'}):''}${currentRole()==='admin'&&cloudState.status==='synced'&&!cloudState.liveScope?.omittedFields?.includes('payroll.records.history')?button('日付指定の給与集計','archive-payroll-range-open',{glyph:'calendar'}):''}${button('在庫履歴を分割表示','stock-ledger-open',{glyph:'history'})}</div>`}</section>`:'';
-  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + (['reports','tickets','stock','customers'].includes(page) ? '' : scopeBanner) + offlineRestartNotice();
+  const banner = renderCloudBanner(model, {escape, icon}) + capacityBanner + (['reports','tickets','stock','customers','shifts'].includes(page) ? '' : scopeBanner) + offlineRestartNotice();
   let floorNotices = [];
   let visitEndNotices = [];
   const historyUI = page === 'tickets' && hasWorkspace() ? ticketHistoryUI() : null;
@@ -1648,8 +1655,12 @@ function render({ preserveFocus = false } = {}) {
       const own = ownStaffPayroll();
       view = renderOwnStaffPayroll(own,{escape,icon,yen,button,date:businessDate(now,registerCutoff(state))},seenPayrollNotices(ownPayrollNoticeKey(own)));
     }
-    else if (page === 'shifts') view = renderShifts(state,{escape,icon,date:shiftDate || state.day.date,mode:shiftMode,
-      canEdit:permittedAction('shift-new')});
+    else if (page === 'shifts') {
+      const today=operationBusinessDate(state,now);
+      view=renderShifts(state,{escape,icon,button,today,date:shiftDate || today,mode:shiftMode,query:shiftSearch,
+        dateSelected:Boolean(shiftDate),requestsOnly:shiftRequestsOnly,listPage:shiftListPage,openOptions:openWorkOptions,
+        demo:!cloudState.store&&!demoPractice});
+    }
     else if (page === 'attendance') view=renderAttendanceWorkspace(now,openWorkOptions);
     else if (page === 'labor') view = renderLaborReport(state,laborRange,{escape,icon,yen});
     else if (page === 'team-performance') view = renderTeamPerformance(state,{escape,icon,yen,range:teamRange,role:teamRole});
@@ -1664,7 +1675,7 @@ function render({ preserveFocus = false } = {}) {
       if (page === 'analytics' || filters.valid) view += renderLaborHighlights(state,filters,{escape,icon,yen,report:laborReport});
     }
     const practice = demoPractice ? renderPracticeProgress(getPracticeStatus(state),{button,escape,icon}) : '';
-    content = renderTop() + banner + practice + renderOperationsNav() + view + (['tickets','stock','customers'].includes(page) ? scopeBanner : '');
+    content = renderTop() + banner + practice + renderOperationsNav() + view + (['tickets','stock','customers','shifts'].includes(page) ? scopeBanner : '');
   }
   app.innerHTML = `<div class="shell">${renderSide()}<main class="workspace" id="workspace" data-page="${escape(page)}" tabindex="-1">${content}</main></div>`;
   fitDetailViewport();
@@ -1828,6 +1839,7 @@ function cloudUpdated(next) {
     cloudMembers = {members: [], invites: []};
     customersQuery = '';
     customerFilters = {};
+    shiftDate = '';shiftMode='week';shiftSearch='';shiftRequestsOnly=false;shiftListPage=0;
     customerListPage=0;
     customerInsightView = {rank:'',page:0};
     if (!canOpenPage(page)) {
@@ -3784,6 +3796,12 @@ function paintDialog(layoutFileInput) {
       present('テンプレートを削除',`<p class="form-copy">「${escape(template.name)}」を削除します。</p>`,'削除する',{style:'ops-modal'});
       return;
     }
+    case 'shift-approve':
+      present('勤務希望を確認・承認',renderShiftReview(state,modal.shiftRequest,{escape}),'勤務希望を承認',{style:'ops-modal'});
+      return;
+    case 'shift-batch':
+      present('シフトを一括登録',renderShiftBatch(state,{date:modal.shiftDate,escape}),'まとめて登録',{style:'modal-wide'});
+      return;
     case 'shift-editor':
       present(modal.shiftId ? 'シフトを編集' : 'シフトを登録',renderShiftEditor(state,{shiftId:modal.shiftId,date:modal.shiftDate,escape}),
         'シフトを保存',{style:'ops-modal'});
@@ -3862,7 +3880,7 @@ function paintDialog(layoutFileInput) {
         present('体験クエスト','<p class="form-copy">体験クエストの練習中です。</p>' + button('練習を終了','practice-stop'),null,{style:'ops-modal'});
         return;
       }
-      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
+      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('開店から試す','demo-start',{glyph:'power',tone:'primary'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
         <section aria-labelledby="demo-role-label"><h3 id="demo-role-label">デモの権限</h3><p class="form-copy">現在の権限は${escape(currentRoleLabel())}です。同じデモデータで役割を切り替えて確認できます。</p><div class="ops-actions">${['admin','manager','staff','cast'].map((role) =>
           button(`${cloudLabels[role]}で試す`,'demo-role',{id:role,tone:!currentProfileId()&&role===demoRole?'primary':'secondary'})).join('')}
           ${Object.entries(state.rolePolicy?.custom ?? {}).map(([id,{label}]) => button(`${escape(label)}で試す`,'demo-role',
@@ -6401,11 +6419,24 @@ function clickAction(target) {
     return;
   }
   if (action.startsWith('shift-') && page === 'shifts') {
-    if (action === 'shift-period' && ['day','week','month'].includes(id)) { shiftMode = id; render({preserveFocus:true}); }
-    if (action === 'shift-navigate') { shiftDate = target.dataset.date; render({preserveFocus:true}); }
-    if (action === 'shift-new') openDialog('shift-editor',{shiftDate:target.dataset.date});
-    if (['shift-edit','shift-remove'].includes(action) && state.shifts?.some((entry) => entry.id === id)) {
-      openDialog(action === 'shift-edit' ? 'shift-editor' : 'shift-remove',{shiftId:id});
+    if (action === 'shift-period' && ['day','week','month'].includes(id)) {
+      shiftMode=id;shiftListPage=0;render({preserveFocus:true});
+    } else if (action === 'shift-today') {
+      shiftDate='';shiftMode='week';shiftRequestsOnly=false;shiftListPage=0;render({preserveFocus:true});
+    } else if (action === 'shift-navigate' && isReportDate(target.dataset.date)) {
+      shiftDate=target.dataset.date;shiftListPage=0;render({preserveFocus:true});
+    } else if (action === 'shift-requests') {
+      shiftRequestsOnly=!shiftRequestsOnly;shiftListPage=0;render({preserveFocus:true});
+    } else if (action === 'shift-page' && Number.isSafeInteger(Number(id))) {
+      shiftListPage=Math.max(0,Number(id));render({preserveFocus:true});
+    } else if (action === 'shift-new') {
+      openDialog('shift-editor',{shiftDate:target.dataset.date});
+    } else if (action === 'shift-batch') {
+      openDialog(action,{shiftDate:target.dataset.date});
+    } else {
+      const shift=state.shifts?.find(row=>row.id===id);
+      if (action === 'shift-approve' && shift?.status==='requested') openDialog(action,{shiftRequest:{...shift}});
+      if (shift && ['shift-edit','shift-remove'].includes(action)) openDialog(action==='shift-edit'?'shift-editor':action,{shiftId:id});
     }
     return;
   }
@@ -6644,7 +6675,7 @@ function clickAction(target) {
     return;
   }
   if (['demo','open','seat','close','record-cash'].includes(action)) {openDialog(action); return;}
-  if (['demo-start','demo-live','demo-cash','demo-reports','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-cast-duty','demo-customer-notices','demo-customer-insights'].includes(action)) {
+  if (['demo-start','demo-live','demo-cash','demo-reports','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-cast-duty','demo-customer-notices','demo-customer-insights'].includes(action)) {
     const fromOpening = action === 'demo-start';
     const cashSample = action === 'demo-cash';
     const reportSample = action === 'demo-reports';
@@ -6656,12 +6687,13 @@ function clickAction(target) {
     const carrySample=action==='demo-payroll-carry'||advancedCarrySample;
     const payrollSample = action === 'demo-payroll';
     const laborSample = action === 'demo-labor';
+    const shiftSample = action === 'demo-shifts';
     const dutySample = action === 'demo-cast-duty';
     const customerNoticeSample = action === 'demo-customer-notices';
     const customerInsightsSample = action === 'demo-customer-insights';
-    let sample = carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample ? createPeriodReportDemo()
+    let sample = carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : shiftSample ? createShiftDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample ? createPeriodReportDemo()
       : cashSample ? createCashDemo() : createPhaseTwoDemo(fromOpening ? 'closed' : 'live');
-    if (carrySample || helpSample || alertSample || cashSample || reportSample || analyticsSample || billingSample || payrollSample || laborSample || dutySample || customerNoticeSample || customerInsightsSample) demoRole = 'admin';
+    if (carrySample || helpSample || alertSample || cashSample || reportSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || dutySample || customerNoticeSample || customerInsightsSample) demoRole = 'admin';
     if (fromOpening) {
       sample.tables = structuredClone(state.tables);
       sample.layoutAreas = getLayoutAreas(state);
@@ -6689,18 +6721,18 @@ function clickAction(target) {
     reportDate = ''; cashReportInterval = {mode:'day'}; commissionCast = ''; commissionPeriod = {mode:'day'}; customersQuery = ''; customerFilters = {}; customerListPage = 0; customerInsightView = {rank:'',page:0};
     analyticsRange = analyticsSample ? {start:getReportDates(sample)[0],end:sample.day.date} : {};
     payrollMonth = ''; payrollCastId = ''; payrollNameQueries = {}; staffPayrollMonth = ''; staffPayrollPersonKey = ''; scopedStaffPages={roster:0,attendance:0};
-    teamRange = {}; teamRole = 'all'; shiftDate = ''; shiftMode = 'week';
+    teamRange = {}; teamRole = 'all'; shiftDate = ''; shiftMode = 'week';shiftSearch='';shiftRequestsOnly=false;shiftListPage=0;
     laborRange = laborSample ? {start:getStaffLabor(sample).attendance[0].date,end:sample.day.date} : {};
     reportInterval = reportSample ? {mode:'range',start:getReportDates(sample)[0],end:sample.day.date} : {mode:'day'};
     reportExportError = '';
     if (!fromOpening) setFloorView('list',getLayoutAreas(state)[0]);
     if(carrySample){payrollMonth=sample.day.date.slice(0,7);payrollCastId='cast2';}
     const laborPage=page==='attendance' ? 'attendance' : 'labor';
-    go(carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : helpSample || payrollSample ? 'payroll' : reportSample ? 'reports' : cashSample ? 'cash' : 'floor');
+    go(carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : shiftSample ? 'shifts' : helpSample || payrollSample ? 'payroll' : reportSample ? 'reports' : cashSample ? 'cash' : 'floor');
     if (fromOpening) openDialog('open');
     else {
       dialog.close();
-      toast(carrySample?'前月の返金と給与繰越調整のサンプルを読み込みました。':customerInsightsSample?'顧客分析・ランクのサンプルを読み込みました。':helpSample?'ヘルプ接客30分の承認待ちサンプルを読み込みました。':alertSample?'営業確認のサンプルを読み込みました。':analyticsSample ? '滞在・指名分析のサンプルを読み込みました。' : customerNoticeSample ? '顧客のお知らせのサンプルを読み込みました。' : laborSample ? '役職別の勤怠と人件費のサンプルを読み込みました。' : dutySample ? 'A-01の注文では、勤務中の美月を担当に選べます。' : payrollSample ? '給与と日払いのサンプルを読み込みました。' : billingSample ? 'A-01は約30秒後に自動延長。A-02の自動延長はオフです。'
+      toast(carrySample?'前月の返金と給与繰越調整のサンプルを読み込みました。':customerInsightsSample?'顧客分析・ランクのサンプルを読み込みました。':helpSample?'ヘルプ接客30分の承認待ちサンプルを読み込みました。':alertSample?'営業確認のサンプルを読み込みました。':analyticsSample ? '滞在・指名分析のサンプルを読み込みました。' : customerNoticeSample ? '顧客のお知らせのサンプルを読み込みました。' : laborSample ? '役職別の勤怠と人件費のサンプルを読み込みました。' : shiftSample ? '確定シフトと勤務希望のサンプルを読み込みました。' : dutySample ? 'A-01の注文では、勤務中の美月を担当に選べます。' : payrollSample ? '給与と日払いのサンプルを読み込みました。' : billingSample ? 'A-01は約30秒後に自動延長。A-02の自動延長はオフです。'
         : reportSample ? '期間集計のサンプルを読み込みました。'
         : cashSample ? '入出金と日報のサンプルを読み込みました。' : '営業中のサンプルを読み込みました。');
     }
@@ -7069,9 +7101,24 @@ function submitDialog(form) {
     case 'set-schedule':
       commit({type:'saveInitialSetSchedule',rules:readInitialSetSchedule(data),seatPricing:readSeatPricing(data)},'セット料金設定を保存しました。');
       break;
+    case 'shift-approve': {
+      const request=modal.shiftRequest;
+      const current=state.shifts?.find(row=>row.id===request.id);
+      if (!permittedAction('shift-approve') || current?.status!=='requested' || JSON.stringify(current)!==JSON.stringify(request))
+        throw new Error('勤務希望が更新されました。画面から開き直してください。');
+      const {id:shiftId,castId,date,startMinute,endMinute,note}=request;
+      commit({type:'saveShift',shiftId,castId,date,startMinute,endMinute,note,status:'confirmed'},'勤務希望を承認しました。');
+      break;
+    }
+    case 'shift-batch': {
+      if (!permittedAction('shift-batch')) break;
+      const command=readShiftBatch(data);
+      commit(command,'シフトをまとめて登録しました。',()=>{shiftDate=command.date;shiftRequestsOnly=false;shiftListPage=0;});
+      break;
+    }
     case 'shift-editor': {
       const fields = readShiftForm(data);
-      commit({type:'saveShift',shiftId:modal.shiftId,...fields},'シフトを保存しました。',() => {shiftDate = fields.date;});
+      commit({type:'saveShift',shiftId:modal.shiftId,...fields},'シフトを保存しました。',() => {shiftDate = fields.date;shiftListPage=0;});
       break;
     }
     case 'shift-remove':
@@ -7694,6 +7741,7 @@ function updateWorkspaceSearch(event) {
     return;
   }
   if (name === 'customerSearch' && customersQuery !== value) {customersQuery = value;customerListPage=0;}
+  else if (page === 'shifts' && name === 'shiftSearch' && shiftSearch !== value) {shiftSearch=value;shiftListPage=0;}
   else if (page === 'stock' && name === 'stockSearch' && (stockSearch !== value || stockBarcodeExact)) {
     stockSearch = value;stockBarcodeExact=false;scopedReportPages.stock=0;
   } else return;
@@ -7741,8 +7789,8 @@ app.addEventListener('change',(event)=> {
     filterInput.focus({preventScroll:true});
     return;
   }
-  if (page === 'shifts' && event.target.matches('[data-shift-date]') && event.target.value) {
-    shiftDate = event.target.value;
+  if (page === 'shifts' && event.target.matches('[data-shift-date]') && isReportDate(event.target.value)) {
+    shiftDate = event.target.value;shiftMode='day';shiftListPage=0;
     render(); app.querySelector('[data-shift-date]')?.focus({preventScroll:true});
     return;
   }

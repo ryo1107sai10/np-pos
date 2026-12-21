@@ -496,7 +496,7 @@
     .page-head p { font-size: 11px; margin-top: 3px; }
     .workspace[data-page="floor"] .page-head { display: grid; grid-template-columns: minmax(0,1fr); }
     .workspace[data-page="floor"] .page-head p { display: none; }
-    .workspace:is([data-page="reports"],[data-page="tickets"],[data-page="stock"],[data-page="customers"],[data-page="attendance"],[data-page="payroll"],[data-page="staff-payroll"],[data-page="staff-payroll-own"]) .page-head { align-items: flex-start; }
+    .workspace:is([data-page="reports"],[data-page="tickets"],[data-page="stock"],[data-page="customers"],[data-page="attendance"],[data-page="payroll"],[data-page="staff-payroll"],[data-page="staff-payroll-own"],[data-page="shifts"]) .page-head { align-items: flex-start; }
     .workspace[data-page="floor"] .page-head .actions {
       display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px;
     }

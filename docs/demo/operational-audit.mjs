@@ -674,6 +674,11 @@ export function buildOperationAudit(before, after, action, at, actor) {
     }
   } else if (isStaffLaborCommand(action.type)) {
     details = auditStaffLabor(before,after,action);
+  } else if (action.type === 'saveShiftBatch') {
+    const previous = new Set((before.shifts ?? []).map(({id}) => id));
+    const added = (after.shifts ?? []).filter(({id}) => !previous.has(id));
+    details = {businessDate:action.date,target:target('shift',null,'シフトを一括登録'),
+      before:null,after:{rows:added},reason:'確定シフトをまとめて登録'};
   } else if (action.type === 'saveShift' || action.type === 'removeShift' || action.type === 'castRequestShift') {
     const previous = before.shifts?.find(({id}) => id === action.shiftId);
     const current = after.shifts?.find(({id}) => previous ? id === previous.id : !before.shifts?.some((entry) => entry.id === id));
@@ -681,7 +686,8 @@ export function buildOperationAudit(before, after, action, at, actor) {
     if (shift && !sameValue(previous,current)) {
       const person = [...after.cast,...(after.archivedCast ?? [])].find(({id}) => id === shift.castId);
       details = {businessDate:shift.date,target:target('shift',shift.id,person?.name ?? shift.castId),
-        before:previous ?? null,after:current ?? null,reason:action.type === 'removeShift' ? 'シフトの削除' : 'シフトの登録・更新'};
+        before:previous ?? null,after:current ?? null,reason:action.type === 'removeShift' ? 'シフトの削除'
+          : previous?.status === 'requested' && current?.status === 'confirmed' ? '勤務希望を承認' : 'シフトの登録・更新'};
     }
   } else if (action.type === 'bindCastAccount') {
     const previous = before.castAccounts?.find(({uid}) => uid === action.memberUid) ?? null;
