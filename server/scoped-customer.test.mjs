@@ -6,6 +6,7 @@ import {databaseAdapter} from './restore-drill.mjs';
 import {apply,businessDate,createDemo,quote,summary} from '../docs/engine.mjs';
 import {applyCommand,compactClosedHistory,compactCustomerMedia,createStore,inviteMember,listStores,migrateState,readScopedCustomerProfile,readState} from './database.mjs';
 import {customerMediaSqliteRows} from './customer-media.mjs';
+import {bottleKeepFacts} from '../docs/customers.mjs';
 
 const schema=readFileSync(new URL('./schema.sql',import.meta.url),'utf8');
 const owner={uid:'scope-media-owner',email:'owner@example.test'};
@@ -76,6 +77,17 @@ test('V4 selective customer read and scoped edits preserve other media, closed r
   const audit=sqlite.prepare('SELECT payload FROM np_audit_events WHERE store_id=? AND operation_id=?').get(id,operation.operationId);
   assert.ok(audit);assert.ok(!audit.payload.includes('data:image'));assert.ok(JSON.parse(audit.payload).after.changedFields.includes('photo'));
   assert.equal(sqlite.prepare('SELECT COUNT(*) count FROM np_audit_events WHERE operation_id=?').get(operation.operationId).count,1);
+  const change=(kind,slot,record,fields)=>({type:'saveCustomer',customerId:target,customer:{},
+    bottleOperation:{kind,slot,expected:bottleKeepFacts(record),...fields}});
+  await step(change('update',1,person.bottleKeeps[1],{quantity:0.25}));
+  const updated=(await readScopedCustomerProfile(db,owner,id,target,r.revision)).customer;
+  assert.equal(updated.bottleKeeps[0].photo,alternate);
+  assert.equal(updated.bottleKeeps[1].quantity,0.25);
+  await step(change('discard',0,updated.bottleKeeps[0],{reason:'期限管理のため廃棄'}));
+  const afterDiscard=(await readScopedCustomerProfile(db,owner,id,target,r.revision)).customer;
+  assert.deepEqual(afterDiscard.bottleKeeps,[updated.bottleKeeps[1]]);
+  assert.equal(afterDiscard.photo,alternate);
+  assert.deepEqual(untouched(),untouchedBefore);
   // Manager can register and edit their own photo-bearing profiles while closed.
   let own=await applyCommand(db,manager,id,args(r,{type:'saveCustomer',customer:{name:'新規担当',photo:portrait}}));
   const newId=own.state.customers.find(row=>row.name==='新規担当').id;

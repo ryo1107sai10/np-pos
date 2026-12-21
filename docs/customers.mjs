@@ -1,4 +1,5 @@
 import { reassignSettledTicketReceivable } from './receivables.mjs';
+import { roleAllowsAction } from './role-policy.mjs';
 
 const settled = new Set(['paid', 'departed']);
 const editors = new Set(['admin', 'manager']);
@@ -6,6 +7,8 @@ const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 export const customerWeekdays = ['月', '火', '水', '木', '金', '土', '日'];
 export const customerPhotoMax = 12_000;
 export const customerAnniversaryLimit = 10;
+export const bottleKeepLimit = 30;
+const oneDay = 86_400_000;
 
 export function isCustomerPhoto(value) {
   return value === undefined || value === '' || (typeof value === 'string' && value.length <= customerPhotoMax
@@ -80,17 +83,53 @@ export function getCustomerNotices(state, today) {
     || Math.abs(a.daysUntil) - Math.abs(b.daysUntil) || a.customerName.localeCompare(b.customerName,'ja'));
 }
 
+function bottleRecord(entry) {
+  check(record(entry) && Number.isFinite(entry.quantity) && entry.quantity >= 0 && entry.quantity <= 1_000_000,
+    'ボトルの残量を確認してください。');
+  check(isCustomerPhoto(entry.photo), 'ボトルの画像を確認してください。');
+  return {name:profileText(entry.name,60,'ボトル名',true),quantity:entry.quantity,
+    unit:profileText(entry.unit,12,'残量の単位'),expiresAt:calendarDate(entry.expiresAt,'期限'),
+    ...(entry.photo?{photo:entry.photo}:{})};
+}
+
 function bottleRecords(value) {
   const bottles = value ?? [];
-  check(Array.isArray(bottles) && bottles.length <= 30, 'ボトルキープは30件以内で登録できます。');
-  return bottles.map((entry) => {
-    check(record(entry) && Number.isFinite(entry.quantity) && entry.quantity >= 0 && entry.quantity <= 1_000_000,
-      'ボトルの残量を確認してください。');
-    check(isCustomerPhoto(entry.photo), 'ボトルの画像を確認してください。');
-    return { name: profileText(entry.name, 60, 'ボトル名', true), quantity: entry.quantity,
-      unit: profileText(entry.unit, 12, '残量の単位'), expiresAt: calendarDate(entry.expiresAt, '期限'),
-      ...(entry.photo ? {photo:entry.photo} : {}) };
-  });
+  check(Array.isArray(bottles) && bottles.length <= bottleKeepLimit, 'ボトルキープは30件以内で登録できます。');
+  return bottles.map(bottleRecord);
+}
+
+export function bottleKeepFacts(bottle) {
+  return bottle?{name:bottle.name,quantity:bottle.quantity,unit:bottle.unit??'',expiresAt:bottle.expiresAt??''}:null;
+}
+
+function applyBottleOperation(state, customer, {bottleOperation:operation,customer:fields}, actor, now) {
+  check(customer&&record(operation)&&record(fields)&&!Object.keys(fields).length,'対象の顧客とボトルを確認してください。');
+  const {kind,slot,expected,reason}=operation;
+  check(['register','update','correct','discard'].includes(kind)
+    && roleAllowsAction(state,actor.role,'bottle-'+kind,actor.profileId),'ボトルを操作する権限がありません。');
+  const rows=customer.bottleKeeps??=[];
+  if(kind==='register'){
+    check(rows.length<bottleKeepLimit,'ボトルキープは30件以内で登録できます。');
+    const bottle=bottleRecord(operation.bottle);
+    check(bottle.quantity>0,'登録する残量は0より大きくしてください。');
+    customer.bottleKeeps=[...rows,bottle];
+  }else{
+    const current=Number.isSafeInteger(slot)&&slot>=0?rows[slot]:null;
+    check(current&&record(expected)&&Object.entries(bottleKeepFacts(current)).every(([key,value])=>expected[key]===value),
+      'ボトルの情報が更新されました。最新の一覧を開き直してください。');
+    if(kind==='correct'||kind==='discard')profileText(reason,120,'訂正・廃棄の理由',true);
+    if(kind==='discard')rows.splice(slot,1);
+    else if(kind==='update'){
+      const {quantity}=bottleRecord({...current,quantity:operation.quantity});
+      check(quantity!==current.quantity,'変更後の残量を入力してください。');
+      current.quantity=quantity;
+    }else{
+      const amended=bottleRecord({...current,...operation.bottle,photo:current.photo,quantity:current.quantity});
+      check(['name','unit','expiresAt'].some(key=>amended[key]!==bottleKeepFacts(current)[key]),'変更する銘柄・単位・期限を入力してください。');
+      Object.assign(current,amended);
+    }
+  }
+  customer.updatedAt=now;
 }
 
 export function findCustomer(state, id) {
@@ -105,6 +144,23 @@ function comparable(value) {
   const text = typeof value === 'string' ? value : '';
   return text.normalize('NFKC').toLowerCase().replace(/[ァ-ヶ]/g,
     (katakana) => String.fromCharCode(katakana.charCodeAt(0) - 0x60));
+}
+
+export function getBottleKeepRows(customers, today, query='') {
+  const start=isCalendarDate(today)?Date.parse(today):NaN;
+  const words=comparable(query).trim().split(/\s+/u).filter(Boolean);
+  const rows=(customers??[]).filter(customer=>!customer.restricted&&!customer.npCustomerStub).flatMap(customer=>
+    (customer.bottleKeeps??[]).flatMap((bottle,slot)=>{
+      if(words.length){
+        const key=[customer.name,customer.kana,bottle.name].map(comparable).join(' ');
+        if(!words.every(word=>key.includes(word)))return [];
+      }
+      const until=isCalendarDate(bottle.expiresAt)?(Date.parse(bottle.expiresAt)-start)/oneDay:Infinity;
+      const priority=bottle.quantity<=0?3:until<0?0:until<=7?1:2;
+      return [{customer,bottle,slot,until,priority}];
+    }));
+  return rows.sort((a,b)=>a.priority-b.priority || Math.abs(a.until)-Math.abs(b.until)
+    || a.customer.name.localeCompare(b.customer.name,'ja') || a.slot-b.slot);
 }
 
 export function searchCustomers(state, query = '') {
@@ -436,7 +492,18 @@ export function applyCustomerCommand(state, action, actor, now, allocateId) {
     const previous = findCustomer(state, action.customerId);
     check(!action.customerId || previous, '顧客が見つかりません。');
     check(!previous || actor.role === 'admin' || isAssignedCustomer(state, previous, actor.id), '担当の顧客を選んでください。');
+    if(action.bottleOperation!==undefined){
+      applyBottleOperation(state,previous,action,actor,now);
+      return;
+    }
     const profile = customerInput(state, action.customer, previous);
+    if (previous && Object.hasOwn(action.customer,'bottleKeeps')
+      && !roleAllowsAction(state,actor.role,'bottle-correct',actor.profileId)) {
+      const saved=bottleRecords(previous.bottleKeeps);
+      const metadata=({name,unit,expiresAt,photo})=>JSON.stringify([name,unit,expiresAt,photo]);
+      check(saved.every((bottle,slot)=>profile.bottleKeeps[slot]&&metadata(bottle)===metadata(profile.bottleKeeps[slot])),
+        'ボトルの訂正・廃棄には権限が必要です。');
+    }
     check(actor.role === 'admin' || (profile.creditEnabled === (previous?.creditEnabled ?? false)
       && profile.creditLimit === (previous?.creditLimit ?? 0)), '売掛の可否と上限は店舗管理者が設定できます。');
     writeCustomer(state, profile, previous, actor, now, allocateId);
@@ -476,7 +543,7 @@ export function applyCustomerCommand(state, action, actor, now, allocateId) {
   check(source && target && source.id !== target.id, '統合元と統合先には別の顧客を選んでください。');
   firstVisit(target, source.firstVisitDate);
   target.bottleKeeps = [...(target.bottleKeeps ?? []), ...(source.bottleKeeps ?? [])];
-  check(target.bottleKeeps.length <= 30, '統合後のボトルキープが30件を超えます。');
+  check(target.bottleKeeps.length <= bottleKeepLimit, '統合後のボトルキープが30件を超えます。');
   const anniversaries = [...new Map([...(target.anniversaries ?? []), ...(source.anniversaries ?? [])]
     .map((entry) => [anniversaryKey(entry),entry])).values()];
   check(anniversaries.length <= customerAnniversaryLimit, '統合後の記念日が10件を超えます。');

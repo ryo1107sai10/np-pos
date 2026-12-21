@@ -3,7 +3,7 @@ import test from 'node:test';
 import { apply, createDemo, quote, summary } from '../docs/engine.mjs';
 import { renderCompanionEditor, renderCompanionResults, renderCustomerNotices, renderSeatCustomer, renderSeatCustomerResults, renderSeatCustomerSelection } from '../docs/customer-ui.mjs';
 import { projectState,validateSnapshot,verifyCommand } from '../server/policy.mjs';
-import { findCustomer, findSettledCustomerTicket, getCustomerDetail, getCustomerNotices, getReturningCustomerCastSuggestions, isAssignedCustomer,
+import { bottleKeepFacts, findCustomer, findSettledCustomerTicket, getBottleKeepRows, getCustomerDetail, getCustomerNotices, getReturningCustomerCastSuggestions, isAssignedCustomer,
   listUnlinkedVisits, parseCustomersCsv, searchCustomers } from '../docs/customers.mjs';
 import { writeDemoBackup, readDemoBackup } from '../docs/demo-backup.mjs';
 
@@ -49,6 +49,39 @@ test('customer notices cross New Year, include only bottles with remaining stock
   const html = renderCustomerNotices(projectState(state,'manager',manager.id),{role:'manager',escape:String,icon:()=>'',businessDate:'2026-12-29'});
   assert.match(html,/節目/);
   assert.doesNotMatch(html,/管理者が登録|空瓶/);
+});
+
+test('bottle operations preserve other profile data and fence stale slots and role permissions',()=>{
+  const image='data:image/png;base64,'+'AAAA'.repeat(30);
+  let state=register(opened(),{name:'北川 葵',kana:'きたがわ あおい',memo:'既存メモ',bottleKeeps:[
+    {name:'保管ボトル',quantity:0.6,unit:'本',expiresAt:'2026-11-20',photo:image},
+    {name:'期限切れ',quantity:1,unit:'本',expiresAt:'2026-11-15'},
+    {name:'残量なし',quantity:0,unit:'本',expiresAt:'2026-11-12'},
+  ]},manager);
+  const customerId=state.customers[0].id;
+  const command=(kind,fields={})=>({type:'saveCustomer',customerId,customer:{},bottleOperation:{kind,...fields}});
+  const before=bottleKeepFacts(state.customers[0].bottleKeeps[0]);
+  assert.deepEqual(getBottleKeepRows(state.customers,'2026-11-16').map(row=>row.priority),[0,1,3]);
+  assert.deepEqual(getBottleKeepRows(state.customers,'2026-11-16','ｷﾀｶﾞﾜ 保管').map(row=>row.slot),[0]);
+  assert.throws(()=>verifyCommand('staff',command('update',{slot:0,expected:before,quantity:0.5}),state),{code:'forbidden'});
+  state=run(state,command('update',{slot:0,expected:before,quantity:0.5}),manager);
+  assert.throws(()=>run(state,command('update',{slot:0,expected:before,quantity:0.4}),manager),/更新されました/);
+  assert.throws(()=>run(state,{type:'saveCustomer',customerId,customer:{bottleKeeps:[]}},manager),/訂正・廃棄/);
+  const expected=bottleKeepFacts(state.customers[0].bottleKeeps[0]);
+  const correct=command('correct',{slot:0,expected,bottle:{name:'訂正した銘柄'},reason:'現物照合'});
+  assert.throws(()=>verifyCommand('manager',correct,state),{code:'forbidden'});
+  const profileId='role-764b5ca6-ef6a-4323-9d2a-ce33289fda11';
+  state.rolePolicy={custom:{[profileId]:{base:'manager',label:'ボトル責任者',allowed:['customers','editCustomers','editBottleKeeps']}}};
+  state=run(state,correct,{...manager,profileId});
+  assert.equal(state.customers[0].memo,'既存メモ');
+  assert.equal(state.customers[0].bottleKeeps[0].photo,image);
+  const corrected=bottleKeepFacts(state.customers[0].bottleKeeps[0]);
+  state=run(state,command('discard',{slot:0,expected:corrected,reason:'現物を廃棄'}));
+  assert.equal(state.customers[0].bottleKeeps[0].name,'期限切れ');
+  assert.deepEqual(state.auditLog[0].before.bottle,corrected);
+  assert.equal(state.auditLog[0].after.bottle,null);
+  assert.equal(state.auditLog[0].reason,'現物を廃棄');
+  assert.ok(!JSON.stringify(state.auditLog[0]).includes('data:image'));
 });
 
 test('anniversaries validate, survive snapshots and backup, deduplicate when merged, and can be removed', async () => {

@@ -11,7 +11,7 @@ import {isMenuSoldOut} from './menu-availability.mjs';
 import {isProcurementCommand,getProcurement,receivedQuantity} from './procurement.mjs';
 import { getAutoExtensionSettings, getTableAutoExtensionEnabled, isVisitAutoExtensionPaused } from './auto-extension.mjs';
 import { depositGrossAmount, getCardFeeSettings } from './card-fee.mjs';
-import { findSettledCustomerTicket } from './customers.mjs';
+import { bottleKeepFacts, findSettledCustomerTicket } from './customers.mjs';
 import { getStoreSettings } from './store-settings.mjs';
 import { getReceivableBalance, getReceivableStatus } from './receivables.mjs';
 import { cashMovementCategories, cashMovementKinds, getCashMovement } from './cash-ledger.mjs';
@@ -343,6 +343,15 @@ function auditCustomers(before, after, action) {
   }
   const oldCustomer = previous.find(({ id }) => id === action.customerId);
   const newCustomer = oldCustomer ? latest.find(({ id }) => id === oldCustomer.id) : latest.at(-1);
+  if(action.bottleOperation){
+    const {kind,slot,reason}=action.bottleOperation;
+    const label={register:'キープボトルを登録',update:'ボトルの残量を更新',correct:'キープボトルを訂正',discard:'キープボトルを廃棄'}[kind];
+    const oldBottle=kind==='register'?null:oldCustomer.bottleKeeps[slot];
+    const newBottle=kind==='register'?newCustomer.bottleKeeps.at(-1):kind==='discard'?null:newCustomer.bottleKeeps[slot];
+    return {target:target('customer',newCustomer.id,newCustomer.name),
+      before:{bottle:bottleKeepFacts(oldBottle)},after:{bottle:bottleKeepFacts(newBottle),bottleAction:label},
+      reason:reason?textReason(reason):label};
+  }
   const changedFields = ['name', 'kana', 'phone', 'birthday', 'castId', 'memo', 'flagged', 'creditEnabled',
     'creditLimit', 'bottleKeeps','email','receiptRecipient','daysOff','tags','photo','anniversaries']
     .filter((key) => !sameValue(oldCustomer?.[key], newCustomer[key]));

@@ -50,6 +50,21 @@ export function createCustomerNoticeDemo(now = Date.now()) {
     bottleKeeps:[{name:'サンプル焼酎',quantity:0.4,unit:'本',expiresAt:date(-1)}]}}, now, demoAdmin);
 }
 
+export function createBottleKeepDemo(now=Date.now()) {
+  let state=createPhaseTwoDemo('live',now);
+  const date=days=>new Date(Date.parse(state.day.date)+days*86_400_000).toISOString().slice(0,10);
+  const bottle=(name,quantity,days)=>({name,quantity,unit:'本',expiresAt:days==null?'':date(days)});
+  const [first,second]=state.customers;
+  state=apply(state,{type:'saveCustomer',customerId:first.id,customer:{bottleKeeps:[
+    bottle('サンプルウイスキー',0.7,2),bottle('シングルモルト',0.25,18),bottle('飲み切りボトル',0,null),
+  ]}},now,demoAdmin);
+  state=apply(state,{type:'saveCustomer',customerId:second.id,customer:{bottleKeeps:[
+    bottle('サンプル焼酎',0.4,-1),bottle('ジャパニーズジン',1,null),
+  ]}},now,demoAdmin);
+  return apply(state,{type:'saveCustomer',customer:{name:'橘 さくら',kana:'たちばな さくら',
+    bottleKeeps:[bottle('サンプルブランデー',0.6,5)]}},now,{id:'demo-manager',label:'デモのマネージャー',role:'manager'});
+}
+
 export function createRotationDemo(now = Date.now()) {
   let state = createPhaseTwoDemo('live',now);
   const assign = (tableId,castId,minutesAgo,assignmentKind='main',start=false) => {

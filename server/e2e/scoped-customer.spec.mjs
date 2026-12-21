@@ -68,5 +68,21 @@ for(const typed of [false,true])test(`mobile V${typed?14:4} customer master page
  await modal.getByRole('button',{name:'顧客情報を保存',exact:true}).click();
  await expect(modal).not.toBeVisible();
  expect(writes).toHaveLength(2);expect(current.customers.at(-1).name).toBe('新規合成');
+ if(typed){
+  await page.goto('/#bottles');
+  await page.getByRole('searchbox',{name:'顧客名や銘柄で検索'}).fill('更新顧客');
+  const scopedList=page.getByRole('region',{name:'顧客別のボトル確認'});
+  await scopedList.getByRole('button',{name:'更新顧客',exact:true}).click();
+  await expect(modal).toContainText('記録ボトル');
+  expect(requests.at(-1)).toEqual({id:target.id,revision:32});
+  await modal.getByRole('button',{name:'残量を更新',exact:true}).click();
+  await modal.locator('[name=bottleRemaining]').fill('0.25');
+  await modal.getByRole('button',{name:'残量を保存',exact:true}).click();
+  await expect(modal).toContainText('0.25');
+  expect(writes.at(-1)).toMatchObject({type:'saveCustomer',customerId:target.id,customer:{},
+    bottleOperation:{kind:'update',slot:0,quantity:0.25,expected:{name:'記録ボトル',quantity:0.5}}});
+  expect(current.customers[32].bottleKeeps[0].photo).toBe(bottle);
+  expect(requests.at(-1)).toEqual({id:target.id,revision:33});
+ }
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
 });
