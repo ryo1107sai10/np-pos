@@ -16,6 +16,7 @@ for(const width of [320,390])test(`daily report guides a sign-in-free cash close
   const reason=modal.locator('[name=reason]');
   const balances=register.locator('.np-register-balances dd');
   const countDifference=modal.locator('#cash-close-difference dd');
+  const differenceStatus=modal.locator('[data-register-variance-label]');
   const snapshot=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')??localStorage.getItem('np-pos-preview.demo.v1')));
   const withoutOverflow=()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth);
 
@@ -42,8 +43,10 @@ for(const width of [320,390])test(`daily report guides a sign-in-free cash close
   await expect(modal.locator('.modal-head')).toContainText(initial.day.date);
   await expect(actual).toHaveAttribute('inputmode','numeric');
   await expect(countDifference).toHaveText('—');
+  await expect(differenceStatus).toHaveText('未照合');
   await actual.fill(String(expectedCash+200));
   await expect(countDifference).toHaveText('+¥200');
+  await expect(differenceStatus).toHaveText('過剰');
   await press(modal,'日報に戻る');
   await expect(balances).toHaveText([yen(expectedCash),'—','—']);
   await expect(register.getByRole('button',{name:'実残高を入力する',exact:true})).toBeFocused();
@@ -53,6 +56,7 @@ for(const width of [320,390])test(`daily report guides a sign-in-free cash close
   if(width===320){
     await actual.fill(String(counted));
     await expect(countDifference).toHaveText('−¥100');
+    await expect(differenceStatus).toHaveText('不足');
     await expect(reason).toBeVisible();
     await press(modal,'閉店を確定');
     await expect(reason).toBeFocused();
@@ -68,6 +72,7 @@ for(const width of [320,390])test(`daily report guides a sign-in-free cash close
     }
     await expect(actual).toHaveValue(String(counted));
     await expect(countDifference).toHaveText('¥0');
+    await expect(differenceStatus).toHaveText('一致');
     await expect(reason).not.toHaveAttribute('required','');
   }
   expect(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
@@ -89,6 +94,52 @@ for(const width of [320,390])test(`daily report guides a sign-in-free cash close
   await expect(page.locator('#workspace')).not.toContainText('売掛');
   expect(await withoutOverflow()).toBe(true);
   expect(errors).toEqual([]);
+});
+
+for(const [width,height] of [[768,1024],[1180,820]])test(`iPad report keeps all cash figures in view during reconciliation at ${width}px`,async({browser,baseURL})=>{
+  const context=await browser.newContext({viewport:{width,height},hasTouch:true,isMobile:true,deviceScaleFactor:2,serviceWorkers:'block'});
+  try{
+    const page=await context.newPage();
+    const url=new URL('#reports',baseURL);
+    await page.route('**/*',route=>new URL(route.request().url()).origin===url.origin?route.continue():route.abort());
+    const press=(scope,name)=>scope.getByRole('button',{name,exact:true}).click();
+    await page.goto(url.href);
+    const modal=page.locator('#dialog');
+    await press(page,'メニューを開く');
+    await press(page.locator('#workspace-menu'),'サンプル操作');
+    await press(modal,'日報からレジ締めまで試す');
+    const sales=page.locator('.report-overview-sales');
+    const register=page.getByRole('region',{name:'レジ締め',exact:true});
+    const [salesBox,registerBox]=await Promise.all([sales.boundingBox(),register.boundingBox()]);
+    expect(registerBox.x).toBeGreaterThanOrEqual(salesBox.x+salesBox.width);
+    expect(Math.abs(registerBox.y-salesBox.y)).toBeLessThan(3);
+    const expected=summary(await page.evaluate(()=>JSON.parse(localStorage.getItem('np-pos.demo.v1')??localStorage.getItem('np-pos-preview.demo.v1')))).expectedCash;
+    const balances=register.locator('.np-register-balances dd');
+    await expect(balances).toHaveText([yen(expected),'—','—']);
+    await register.getByRole('button',{name:'実残高を入力する',exact:true}).tap();
+    const fixed=modal.locator('.np-visit-fixed-summary');
+    await expect(fixed.locator('dt')).toHaveText(['理論残高','実残高','差額']);
+    await modal.locator('[name=actualCash]').fill(String(expected+50));
+    await modal.getByRole('checkbox',{name:'金種別に数える'}).check();
+    await modal.locator('summary').filter({hasText:'理論残高の内訳'}).click();
+    await modal.locator('summary').filter({hasText:'売上・退勤状況'}).click();
+    const fixedY=(await fixed.boundingBox()).y;
+    const scroll=await modal.locator('.modal-body').evaluate(body=>{body.scrollTop=body.scrollHeight;return body.scrollTop;});
+    expect(scroll).toBeGreaterThan(0);
+    expect((await fixed.boundingBox()).y).toBe(fixedY);
+    await expect(fixed).toBeInViewport();
+    await expect(modal.getByRole('button',{name:'閉店を確定',exact:true})).toBeInViewport();
+    await modal.getByRole('checkbox',{name:'金種別に数える'}).uncheck();
+    await expect(fixed.locator('dd')).toHaveText([yen(expected),yen(expected+50),'+¥50']);
+    await modal.locator('[name=reason]').fill('再計数の結果、釣銭が50円多いことを確認');
+    await expect(modal).not.toContainText('売掛');
+    await press(modal,'閉店を確定');
+    await expect(modal).not.toBeVisible();
+    await expect(balances).toHaveText([yen(expected),yen(expected+50),'+¥50']);
+    await expect(register).toContainText('締め済み');
+    await expect(page.locator('#workspace')).not.toContainText('売掛');
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  }finally{await context.close();}
 });
 
 test('daily report sends the operator to the outstanding table before counting cash',async({page,baseURL})=>{

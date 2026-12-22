@@ -8,12 +8,20 @@ export function registerAmount(value,yen,{signed=false}={}) {
   return (value < 0 ? '−' : signed && value > 0 ? '+' : '')+yen(Math.abs(value));
 }
 
-export function renderRegisterBalances(record,{yen},{live=false}={}) {
-  const variance = Number.isSafeInteger(record.discrepancy) && record.discrepancy !== 0;
+export function registerDifferenceStatus(difference) {
+  if (!Number.isSafeInteger(difference)) return {label:'未照合',className:''};
+  if (difference === 0) return {label:'一致',className:'np-register-match'};
+  return {label:difference < 0 ? '不足' : '過剰',className:'np-register-variance'};
+}
+
+export function renderRegisterBalances(record,{yen},{live=false,compact=false}={}) {
+  const {label,className} = registerDifferenceStatus(record.discrepancy);
   return `<dl class="np-register-balances">
     <div><dt>理論残高</dt><dd>${registerAmount(record.expectedCash,yen)}</dd></div>
     <div><dt>実残高</dt><dd${live?' data-register-actual':''}>${registerAmount(record.actualCash,yen)}</dd></div>
-    <div${live?' id="cash-close-difference"':''} class="${variance?'np-register-variance':''}"><dt>差額</dt><dd${live?' role="status"':''}>${registerAmount(record.discrepancy,yen,{signed:true})}</dd></div>
+    <div${live?' id="cash-close-difference"':''} class="np-register-delta${className?' '+className:''}">
+      <dt>差額</dt><dd${live?' role="status"':''}>${registerAmount(record.discrepancy,yen,{signed:true})}</dd>
+      ${compact?'':`<small${live?' data-register-variance-label':''}>${label}</small>`}</div>
   </dl>`;
 }
 
@@ -46,14 +54,14 @@ export function renderRegisterHistoryRow(record,api,{archived=false,listItem=fal
   const tag = listItem?'li':'section';
   return `<${tag} class="np-register-day" data-register-day="${date}">
     <header><time datetime="${date}">${date}</time><span>締め済み</span></header>
-    ${renderRegisterBalances(record,api)}
+    ${renderRegisterBalances(record,api,{compact:true})}
     ${record.reason ? `<p class="np-register-note">${record.discrepancy?'差額理由':'締めメモ'}　${escape(record.reason)}</p>` : ''}
     ${cashDisclosure('register-row-'+date,'その他',actions?`<div class="np-cash-actions">${actions}</div>`:'',{...api,openOptions})}
   </${tag}>`;
 }
 
 export function renderRegisterWorkspace({today,closedDays,archiveDates,date,limit},api) {
-  const {escape,button,historyAvailable,historyNotice,canOpenReports} = api;
+  const {escape,button,icon,historyAvailable,historyNotice,canOpenReports} = api;
   const rows = archiveDates ? archiveDates.map(date=>({date})) : closedDays;
   const matches = rows.filter(row=>isReportDate(row.date) && (!date || row.date === date))
     .sort((a,b)=>b.date.localeCompare(a.date));
@@ -63,11 +71,11 @@ export function renderRegisterWorkspace({today,closedDays,archiveDates,date,limi
     : renderRegisterHistoryRow(record,api,{listItem:true})).join('');
   return `<div class="lr-view np-register-workspace">
     <section class="np-register-overview" aria-label="本営業日のレジ締め">
-      <header><h2 tabindex="-1" data-register-result>本営業日のレジ締め</h2>${registerStatus(today)}</header>
+      <header><h2 tabindex="-1" data-register-result>${icon('wallet',18)}本営業日のレジ締め</h2>${registerStatus(today)}</header>
       <p class="np-register-note">営業日 <time datetime="${escape(today.date)}">${escape(today.date)}</time></p>
       ${renderRegisterBalances(today,api)}
-      ${renderRegisterEntry(today,api)}
-      ${canOpenReports ? button('日報へ戻る','navigate',{id:'reports',tone:'quiet',glyph:'arrow-left'}) : ''}
+      <div class="report-register-actions">${renderRegisterEntry(today,api)}
+      ${canOpenReports ? button('日報へ戻る','navigate',{id:'reports',tone:'quiet',glyph:'arrow-left'}) : ''}</div>
     </section>
     <section class="np-register-history" aria-label="締め履歴">
       <header><h2>締め履歴</h2>${historyAvailable ? `<span role="status">${matches.length}件</span>` : ''}</header>
