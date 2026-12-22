@@ -67,12 +67,12 @@ function itemRow(item, selected, api) {
   const { escape, icon } = api;
   const status = item.hidden === true || item.enabled === false ? '非表示' : '';
   return `<li><button class="store-editor-row" type="button" data-action="store-editor-select" data-id="${escape(item.id)}" aria-pressed="${item === selected}">
-    <span><strong>${escape(item.name)}</strong><small>${rowSummary(item, api)}</small></span>
+    <span><strong>${escape(item.name || '新規商品（入力中）')}</strong><small>${rowSummary(item, api)}</small></span>
     ${status ? `<span class="store-editor-off">${status}</span>` : ''}${icon('chevron-right', 14)}</button></li>`;
 }
 
 function addButton(kind, label, icon) {
-  return `<button class="btn btn-secondary" type="button" data-action="store-editor-add" data-id="${kind}">${icon('plus', 14)}${label}</button>`;
+  return `<button class="btn ${kind === 'menu' ? 'btn-primary' : 'btn-secondary'}" type="button" data-action="store-editor-add" data-id="${kind}">${icon('plus', 14)}${label}</button>`;
 }
 
 function itemList(editor, items, selected, api) {
@@ -91,7 +91,7 @@ function itemList(editor, items, selected, api) {
       additions = addButton('stock', '品目を追加', api.icon);
       break;
     default:
-      additions = addButton('menu', '商品を追加', api.icon);
+      additions = addButton('menu', '新規商品を登録', api.icon);
   }
   const list = editor.tab === 'plans'
     ? ['セット', '延長'].map((category) => {
@@ -214,8 +214,9 @@ function menuCalculationInputs(item, icon) {
 
 function menuInspector(item, editor, api) {
   const ordinary = editor.tab === 'menu';
+  const newProduct = ordinary && editor.additions?.has(item.id);
   const surcharge = item.id === surchargeId;
-  const heading = ordinary ? '商品の設定' : surcharge ? '延長時の指名料' : `${item.category}の設定`;
+  const heading = newProduct ? '商品情報' : ordinary ? '商品の設定' : surcharge ? '延長時の指名料' : `${item.category}の設定`;
   const categories = [...orderCategories,...(editor.settings.customMenuCategories ?? [])];
   const category = ordinary ? `<label class="field"><span>カテゴリ</span>
     <input name="store-category" maxlength="24" list="store-category-list" value="${api.escape(item.category)}" required>
@@ -224,16 +225,20 @@ function menuInspector(item, editor, api) {
   const taxMode = { exclusive: '・税抜', inclusive: '・税込' }[api.priceMode] ?? '';
   const priceLabel = ordinary ? `価格（円${taxMode}）` : `料金（円 / ${surcharge ? '指名' : '人'}${taxMode}）`;
   const visibility = ordinary ? '注文メニューに表示する' : surcharge ? '延長時に指名料を追加する' : '料金の選択肢に表示する';
-  return `<h3 id="store-inspector-heading">${heading}</h3>
+  const printName = textInput('帳票に印字する名前（任意）',item.printName ?? '',nameLimits.menu,api.escape,'print-name',false);
+  const displayToggles = ordinary ? toggle('「よく使う」に表示する', 'popular', item.popular)
+    + toggle('0円明細をお客様用伝票・レシートから外す','hide-receipt',item.hideReceiptLine) : '';
+  const photo = ordinary ? renderProductImageEditor(item,api) : '';
+  return `<h3 id="store-inspector-heading"${editor.directProduct ? ' class="sr-only"' : ''}>${heading}</h3>
     ${textInput(ordinary ? '商品名' : '表示名', item.name, nameLimits.menu, api.escape)}
-    ${textInput('帳票に印字する名前（任意）',item.printName ?? '',nameLimits.menu,api.escape,'print-name',false)}
+    ${newProduct ? '' : printName}
     <div class="store-editor-basic-grid">${category}${numberInput(priceLabel, 'price', item.price, { max: priceMax, required: true })}
     ${ordinary || surcharge ? '' : numberInput('時間（分）', 'duration', item.duration, { min: 1, max: 1440, required: true })}</div>
     <div class="store-editor-toggles">${toggle(visibility, 'enabled', item.enabled !== false)}
-    ${ordinary ? toggle('「よく使う」に表示する', 'popular', item.popular)
-      + toggle('0円明細をお客様用伝票・レシートから外す','hide-receipt',item.hideReceiptLine) : ''}</div>
+    ${newProduct ? '' : displayToggles}</div>
     ${item.category === 'セット' ? '<p class="field-help">来店登録に使う初回セットを1件以上残してください。</p>' : ''}
-    ${ordinary?renderProductImageEditor(item,api):''}
+    ${newProduct ? `<details class="store-editor-advanced"><summary>${api.icon('settings', 16)}<span>写真・表示・印字の設定</span>${api.icon('chevron-down', 14)}</summary>
+      <div class="store-editor-advanced-body">${printName}<div class="store-editor-toggles">${displayToggles}</div>${photo}</div></details>` : photo}
     ${menuCalculationInputs(item, api.icon)}
     ${ordinary || surcharge ? `<details class="store-editor-advanced"><summary>${api.icon('users', 16)}<span>商品の標準歩合</span>${api.icon('chevron-down', 14)}</summary>
     <div class="store-editor-advanced-body">${commissionInputs(item.commission)}
@@ -251,11 +256,14 @@ export function renderStoreSettingsEditor(editor, api) {
   const items = visibleItems(editor);
   const selected = selectedItem(editor, items);
   const inspector = selected && itemInspector(selected, editor, api);
+  if (editor.directProduct) {
+    return `<div class="store-editor"><section class="store-editor-inspector" aria-labelledby="store-inspector-heading">${inspector}</section></div>`;
+  }
   const pendingCount = Object.values(removalKeys).reduce((sum, key) => sum + (editor[key]?.size ?? 0), 0);
   const note = editor.tab === 'stock' ? '品目を追加したら、メニューの「在庫連動」で1点あたりの使用量を指定できます。'
     : '料金と歩合は、保存後の新しい注文明細に適用されます。';
   const discard = selected && editor.additions?.has(selected.id) ? `<button type="button" class="btn btn-quiet store-editor-discard"
-    data-action="store-editor-discard-new" data-id="${escape(selected.id)}">${api.icon('x', 15)}追加を取り消す</button>` : '';
+    data-action="store-editor-discard-new" data-id="${api.escape(selected.id)}">${api.icon('x', 15)}追加を取り消す</button>` : '';
   const linked = discard && editor.tab === 'stock'
     && editor.settings.menu.some((item) => item.recipe?.some(({ stockId }) => stockId === selected.id)||optionReferencesStock(item,selected.id));
   return `<div class="store-editor">
@@ -344,7 +352,8 @@ export function commitStoreSettingsEditor(dialog, editor) {
   const invalidText = !name || /[\p{Cc}\u2028\u2029]/u.test(name) ? read('name')
     : unitInput && (!unit || /[\p{Cc}\u2028\u2029]/u.test(unit)) ? unitInput : null;
   if (invalidText) {
-    error.textContent = invalidText === unitInput ? '単位を入力してください。' : '名前を入力してください。';
+    error.textContent = invalidText === unitInput ? '単位を入力してください。'
+      : editor.tab === 'menu' ? '商品名を入力してください。' : '名前を入力してください。';
     error.hidden = false;
     invalidText.focus();
     return false;
@@ -404,15 +413,28 @@ function newItem(editor, kind) {
     return item;
   }
   const defaults = {
-    menu: { name: '新しい商品', category: 'ドリンク' },
+    menu: { name: '', category: 'ドリンク' },
     set: { name: '新しいセット', category: 'セット', duration: 60 },
     extension: { name: '新しい延長', category: '延長', duration: 30 },
     surcharge: { name: '延長指名料', category: '延長', requiresCast: true },
   };
   const item = { id: kind === 'surcharge' ? surchargeId : `menu-${crypto.randomUUID()}`, ...defaults[kind] };
-  item.name = availableName(item.name, editor.settings.menu);
+  if (kind !== 'menu') item.name = availableName(item.name, editor.settings.menu);
   editor.settings.menu.push(item);
   return item;
+}
+
+function addItemDraft(editor, kind) {
+  const item = newItem(editor, kind);
+  editor.selected[editor.tab] = item.id;
+  (editor.additions ??= new Set()).add(item.id);
+  editor.pendingRemoval = null;
+}
+
+export function createStoreSettingsEditor(settings, tab, { directProduct = false } = {}) {
+  const editor = { settings, tab, selected: {}, directProduct };
+  if (directProduct) addItemDraft(editor, 'menu');
+  return editor;
 }
 
 function restoreNavigation(dialog, action, id, listTop) {
@@ -509,13 +531,9 @@ export function handleStoreSettingsEditorAction(dialog, editor, target, api = {}
       editor.selected[editor.tab] = id;
       editor.pendingRemoval = null;
       break;
-    case 'store-editor-add': {
-      const item = newItem(editor, id);
-      editor.selected[editor.tab] = item.id;
-      (editor.additions ??= new Set()).add(item.id);
-      editor.pendingRemoval = null;
+    case 'store-editor-add':
+      addItemDraft(editor, id);
       break;
-    }
     case 'store-editor-discard-new': {
       if (!editor.additions?.delete(id)) return false;
       const key = settingsKey(editor.tab);
