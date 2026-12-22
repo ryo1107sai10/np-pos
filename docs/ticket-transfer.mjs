@@ -264,6 +264,10 @@ function merge(next,source,target,action,now,deps) {
   source.voidReason=('伝票統合：'+action.reason.trim()).slice(0,120);
   source.voidRestockedLineIds=[];
   source.mergedInto={ticketId:target.id,ticketNumber:target.number,at:now};
+  if(source.checkoutRequestedAt!==undefined){
+    target.checkoutRequestedAt=Math.min(target.checkoutRequestedAt??source.checkoutRequestedAt,source.checkoutRequestedAt);
+    delete source.checkoutRequestedAt;
+  }
   // Keep cancelled order history on the source. The live order IDs and physical
   // outflows are not rewritten, duplicated or reversed.
   const sourceLines=active(source);source.lines=source.lines.filter(line=>line.cancelledAt!==null);

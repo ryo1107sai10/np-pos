@@ -2735,6 +2735,29 @@ test('V19 booking records migrate to independent rows, browse by date and retain
  const recovered=await readBookingHistory(restore.db,owner,id,{revision:r.revision,date:tomorrow,limit:10});assert.deepEqual(recovered,seated);
 });
 
+test('checkout requests are writable and visible on the targeted floor without loading receipt lines',async t=>{
+ const fixture=targetedDenseFixture(8,10),idOfTicket=fixture.tickets[0].id;
+ const {db}=memoryDatabase(t),id=(await createStore(db,owner,'会計依頼の検証')).store.id;
+ await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true,masterIntegrityMode:true,deepRelationsMode:true,printLedgerMode:true,streamedArchiveMode:true});
+ const read=()=>readState(db,owner,id,undefined,{liveScope:true});
+ let result=await read();
+ const openTicket=()=>result.state.tickets.find(row=>row.id===idOfTicket);
+ const send=async command=>{result=await applyCommand(db,owner,id,{command,operationId:crypto.randomUUID(),expectedRevision:result.revision,historyRevision:result.historyRevision,liveScope:true});};
+ assert.ok(verifiedLiveScope(result),JSON.stringify({role:result.role,scope:result.liveScope,restricted:result.restricted,mode:result.storage?.targetedTicketMode}));assert.ok(openTicket().npTargetStub);assert.ok(result.liveScope.commands.includes('setCheckoutRequest'));
+ await send({type:'setCheckoutRequest',ticketId:idOfTicket,requested:true});
+ result=await read();
+ const timestamp=openTicket().checkoutRequestedAt;
+ assert.ok(openTicket().npTargetStub);assert.ok(Number.isSafeInteger(timestamp));
+ await send({type:'setCheckoutRequest',ticketId:idOfTicket,requested:true});
+ result=await read();assert.equal(openTicket().checkoutRequestedAt,timestamp);
+ await send({type:'setCheckoutRequest',ticketId:idOfTicket,requested:false});
+ result=await read();assert.equal(openTicket().checkoutRequestedAt,undefined);
+ await send({type:'setCheckoutRequest',ticketId:idOfTicket,requested:true});
+ result=await read();
+ await send({type:'settle',ticketId:idOfTicket,payments:[{method:'cash',amount:openTicket().npFloorQuote.remaining}]});
+ result=await read();assert.equal(openTicket().status,'paid');assert.equal(openTicket().checkoutRequestedAt,undefined);
+});
+
 test('V20 receipt child keyset pages verify selected-parent ordinal coverage and preserve exact rows',async t=>{
  let fixture=targetedDenseFixture(2,3),target=fixture.tickets[0],at=Date.now();
  fixture=apply(fixture,{type:'deposit',ticketId:target.id,amount:100,method:'cash'},at);

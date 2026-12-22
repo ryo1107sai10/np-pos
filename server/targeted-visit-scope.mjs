@@ -93,23 +93,27 @@ export async function prepareTargetedVisitScope(db,actor,storeId,current){
  FROM access a)
  SELECT 'meta' kind,json_array(factCount,tableCount,matchedTables,nativeTables) payload,0 seq FROM checks
  UNION ALL SELECT 'visit',json_array(h.ticket_id,h.ordinal,h.ticket_number,h.status,h.guests,h.created_at,h.ends_at,h.settled_at,h.native_bytes,h.table_count,h.total_yen,h.remaining_yen,h.resumed_at,h.paused_at,h.pause_source,h.discount_pending,h.sales,h.settled_guests,h.tickets,h.receivable_sales,h.deposits_applied,h.cash_tender,h.card_tender,h.qr_tender,h.cash_deposit,h.card_deposit,h.qr_deposit,
- json(COALESCE((SELECT json_group_array(table_id) FROM (SELECT table_id FROM np_live_visit_active_tables t WHERE t.store_id=h.store_id AND t.ticket_id=h.ticket_id ORDER BY ordinal)),'[]'))),h.ordinal+1 FROM active h ORDER BY seq`,...accessArgs(actor,storeId,current));
+ json(COALESCE((SELECT json_group_array(table_id) FROM (SELECT table_id FROM np_live_visit_active_tables t WHERE t.store_id=h.store_id AND t.ticket_id=h.ticket_id ORDER BY ordinal)),'[]')),
+ json((SELECT json_group_array(json_array(f.value_kind,f.value_text)) FROM np_live_visit_fields f
+ WHERE f.store_id=h.store_id AND f.ticket_id=h.ticket_id AND f.record_kind='ticket' AND f.record_key=h.ticket_id AND f.parent_ordinal=0 AND f.field_name='checkoutRequestedAt'))),h.ordinal+1 FROM active h ORDER BY seq`,...accessArgs(actor,storeId,current));
  const meta=rows.find(row=>row.kind==='meta');requireCondition(meta,409,'targeted-visit-stale','営業データの保存版が更新されました。');
  const [n,tableCount,matched,nativeTables]=JSON.parse(meta.payload),visits=rows.filter(row=>row.kind==='visit');
  check(n===entry.active.ticketCount&&visits.length===n&&matched===tableCount&&nativeTables===tableCount&&n<=10000);
  const tableIds=new Set(current.state.tables.map(row=>row.id)),used=new Set(),facts=new Map(),stubs=[];let totalBytes=0,actualTables=0;
  for(const row of visits){
-  const [id,ordinal,number,status,guests,createdAt,endsAt,settledAt,nativeBytes,count,total,remaining,resumedAt,pausedAt,pauseSource,pending,sales,settledGuests,tickets,receivable,depositsApplied,ct,dt,qt,cd,dd,qd,tables]=JSON.parse(row.payload);
+  const [id,ordinal,number,status,guests,createdAt,endsAt,settledAt,nativeBytes,count,total,remaining,resumedAt,pausedAt,pauseSource,pending,sales,settledGuests,tickets,receivable,depositsApplied,ct,dt,qt,cd,dd,qd,tables,requests]=JSON.parse(row.payload);
   check(isId(id)&&!facts.has(id)&&['open','paid'].includes(status)&&[ordinal,number,guests,createdAt,endsAt,nativeBytes,count,total,remaining,pending,sales,settledGuests,tickets,receivable,depositsApplied,ct,dt,qt,cd,dd,qd].every(numeric)&&nativeBytes<=(current.storage.printLedgerMode?maxNativeTicketBytes:focusedTicketLimit(current.storage.deepRelationsMode))&&Array.isArray(tables)&&tables.length===count&&tables.every(x=>tableIds.has(x)&&!used.has(x)));
   check(status==='paid'?tickets===1&&sales===total&&remaining===0&&numeric(settledAt):tickets===0&&sales===0);
+  const requestedAt=requests.length===1?Number(requests[0][1]):undefined;
+  check(requests.length===0||requests.length===1&&status==='open'&&requests[0][0]==='number'&&numeric(requestedAt)&&String(requestedAt)===requests[0][1]);
   for(const x of tables)used.add(x);check(used.size===actualTables+count);actualTables+=count;totalBytes+=nativeBytes;
   facts.set(id,[id,nativeBytes,count,total,remaining,resumedAt,pausedAt,pauseSource,pending,sales,settledGuests,tickets,receivable,depositsApplied,ct,dt,qt,cd,dd,qd]);
-  stubs.push({id,number,status,guests,createdAt,endsAt,settledAt,tableIds:tables,lines:[],payments:[],deposits:[],settlement:status==='paid'?{total,commission:[],commissionDetails:[]}:null,npTargetStub:true,npFloorQuote:{total,remaining},...(resumedAt!==null&&{autoExtensionResumedAt:resumedAt}),...(pausedAt!==null&&{autoExtensionPausedAt:pausedAt,autoExtensionPauseSource:pauseSource}),...(pending&&{discountRequest:{id:'pending'}})});
+  stubs.push({id,number,status,guests,createdAt,endsAt,settledAt,tableIds:tables,lines:[],payments:[],deposits:[],settlement:status==='paid'?{total,commission:[],commissionDetails:[]}:null,npTargetStub:true,npFloorQuote:{total,remaining},...(resumedAt!==null&&{autoExtensionResumedAt:resumedAt}),...(pausedAt!==null&&{autoExtensionPausedAt:pausedAt,autoExtensionPauseSource:pauseSource}),...(pending&&{discountRequest:{id:'pending'}}),...(requestedAt!==undefined&&{checkoutRequestedAt:requestedAt})});
  }
  check(totalBytes===entry.active.recordBytes&&actualTables===tableCount);
  current.storage.targetedFacts=facts;current.storage.targetedStubs=stubs;current.state={...current.state,tickets:stubs};return updateTargetedRollup(current);
 }
-export const targetedVisitCommands=new Set([...targetedPaidReceiptCommands,'open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion','saveCustomer','saveFloorBooking','markFloorBookingArrival','closeFloorBooking']);
+export const targetedVisitCommands=new Set([...targetedPaidReceiptCommands,'open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','setCheckoutRequest','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion','saveCustomer','saveFloorBooking','markFloorBookingArrival','closeFloorBooking']);
 export async function focusTargetedVisit(db,actor,storeId,current,id,{required=false,projectLegacy=true}={}){
  if(!current.storage?.targetedTicketsOmitted)return current;
  const stub=current.storage.targetedStubs.find(row=>row.id===id);
@@ -133,7 +137,7 @@ export async function prepareTargetedCommand(db,actor,storeId,current,command,no
  let id=archivedTenderCommand(command)?null:intent?.ticketId??command.ticketId??null;
  if(command.type==='setTableAutoExtension')id=current.state.tickets.find(row=>row.tableIds.includes(command.tableId))?.id??null;
  if(command.type==='syncAutoExtensions')id=current.state.tickets.find(row=>{const at=getTicketAutoExtensionAt(current.state,row);return at!==null&&at<=now;})?.id??null;
- const projectLegacy=new Set(['order','extend','extendOverdue','syncAutoExtensions','deposit','settle','move','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','discount','approveDiscount','rejectDiscount','adjustTicketEnd','setTicketCustomer','setTicketCompanion','issuePrintDocument']);
+ const projectLegacy=new Set(['order','extend','extendOverdue','syncAutoExtensions','deposit','settle','move','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','setCheckoutRequest','discount','approveDiscount','rejectDiscount','adjustTicketEnd','setTicketCustomer','setTicketCompanion','issuePrintDocument']);
  if(current.storage.streamedArchiveMode)for(const type of [...targetedPaidReceiptCommands,'depart','serve','kitchenStage','cancelLine','editTicketLine','cancelTicketExtension','adjustTicketGuests','void','editDeposit','cancelDeposit'])projectLegacy.add(type);
  if(id!==null)await focusTargetedVisit(db,actor,storeId,current,id,{required:true,projectLegacy:projectLegacy.has(command.type)});
  return current;

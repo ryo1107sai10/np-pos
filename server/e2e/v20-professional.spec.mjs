@@ -25,8 +25,8 @@ for(const {width,height,scheme} of [{width:390,height:844,scheme:'light'},{width
   await page.locator('#dialog').getByRole('button',{name:'閉じる',exact:true}).click();
   await page.waitForFunction(()=>window.npTestDialogClosed===true);
   await expect(page.locator('#dialog')).not.toBeVisible();
-  if(width<=1050)await expect(dock.getByRole('button',{name:'注文',exact:true})).toBeFocused();
-  if(width<=1050){const more=detail.getByRole('button',{name:'伝票のその他'});await more.focus();await page.keyboard.press('Shift+Tab');await expect(checkout).toBeFocused();await page.keyboard.press('Tab');await expect(more).toBeFocused();await page.keyboard.press('Escape');await expect(table).toBeFocused();}
+  if(width<768)await expect(dock.getByRole('button',{name:'注文',exact:true})).toBeFocused();
+  if(width<768){const more=detail.getByRole('button',{name:'伝票のその他'});await more.focus();await page.keyboard.press('Shift+Tab');await expect(checkout).toBeFocused();await page.keyboard.press('Tab');await expect(more).toBeFocused();await page.keyboard.press('Escape');await expect(table).toBeFocused();}
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
  });
 }

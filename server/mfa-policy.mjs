@@ -13,7 +13,7 @@ const privilegedStoreSections=new Set(['migrate','members','invites','audit','ar
 // approval, pay/finalization, and migration require recent TOTP when enabled.
 const routineCommands=new Set([
   'staffClockIn','staffClockOut','castClockIn','castClockOut','castRequestShift','castRequestDailyPay',
-  'seat','move','order','extend','extendOverdue','deposit','settle','depart','serve','kitchenStage','saveTicketNote',
+  'seat','move','order','extend','extendOverdue','deposit','settle','depart','serve','kitchenStage','saveTicketNote','setCheckoutRequest',
   'beginTerminalPlan','beginTerminalAttempt','resolveTerminalAttempt',
   'issuePrintDocument','recordPrintResult','recordPrintDocumentResult','syncAutoExtensions','setTableAutoExtension',
   'pauseVisitAutoExtension','resumeVisitAutoExtension','setTicketCustomer','setTicketCompanion','changeCastRotation',

@@ -57,7 +57,7 @@ import { commissionCampaignCommands, hasActiveCampaign, isCommissionCampaignComm
 
 export const roles = new Set(['admin', 'manager', 'staff', 'cast', 'trainee']);
 const staffCommands = [...terminalCheckoutCommands,'issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','staffClockIn','staffClockOut','seat', 'move', 'order', 'extend', 'extendOverdue', 'deposit', 'settle', 'depart', 'serve', 'kitchenStage', 'issuePrintDocument','recordPrintResult', 'saveTicketNote',
-  'syncAutoExtensions', 'setTableAutoExtension', 'pauseVisitAutoExtension', 'resumeVisitAutoExtension', 'setTicketCustomer','setTicketCompanion','changeCastRotation',
+  'syncAutoExtensions', 'setTableAutoExtension', 'pauseVisitAutoExtension', 'resumeVisitAutoExtension', 'setTicketCustomer','setTicketCompanion','changeCastRotation','setCheckoutRequest',
   'saveFloorBooking','markFloorBookingArrival','closeFloorBooking'];
 const managerCommands = [...staffCommands, 'setMenuSoldOut', 'splitTicket', 'mergeTicket','partialSettleTicket', ...procurementManagerCommands, 'open', 'close', 'discount', 'stockAdjust', 'recordStockOperation','requestStocktake','reviewStocktake', 'cancelDeposit', 'cancelLine', 'void', 'adjustTicketEnd',
   'saveCustomer', 'recoverReceivable', 'recordCashMovement', 'saveShift', 'removeShift', 'saveShiftBatch', 'reviewCastAttendance', 'saveManagedAttendance', 'adjustTicketGuests',
@@ -224,6 +224,8 @@ export function verifyCommand(role, command, state, profileId) {
       && command.floorBookingId.length > 0 && command.floorBookingId.length <= 128 && command.floorBookingId.trim() === command.floorBookingId),
       400,'invalid-command','予約・待機を確認してください。');
   }
+  if(command.type==='setCheckoutRequest')requireCondition(typeof command.ticketId==='string'&&command.ticketId.length>0&&command.ticketId.length<=128&&typeof command.requested==='boolean',
+    400,'invalid-command','会計依頼と対象伝票を確認してください。');
   if (command.type === 'saveTicketNote' || command.type === 'adjustTicketEnd') {
     const validTicketId = typeof command.ticketId === 'string' && command.ticketId.length > 0 && command.ticketId.length <= 128;
     const relativeTime = Number.isInteger(command.minutes) && command.minutes !== 0 && Math.abs(command.minutes) <= 180
@@ -776,6 +778,7 @@ function validTicket(ticket) {
       && Number.isSafeInteger(ticket.admittedGuests) && ticket.admittedGuests >= ticket.guests))
     && (ticket.calculationSettings === undefined || isValidCalculationSettings(ticket.calculationSettings))
     && (ticket.note === undefined || (typeof ticket.note === 'string' && ticket.note.length <= 400))
+    && (ticket.checkoutRequestedAt===undefined || (ticket.status==='open'&&validYen(ticket.checkoutRequestedAt)))
     && (ticket.splitFrom === undefined || validTransferLink(ticket.splitFrom,ticket.id))
     && (ticket.sameTableCheckout === undefined || (ticket.sameTableCheckout===true && validTransferLink(ticket.splitFrom,ticket.id) && ['departed','cancelled'].includes(ticket.status)))
     && (ticket.mergedInto === undefined || (ticket.status === 'void' && validTransferLink(ticket.mergedInto,ticket.id) && !ticket.deposits?.length && !ticket.payments?.length && !ticket.lines?.some(line=>line.cancelledAt===null)))

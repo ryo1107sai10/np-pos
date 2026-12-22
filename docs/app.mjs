@@ -63,9 +63,10 @@ import { commissionPageSize, renderCashReportPrint, renderDailyReportPrint, rend
 import { buildCommissionCsv, getCommissionReport } from './commission-report.mjs';
 import { getAutoExtensionNotices, getAutoExtensionPlans, getAutoExtensionSettings, getAutomaticExtensionPlan,
   getNextAutoExtensionAt, getTableAutoExtensionEnabled, getTicketAutoExtensionAt, isVisitAutoExtensionPaused } from './auto-extension.mjs';
-import { formatAutoExtensionCountdown, renderAutoExtensionBadge, renderAutoExtensionWarnings, renderTableAutoExtensionControl,
+import { formatAutoExtensionCountdown, renderAutoExtensionBadge, renderTableAutoExtensionControl,
   renderTableAutoExtensionSettings, renderVisitAutoExtensionPaused } from './auto-extension-ui.mjs';
-import { formatVisitEndCountdown, getVisitEndNotices, recordVisitEndAnnouncements, renderVisitEndNotices, visitEndNoticesKey } from './visit-end-notices.mjs';
+import { getVisitEndNotices, recordVisitEndAnnouncements, visitEndNoticesKey } from './visit-end-notices.mjs';
+import { floorAttention, renderFloorAttention } from './floor-attention.mjs';
 import { canWaivePaymentFee, depositGrossAmount, getCardFee, getCardFeeSettings, getDepositPaymentTerms } from './card-fee.mjs';
 import { getSettlementPaymentFees } from './engine.mjs';
 import { getMonthlyReportSales, getReportDates, getReportPeriod, isReportDate } from './report-period.mjs';
@@ -103,7 +104,7 @@ import { findPrintableTicket, getPrintAutoKind, getPrintDocuments, printVersion,
 import { printDocumentTitles, printSettingsDocumentKinds, renderDailyPayReceipt, renderExtensionQuote, renderPrintOptions, renderPrintPreview, renderPrintSettings, renderPrintTest } from './print-ui.mjs';
 import { eposReceiptDocuments, epsonAssistantLink, makeEposReceipt, readReceiptPrinter, receiptPrinterFromForm,
   renderReceiptPrinterFields, saveReceiptPrinter, sendEposLan } from './receipt-printer.mjs';
-import { createPayrollCarryDemo,createHelpCompensationDemo, createCustomerInsightsDemo, createOperationalReviewDemo, createAuditDemo, createBillingDemo, createBookingDemo, createBottleKeepDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createRotationDemo, createShiftDemo, createVisitAnalyticsDemo, createVisitWorkflowDemo } from './phase-two-demo.mjs';
+import { createPayrollCarryDemo,createHelpCompensationDemo, createCustomerInsightsDemo, createOperationalReviewDemo, createAuditDemo, createBillingDemo, createFloorAttentionDemo, createBookingDemo, createBottleKeepDemo, createCashDemo, createCastDutyDemo, createCustomerNoticeDemo, createLaborDemo, createPayrollDemo, createPhaseTwoDemo, createPeriodReportDemo, createRotationDemo, createShiftDemo, createVisitAnalyticsDemo, createVisitWorkflowDemo } from './phase-two-demo.mjs';
 import * as customerUI from './customer-ui.mjs';
 import { buildCustomerCohortCsv, customerRankLabels, getCustomerInsights } from './customer-insights.mjs';
 import { renderCustomerInsights, renderCustomerRankSettings, readCustomerRankSettings } from './customer-insights-ui.mjs';
@@ -236,6 +237,7 @@ let page = readPage();
 let selected = state.tables.find((table) => getTicketForTable(state, table.id))?.id ?? null;
 let visitAnchor=null;
 let visitFeedback=null;
+let attentionReturn=null;
 let area = null;
 let { view: floorView, area: planArea } = loadFloorView();
 let filter = 'all';
@@ -547,15 +549,21 @@ function saveState(next) {
   catch { saveAvailable = false; }
 }
 
+function defaultFloorView(){
+  return matchMedia('(min-width: 768px) and (max-width: 1050px), (min-width: 768px) and (pointer: coarse)').matches?'plan':'list';
+}
+
+function floorDetailIsOverlay(){return matchMedia('(max-width: 767px)').matches;}
+
 function loadFloorView() {
   const areas = getLayoutAreas(state);
   try {
     const preference = JSON.parse(localStorage.getItem(floorViewStorageKey));
-    if (preference?.view === 'plan') {
-      return { view: 'plan', area: areas.includes(preference.area) ? preference.area : (areas[0] ?? null) };
+    if (['plan','list'].includes(preference?.view)) {
+      return { view: preference.view, area: areas.includes(preference.area) ? preference.area : (areas[0] ?? null) };
     }
   } catch { /* The list is available when storage is blocked. */ }
-  return { view: 'list', area: areas[0] ?? null };
+  return { view: defaultFloorView(), area: areas[0] ?? null };
 }
 
 function setFloorView(view, nextArea = planArea) {
@@ -588,7 +596,7 @@ function revealVisitTable(tableId,ticket,{detail=false}={}) {
   if(!table)return false;
   revealTable(tableId);
   if(area!==null&&area!==table.area)area=table.area;
-  if(!tableMatchesFilter(tableStatus(state,tableId),filter))filter='all';
+  if(!tableMatchesFilter(tableStatus(state,tableId),filter,Number.isSafeInteger(ticket?.checkoutRequestedAt)))filter='all';
   mobileDetails=detail;
   visitAnchor={tableId,ticketId:ticket?.id??null,scope:visitWorkspaceKey()};
   return true;
@@ -612,6 +620,24 @@ function focusFloorTable(tableId) {
   if(!seat)return;
   seat.scrollIntoView({block:'nearest',inline:'nearest'});
   (seat.disabled?app.querySelector('#floor-title'):seat)?.focus({preventScroll:true});
+}
+
+function focusAttention(origin){
+  if(!origin||origin.scope!==visitWorkspaceKey()||page!=='floor')return false;
+  const entry=[...app.querySelectorAll('[data-action=floor-attention][data-id]')].find(el=>el.dataset.id===origin.ticketId);
+  const details=entry?.closest('details');
+  if(details)details.open=true;
+  const control=entry??app.querySelector('#floor-attention-title');
+  if(!control)return false;
+  control.focus();
+  return true;
+}
+
+function closeFloorDetail(){
+  const origin=attentionReturn;
+  attentionReturn=null;mobileDetails=false;
+  render();
+  if(floorDetailIsOverlay()&&!focusAttention(origin))focusFloorTable(selected);
 }
 
 function visitHeader(origin,ticket) {
@@ -781,20 +807,20 @@ const offlineWorkspaceActions = new Set([
   'dismiss','navigate','open-workspace-menu','close-workspace-menu','floor-view','layout-view-area','table','filter','floor-return-visit','hide-detail','open','seat','order',
   'move','extend','settle','depart','serve','receipt','payment-equal-split','individual-custom','individual-clear','checkout-method','checkout-cash-exact','checkout-split-methods','checkout-simple','checkout-return','category','product','order-line-stage','order-line-edit',
   'order-line-remove','order-line-reset','order-draft-confirm','order-draft-discard','add-payment','remove-payment','cloud-sync-review','cloud-sync-retry',
-  'cloud-sync-discard','cloud-sync-close','visit-end-focus','close','open-ticket','seat-guest-primary','seat-guest-remove',
+  'cloud-sync-discard','cloud-sync-close','floor-attention','close','open-ticket','seat-guest-primary','seat-guest-remove',
   'rotation-board','rotation-ticket','rotation-change','rotation-transfer','rotation-edit','rotation-remove','rotation-next','rotation-more',
   ...orderWorkspaceActions,
 ]);
 
 const scopedOfflineOrderActions=new Set(['order','category','product','order-line-stage','order-line-edit','order-line-remove','order-line-reset','order-draft-confirm','order-draft-discard',...orderWorkspaceActions]);
-const scopedViewActions=new Set(['dismiss','navigate','open-workspace-menu','close-workspace-menu','floor-view','layout-view-area','table','filter','floor-return-visit','hide-detail','open-ticket','auto-extension-focus','visit-end-focus','receipt','device-lock-now','receipt-printer-browser']);
+const scopedViewActions=new Set(['dismiss','navigate','open-workspace-menu','close-workspace-menu','floor-view','layout-view-area','table','filter','floor-return-visit','hide-detail','open-ticket','floor-attention','receipt','device-lock-now','receipt-printer-browser']);
 const scopedCloudActions=new Set(['cloud-open','cloud-refresh','cloud-select-store','cloud-sign-out','cloud-demo','cloud-sync-review','cloud-sync-retry','cloud-sync-close','cloud-sync-discard']);
 const scopedActionCommand=Object.freeze({
   ...Object.fromEntries(orderWorkspaceActions.map(action=>[action,'order'])),
   open:'open',seat:'seat',move:'move',order:'order',category:'order',product:'order','order-line-stage':'order','order-line-edit':'order','order-line-remove':'order','order-line-reset':'order','order-draft-confirm':'order','order-draft-discard':'order',
   extend:'extend','extend-overdue':'extendOverdue',deposit:'deposit',settle:'settle','payment-equal-split':'settle','individual-custom':'settle','individual-clear':'settle','add-payment':'settle','remove-payment':'settle',
   'checkout-method':'settle','checkout-cash-exact':'settle','checkout-split-methods':'settle','checkout-simple':'settle','checkout-return':'settle',
-  depart:'depart',close:'close','auto-extension-pause':'pauseVisitAutoExtension','auto-extension-checkout':'pauseVisitAutoExtension','auto-extension-resume':'resumeVisitAutoExtension','table-auto-extension':'setTableAutoExtension','ticket-note':'saveTicketNote',serve:'serve','kitchen-stage':'kitchenStage',
+  depart:'depart',close:'close','auto-extension-pause':'pauseVisitAutoExtension','auto-extension-checkout':'pauseVisitAutoExtension','auto-extension-resume':'resumeVisitAutoExtension','table-auto-extension':'setTableAutoExtension','ticket-note':'saveTicketNote','ticket-checkout-request':'setCheckoutRequest',serve:'serve','kitchen-stage':'kitchenStage',
   'record-cash':'recordCashMovement','edit-cash-movement':'editCashMovement','void-cash-movement':'voidCashMovement','print-document':'issuePrintDocument','print-history-result':'recordPrintResult',
   'edit-ticket-line':'editTicketLine','cancel-line':'cancelLine','cancel-ticket-extension':'cancelTicketExtension','ticket-end':'adjustTicketEnd','ticket-set-time':'adjustTicketEnd','ticket-guests':'adjustTicketGuests',
   discount:'discount','discount-review':'approveDiscount','discount-reject':'rejectDiscount',void:'void','edit-deposit':'editDeposit','cancel-deposit':'cancelDeposit',
@@ -1169,7 +1195,7 @@ function renderTable(table,warning,lookup,now,controls) {
   const reservationDue=Boolean(due&&due.startAt<=now);
   const terminal=ticket?.status==='open'?openTerminalPlan(state,ticket.id):null;
   const next=nextTableAction({...controls,ticket,status,reservationDue,terminalPending:Boolean(terminal)});
-  const statusLabel=!ticket&&due?'予約あり':statuses[status];
+  const statusLabel=!ticket&&due?'予約あり':ticket?.status==='open'&&Number.isSafeInteger(ticket.checkoutRequestedAt)?'会計依頼':statuses[status];
   const canOpen=Boolean(ticket||controls.canSeat||reservationDue&&controls.open);
   const guestCount=ticket&&controls.canShowGuestOrders?pendingGuestRequests(state,ticket.id).length:0;
   const balance=ticket?visitBalance(ticket,lookup.quote(ticket.id),terminal):null;
@@ -1193,9 +1219,32 @@ function renderTable(table,warning,lookup,now,controls) {
   </button>`;
 }
 
-function renderFloor(notices, visitEndNotices, now, lookup, amountBreakdownOpen) {
+function floorAttentionAction(ticket,kind,automatic){
+  if(kind==='depart'&&permittedAction('depart'))return ['depart','退店へ'];
+  if(kind==='checkout'&&!ticket.discountRequest&&permittedAction('settle')){
+    return automatic&&permittedAction('auto-extension-checkout')?['auto-extension-checkout','会計へ進む']:['settle','会計へ進む'];
+  }
+  if(kind==='extend'){
+    if(automatic)return ['detail','延長を確認'];
+    if(permittedAction('extend')&&extensionPlans().length)return ['extend','延長へ'];
+  }
+  return ['detail',ticket.discountRequest?'値引き承認を確認':'伝票を確認'];
+}
+
+function attentionAutomaticActions(ticket,kind){
+  const disabled=pendingVisitAutoExtensionTicket===ticket.id;
+  const controls=(permittedAction('auto-extension-pause')?button('今回の来店だけ自動延長を止める','floor-attention',{id:ticket.id,tone:'quiet',disabled,
+    data:'data-attention-auto="pause"'}):'')
+    + (kind==='extend'&&!ticket.discountRequest&&permittedAction('auto-extension-checkout')&&permittedAction('settle')
+      ? button('会計へ進む','floor-attention',{id:ticket.id,tone:'secondary',disabled,data:'data-attention-auto="checkout"'}) : '');
+  return controls?`<div class="np-attention-auto">${controls}</div>`:'';
+}
+
+function renderFloor(notices, visitEndNotices, now, lookup, amountBreakdownOpen, attentionExpanded) {
   const warnedTables = new Set(notices.flatMap(({tableIds}) => tableIds));
   const isOpen = state.day.status === 'open';
+  const attention=floorAttention(state,notices,visitEndNotices);
+  const areaByTable=new Map(state.tables.map(({id,area})=>[id,area]));
   const controls={open:isOpen,canSeat:isOpen&&permittedAction('seat'),canOrder:permittedAction('order'),
     canExtend:permittedAction('extend')&&extensionPlans().length>0,
     canCheckout:permittedAction('settle'),canDepart:permittedAction('depart'),
@@ -1210,9 +1259,10 @@ function renderFloor(notices, visitEndNotices, now, lookup, amountBreakdownOpen)
   const visible = range.filter((table) => {
     const status = lookup.status(table.id);
     counts[status === 'available' ? 'available' : 'used']++;
-    const needsAttention = ['soon','overtime','paid'].includes(status);
+    const checkoutRequested=Number.isSafeInteger(lookup.ticket(table.id)?.checkoutRequestedAt);
+    const needsAttention = tableMatchesFilter(status,'urgent',checkoutRequested);
     if (needsAttention) counts.urgent++;
-    return tableMatchesFilter(status,filter);
+    return tableMatchesFilter(status,filter,checkoutRequested);
   });
   const viewSwitch = `<div class="floor-view-switch" role="group" aria-label="ホールの表示形式">
     <button type="button" data-action="floor-view" data-id="list" aria-pressed="${!showingPlan}">一覧</button>
@@ -1226,11 +1276,9 @@ function renderFloor(notices, visitEndNotices, now, lookup, amountBreakdownOpen)
   const floorContent = areas.length === 0 ? emptyState
     : showingPlan ? planHint + floorLayoutStage(visible, planArea, { renderSeat, escape })
     : `<div class="table-grid">${visible.length ? visible.map(renderSeat).join('') : emptyState}</div>`;
-  return `${!isOpen ? `<div class="notice"><span>${icon('info',17)}開店すると、空席から来店を登録できます。</span></div>` : ''}${renderAutoExtensionWarnings(notices,now,{
-    escape,icon,tableName, pendingTicketId:pendingVisitAutoExtensionTicket,
-    canCheckout:(id) => !state.tickets.find((ticket) => ticket.id === id)?.discountRequest,
-    showPause:permittedAction('auto-extension-pause'),showCheckout:permittedAction('auto-extension-checkout'),
-  })}${renderVisitEndNotices(visitEndNotices,now,{escape,icon,tableName})}${renderMetrics(lookup)}
+  return `${!isOpen ? `<div class="notice"><span>${icon('info',17)}開店すると、空席から来店を登録できます。</span></div>`
+    :renderFloorAttention(attention,now,{escape,icon,tableName,areaName:id=>areaByTable.get(id),expanded:attentionExpanded,
+      actionLabel:(...args)=>floorAttentionAction(...args)[1],automaticActions:attentionAutomaticActions})}${renderMetrics(lookup)}
     ${isOpen && getCastDutyMode(state) !== 'all' && (permittedAction('order') || permittedAction('edit-ticket-line'))
       ? `<div class="notice" data-floor-duty>${renderFloorCastDuty(getAssignableCast(state,now))}</div>` : ''}
     <div class="floor-layout">
@@ -1239,7 +1287,7 @@ function renderFloor(notices, visitEndNotices, now, lookup, amountBreakdownOpen)
         <div class="np-floor-view-controls">${!showingPlan?areaPicker:''}${viewSwitch}</div></div>
       </div>
       ${renderFloorReturn(lookup)}
-      ${areas.length ? `<div class="seating-toolbar glass${showingPlan ? ' seating-plan-toolbar' : ''}"><div class="seg" role="group" aria-label="卓の状態で絞り込む">${[['all','すべて'],['used','使用中'],['available','空席'],['urgent','要対応']].map(([key,text])=>`<button type="button" data-action="filter" data-id="${key}" aria-pressed="${key===filter}">${text}<small>${counts[key]}</small></button>`).join('')}</div>${showingPlan?areaPicker:''}</div>` : ''}
+      ${areas.length ? `<div class="seating-toolbar glass${showingPlan ? ' seating-plan-toolbar' : ''}"><div class="seg" role="group" aria-label="卓の状態で絞り込む">${[['all','すべて'],['used','使用中'],['available','空席'],['urgent','要対応卓']].map(([key,text])=>`<button type="button" data-action="filter" data-id="${key}" aria-pressed="${key===filter}">${text}<small>${counts[key]}</small></button>`).join('')}</div>${showingPlan?areaPicker:''}</div>` : ''}
       <div class="floor-content">${floorContent}</div>
       </section>
       ${mobileDetails ? `<button type="button" class="detail-shade" data-action="hide-detail" aria-hidden="true" tabindex="-1"></button>` : ''}${renderDetail(notices,now,lookup,amountBreakdownOpen)}
@@ -1497,6 +1545,7 @@ function renderDetail(notices, now, lookup, amountBreakdownOpen) {
   const nextAutoExtension = getTicketAutoExtensionAt(state,ticket);
   const status = lookup.status(selected);
   const settled = ticket.status === 'paid';
+  const checkoutRequested=!settled&&Number.isSafeInteger(ticket.checkoutRequestedAt);
   const canSetCustomer = ticket.status === 'open' && state.day.status === 'open';
   const customerName = currentRoleAllows('customers') ? ticket.customer || (canSetCustomer ? ticket.activeCustomerLink?.name : '') : '';
   const lines = ticket.lines.filter((line)=>!line.cancelledAt);
@@ -1521,6 +1570,7 @@ function renderDetail(notices, now, lookup, amountBreakdownOpen) {
     <div class="detail-inner"><div class="detail-title"><h3>${escape(tableName(selected))}</h3>${pill(status)}</div>
     <div class="detail-meta"><span>${icon('users',13)}${ticket.guests}名${customerName ? ` · ${escape(customerName)}` : ''}</span><span>${settled ? `${icon('check',13)}退店待ち` : `${icon('clock',13)}<time data-ends="${ticket.endsAt}">${visitCountdown(ticket.endsAt,now)}</time>`}</span></div>
     ${renderVisitFeedback(activeVisitFeedback(ticket.id))}
+    ${checkoutRequested?`<p class="np-detail-checkout-request">${icon('bell',15)}会計依頼 · ${dateTime.format(ticket.checkoutRequestedAt)}</p>`:''}
     ${ticket.note ? `<p class="ticket-operation-note">${escape(ticket.note)}</p>` : ''}
     ${ticket.tableIds.length > 1 ? `<div class="detail-links" aria-label="同じ伝票の卓">${ticket.tableIds.map(id=>`<span class="detail-link">${escape(tableName(id))}</span>`).join('')}</div>` : ''}
     ${warning ? `<div class="auto-extension-detail-warning" role="group" aria-label="自動延長まで1分以内">${renderAutoExtensionBadge('soon',{icon})}
@@ -1756,7 +1806,8 @@ function renderTicketMore(ticket, tableId) {
     + button('終了時刻を調整','ticket-end',{id,glyph:'clock'})
     + (permittedAction('rotation-board') ? button('付け回し','rotation-ticket',{id,glyph:'users'}) : '')
     + button('QR注文','guest-orders',{glyph:'plus',id}) + tableOptions;
-  const billing = button('前受金','deposit',{glyph:'wallet',id})
+  const billing = button(Number.isSafeInteger(ticket.checkoutRequestedAt)?'会計依頼を取り消す':'会計依頼を記録','ticket-checkout-request',{glyph:'bell',id})
+    + button('前受金','deposit',{glyph:'wallet',id})
     + (ticket.coupon ? '' : button('値引き','discount',{glyph:'minus',id}))
     + renderCouponTicket(state,ticket,{escape,button,yen})
     + button('伝票分割','ticket-split',{id,glyph:'ticket'})
@@ -1774,7 +1825,7 @@ function renderTicketMore(ticket, tableId) {
 function fitDetailViewport(){
   const panel=app.querySelector('.detail[data-ticket]');
   if(!panel)return;
-  if(matchMedia('(max-width: 1050px)').matches){panel.style.removeProperty('--detail-visible-height');return;}
+  if(floorDetailIsOverlay()){panel.style.removeProperty('--detail-visible-height');return;}
   const naturalTop=panel.parentElement.getBoundingClientRect().top;
   const height=Math.max(300,Math.min(745,Math.floor(window.innerHeight-Math.max(12,naturalTop)-14)));
   panel.style.setProperty('--detail-visible-height',height+'px');
@@ -1787,13 +1838,14 @@ function render({ preserveFocus = false } = {}) {
   const previousTicket=previousWorkspace?.querySelector('.detail[data-ticket]')?.dataset.ticket;
   const openWorkOptions=new Set([...previousWorkspace?.querySelectorAll('[data-work-options][open]') ?? []].map((el)=>el.dataset.workOptions));
   const scrollState=previousWorkspace?.dataset.page===page
-    ? ['.page-head .actions','.operation-strip','.visit-end-notices ul','.detail-inner','.ticket-lines','.layout-stage-scroll'].map(selector=>{
+    ? ['.page-head .actions','.operation-strip','.detail-inner','.ticket-lines','.layout-stage-scroll'].map(selector=>{
       const el=previousWorkspace.querySelector(selector);
       return {selector,top:el?.scrollTop??0,left:el?.scrollLeft??0,area:selector==='.layout-stage-scroll'?el?.getAttribute('aria-label'):null};
     }):[];
   const focused = preserveFocus ? document.activeElement : null;
   const focusAction = focused?.dataset.action;
   const focusId = focused?.dataset.id;
+  const focusAttentionAction=focused?.dataset.attentionAuto;
   const focusProduct=focused?.dataset.product;
   const focusDock=Boolean(focused?.closest('.detail-dock'));
   const searchFocus = ['customerSearch','bottleSearch','cashSearch','stockSearch','shiftSearch','storeSettingSearch','kitchenSearch','rotationSearch','commissionSearch'].includes(focused?.name)
@@ -1849,7 +1901,7 @@ function render({ preserveFocus = false } = {}) {
       visitEndNotices = getVisitEndNotices(state,now,floorNotices);
       const amountBreakdownOpen=previousTicket===floorLookup.ticket(selected)?.id
         && previousWorkspace?.querySelector('.detail-totals')?.open;
-      view = renderFloor(floorNotices,visitEndNotices,now,floorLookup,amountBreakdownOpen);
+      view = renderFloor(floorNotices,visitEndNotices,now,floorLookup,amountBreakdownOpen,openWorkOptions.has('floor-attention'));
     }
     else if(cloudState.liveScope&&page==='reports')view=renderScopedTodayReport(page,state,cloudState.liveScope,cloudState.revision,
       {...reportUI,reportContext:scopeBanner,listPage:scopedReportPages.reports,cancelledPage:scopedReportPages.cancelled});
@@ -1954,9 +2006,9 @@ function render({ preserveFocus = false } = {}) {
   if(mainWasFocused)app.querySelector('#workspace')?.focus({preventScroll:true});
   if (focusAction) {
     const controls = [...app.querySelectorAll('[data-action]')];
-    const next = controls.find((el) => el.dataset.action === focusAction && el.dataset.id === focusId&&el.dataset.product===focusProduct&&Boolean(el.closest('.detail-dock'))===focusDock)
-      ?? (focusAction === 'visit-end-focus'
-        ? controls.find((el) => el.dataset.action === 'auto-extension-focus' && el.dataset.id === focusId) ?? app.querySelector('#workspace') : null);
+    const next = controls.find((el) => el.dataset.action === focusAction && el.dataset.id === focusId&&el.dataset.product===focusProduct
+      &&el.dataset.attentionAuto===focusAttentionAction&&Boolean(el.closest('.detail-dock'))===focusDock)
+      ?? (focusAction==='floor-attention'?app.querySelector('#floor-attention-title'):null);
     next?.focus({preventScroll:true});
   }
   if (focused?.matches('.detail-totals > summary') && previousTicket===newTicket) app.querySelector('.detail-totals > summary')?.focus({preventScroll:true});
@@ -4365,7 +4417,7 @@ function paintDialog(layoutFileInput) {
         present('体験クエスト','<p class="form-copy">体験クエストの練習中です。</p>' + button('練習を終了','practice-stop'),null,{style:'ops-modal'});
         return;
       }
-      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('来店から退店まで試す','demo-visit',{glyph:'table',tone:'primary'})}${button('日報からレジ締めまで試す','demo-report-close',{glyph:'wallet',tone:'primary'})}${button('開店から試す','demo-start',{glyph:'power'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('レジ締めを試す','demo-register',{glyph:'wallet'})}${button('監査ログを試す','demo-audit',{glyph:'history'})}${button('役職・権限を試す','demo-roles',{glyph:'users'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('歩合・成績を試す','demo-commission',{glyph:'users'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('付け回しを試す','demo-rotation',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('ボトルキープを試す','demo-bottles',{glyph:'box'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
+      present('サンプル操作',`${renderPracticeEntry()}<p class="form-copy">開店から試すと、現在の卓配置と店舗設定で営業をやり直せます。ほかのサンプルを選ぶと、店舗設定・卓配置・操作履歴がサンプルの初期状態に戻ります。</p><div class="demo-options">${button('30卓の要対応ホールを試す','demo-floor-attention',{glyph:'bell',tone:'primary'})}${button('来店から退店まで試す','demo-visit',{glyph:'table',tone:'primary'})}${button('日報からレジ締めまで試す','demo-report-close',{glyph:'wallet',tone:'primary'})}${button('開店から試す','demo-start',{glyph:'power'})}${button('営業中のサンプルを読み込む','demo-live',{glyph:'refresh'})}${button('入出金と日報を試す','demo-cash',{glyph:'cash'})}${button('レジ締めを試す','demo-register',{glyph:'wallet'})}${button('監査ログを試す','demo-audit',{glyph:'history'})}${button('役職・権限を試す','demo-roles',{glyph:'users'})}${button('期間集計とCSVを試す','demo-reports',{glyph:'download'})}${button('歩合・成績を試す','demo-commission',{glyph:'users'})}${button('滞在・指名分析を試す','demo-analytics',{glyph:'chart'})}${button('営業確認・異常候補を試す','demo-alerts',{glyph:'alert'})}${button('自動延長とカード会計を試す','demo-billing',{glyph:'clock'})}${button('給与・日払いを試す','demo-payroll',{glyph:'wallet'})}${button('ヘルプ接客手当を試す','demo-help-pay',{glyph:'wallet'})}${button('確定給与の繰越調整を試す','demo-payroll-carry',{glyph:'wallet'})}${button('実績・計算式連動の給与訂正を試す','demo-payroll-carry-advanced',{glyph:'wallet'})}${button('勤怠・人件費を試す','demo-labor',{glyph:'users'})}${button('シフトを試す','demo-shifts',{glyph:'calendar'})}${button('予約・来店待ちを試す','demo-bookings',{glyph:'calendar'})}${button('付け回しを試す','demo-rotation',{glyph:'users'})}${button('勤務中キャストで注文を試す','demo-cast-duty',{glyph:'users'})}${button('顧客のお知らせを試す','demo-customer-notices',{glyph:'bell'})}${button('ボトルキープを試す','demo-bottles',{glyph:'box'})}${button('顧客分析・ランクを試す','demo-customer-insights',{glyph:'chart'})}</div>
         <section aria-labelledby="demo-role-label"><h3 id="demo-role-label">デモの権限</h3><p class="form-copy">現在の権限は${escape(currentRoleLabel())}です。同じデモデータで役割を切り替えて確認できます。</p><div class="ops-actions">${['admin','manager','staff','cast'].map((role) =>
           button(`${cloudLabels[role]}で試す`,'demo-role',{id:role,tone:!currentProfileId()&&role===demoRole?'primary':'secondary'})).join('')}
           ${Object.entries(state.rolePolicy?.custom ?? {}).map(([id,{label}]) => button(`${escape(label)}で試す`,'demo-role',
@@ -4443,6 +4495,7 @@ function paintDialog(layoutFileInput) {
       return;
     }
     case 'extend': {
+      const context=visitHeader(modal.visitReturn,ticket);
       const activePlanId = modal.extensionId ?? extensionPlans()[0]?.id;
       const options = extensionPlans().map((plan, index)=> {
         const next = apply(state,{type:'extend',ticketId:id,menuId:plan.id});
@@ -4450,9 +4503,10 @@ function paintDialog(layoutFileInput) {
         const newTicket = next.tickets.find((current)=>current.id===id);
         return `<label class="extend-option"><input type="radio" name="extensionId" value="${escape(plan.id)}" ${(modal.extensionId ? modal.extensionId === plan.id : index === 0) ? 'checked' : ''}><span><strong>${escape(plan.name)}</strong><small>${plan.duration}分 · 終了予定 ${dateTime.format(newTicket.endsAt)}</small></span><span><strong class="money">+${yen(final.total-q.total)}</strong><small>延長後 ${yen(final.total)}</small></span></label>`;
       }).join('');
-      present('セットを延長',`${headline}<p class="form-copy">人数、指名料、サービス料・税を含めた追加額です。</p><fieldset class="choices extend-choices"><legend class="sr-only">延長時間</legend>${options}</fieldset>
+      present('セットを延長',`${context?'':headline}<p class="form-copy">人数、指名料、サービス料・税を含めた追加額です。</p><fieldset class="choices extend-choices"><legend class="sr-only">延長時間</legend>${options}</fieldset>
         <div id="extension-mix">${renderExtensionMix(ticket,activePlanId,modal.extensionMix)}</div>
-        <div class="ops-actions">${button('延長見積書','extension-quote',{glyph:'printer'})}</div>`,'延長を確定');
+        <div class="ops-actions">${button('延長見積書','extension-quote',{glyph:'printer'})}</div>`,'延長を確定',
+        {headingContext:context,footerLeading:context?button('伝票に戻る','dismiss',{glyph:'arrow-left',tone:'quiet'}):undefined});
       updateExtensionMixPreview();
       return;
     }
@@ -4589,6 +4643,12 @@ function paintDialog(layoutFileInput) {
       const context=visitHeader(modal.visitReturn,ticket);
       present('退店を確定',`${context?'':headline}<p class="form-copy">${escape(titles(ticket))}を空席に戻します。会計済みの伝票は伝票履歴から確認できます。</p>`,'退店・卓を解放',
         {style:'np-visit-confirm',headingContext:context,footerLeading:context?button('伝票に戻る','dismiss',{glyph:'arrow-left',tone:'quiet'}):undefined});
+      return;
+    }
+    case 'ticket-checkout-request': {
+      const title=modal.requested?'会計依頼を記録':'会計依頼を取り消す';
+      const info=modal.requested?'ホールの「要対応」にこの卓を表示します。':'この卓の会計依頼を「要対応」から取り下げます。';
+      present(title,headline+`<p class="form-copy">${info}</p>`,modal.requested?'会計依頼を記録する':'取消を確定');
       return;
     }
     case 'receipt':
@@ -6106,11 +6166,47 @@ async function focusActiveTicket(id){
   try{await cloud.focusTicket(id);}catch(error){toast(error.message,{error:true});}
 }
 
+async function openFloorAttention(target){
+  if(page!=='floor'||dialog.open||committing)return;
+  const now=Date.now(),notices=cloudState.coldOffline?[]:getAutoExtensionNotices(state,now);
+  const row=floorAttention(state,notices,getVisitEndNotices(state,now,notices)).find(({ticket})=>ticket.id===target.dataset.id);
+  if(!row)return;
+  const {ticket,kind,automaticNotice}=row;
+  const ids=new Set(ticket.tableIds);
+  const localTable=floorView==='plan'?state.tables.find(table=>table.area===planArea&&ids.has(table.id)):null;
+  const tableId=ids.has(selected)?selected:localTable?.id??ticket.tableIds[0];
+  if(!revealVisitTable(tableId,ticket,{detail:true}))return;
+  const origin={ticketId:ticket.id,tableId,scope:visitWorkspaceKey()};
+  attentionReturn=origin;
+  render({preserveFocus:true});
+  const focusDetail=()=>app.querySelector(floorDetailIsOverlay()?'.detail-mobile-close':'.detail[data-ticket]')?.focus({preventScroll:true});
+  focusDetail();
+  if(ticket.npTargetStub)await focusActiveTicket(ticket.id);
+  if(attentionReturn!==origin||page!=='floor'||selected!==tableId||!mobileDetails||dialog.open||origin.scope!==visitWorkspaceKey())return;
+  const current=getTicketForTable(state,tableId);
+  if(!current||current.id!==ticket.id||current.status!==ticket.status||current.npTargetStub)return;
+  const currentNotice=automaticNotice&&getAutoExtensionNotices(state,Date.now()).find(notice=>notice.ticketId===current.id);
+  const automatic=target.dataset.attentionAuto;
+  if(automatic){
+    if(!currentNotice)return;
+    if(automatic==='pause'&&permittedAction('auto-extension-pause'))await changeVisitAutoExtension(current.id,'manual');
+    if(automatic==='checkout'&&permittedAction('auto-extension-checkout')&&permittedAction('settle'))await changeVisitAutoExtension(current.id,'checkout');
+    return;
+  }
+  if(kind==='checkout'&&!Number.isSafeInteger(current.checkoutRequestedAt)||kind==='extend'&&current.endsAt!==ticket.endsAt)return;
+  const [action]=floorAttentionAction(current,kind,currentNotice);
+  if(action==='auto-extension-checkout')await changeVisitAutoExtension(current.id,'checkout');
+  else if(action==='settle')await openSettlement(current.id);
+  else if(action!=='detail')openDialog(action,{ticketId:current.id});
+  else focusDetail();
+}
+
 function openTicket(id) {
   const ticket = state.tickets.find(item=>item.id===id);
   if (!ticket) return;
   if (['departed','void'].includes(ticket.status)) { openDialog('receipt',{ticketId:id}); return; }
   if (dialog.open) dialog.close();
+  attentionReturn=null;
   const preferred=ticket.tableIds.includes(selected)?selected:ticket.tableIds[0];
   revealVisitTable(preferred,ticket,{detail:true});
   go('floor');
@@ -6404,6 +6500,7 @@ async function recordRotationChange(target,command){
 function clickAction(target) {
   const {action,id} = target.dataset;
   if (!permittedAction(action)) return;
+  if(action==='floor-attention'){void openFloorAttention(target).catch(error=>toast(error.message,{error:true}));return;}
   if(action==='cash-more'){cashHistoryLimit+=cashListLimit;render({preserveFocus:true});return;}
   if(action==='bottle-more'){
     if(!['alert','regular','empty'].includes(id))return;
@@ -6946,6 +7043,11 @@ function clickAction(target) {
       mode === 'add' ? '同席者を追加しました。' : '同席者を解除しました。');
     return;
   }
+  if(action==='ticket-checkout-request'){
+    const ticket=state.tickets.find(row=>row.id===id&&row.status==='open'&&!row.npTargetStub);
+    if(ticket&&state.day.status==='open')openDialog(action,{ticketId:id,requested:!Number.isSafeInteger(ticket.checkoutRequestedAt)});
+    return;
+  }
   if (['ticket-note','ticket-end','ticket-set-time','ticket-guests'].includes(action)) {
     if (state.day.status === 'open' && state.tickets.some((entry) => entry.id === id && entry.status === 'open')) {
       openDialog(action,{ticketId:id});
@@ -7016,17 +7118,6 @@ function clickAction(target) {
     renderSeatCustomerMatches();
     renderSeatCustomerSelection();
     dialog.querySelector('[name=customerQuery]')?.focus({preventScroll:true});
-    return;
-  }
-  if (action === 'auto-extension-focus') {
-    if (state.tickets.some((ticket) => ticket.id === id && ticket.status === 'open')) openTicket(id);
-    return;
-  }
-  if (action === 'visit-end-focus') {
-    if (state.tickets.some((ticket) => ticket.id === id && ticket.status === 'open')) {
-      openTicket(id);
-      app.querySelector(matchMedia('(max-width: 1050px)').matches ? '.detail-mobile-close' : '.detail[data-ticket]')?.focus();
-    }
     return;
   }
   if(action==='terminal-settings'){openDialog(action);return;}
@@ -7534,7 +7625,7 @@ function clickAction(target) {
     }
     return;
   }
-  if (action === 'hide-detail') { mobileDetails=false; render(); if(matchMedia('(max-width: 1050px)').matches)focusFloorTable(selected); return; }
+  if (action === 'hide-detail') { closeFloorDetail(); return; }
   if (action === 'dismiss') { if(modal?.type==='cloud'&&cloudBusy&&cloudState.mfaEnrollment)return; if(confirmOrderDeparture())dialog.close(); return; }
   if (action === 'open-ticket') { openTicket(id); return; }
   if(action==='focus-ticket'){void focusActiveTicket(id);return;}
@@ -7551,6 +7642,7 @@ function clickAction(target) {
     return;
   }
   if (action === 'table') {
+    attentionReturn=null;
     if (state.day.status === 'closed') { openDialog('open'); return; }
     const ticket = getTicketForTable(state,id);
     if (!ticket) {
@@ -7561,7 +7653,7 @@ function clickAction(target) {
     }
     revealVisitTable(id,ticket,{detail:true});
     render({preserveFocus:true});
-    if (matchMedia('(max-width: 1050px)').matches) app.querySelector('.detail-mobile-close')?.focus();
+    if (floorDetailIsOverlay()) app.querySelector('.detail-mobile-close')?.focus();
     if(ticket.npTargetStub)void focusActiveTicket(ticket.id);
     return;
   }
@@ -7571,9 +7663,10 @@ function clickAction(target) {
     return;
   }
   if (['demo','open','seat','close'].includes(action)) {openDialog(action); return;}
-  if (['demo-start','demo-live','demo-visit','demo-cash','demo-register','demo-report-close','demo-audit','demo-roles','demo-reports','demo-commission','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-bottles','demo-customer-insights'].includes(action)) {
+  if (['demo-start','demo-live','demo-visit','demo-floor-attention','demo-cash','demo-register','demo-report-close','demo-audit','demo-roles','demo-reports','demo-commission','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-bottles','demo-customer-insights'].includes(action)) {
     const fromOpening = action === 'demo-start';
     const visitSample=action==='demo-visit';
+    const attentionSample=action==='demo-floor-attention';
     const roleSample = action === 'demo-roles';
     const auditSample = action === 'demo-audit';
     const registerSample = action === 'demo-register';
@@ -7596,9 +7689,9 @@ function clickAction(target) {
     const customerNoticeSample = action === 'demo-customer-notices';
     const bottleSample = action === 'demo-bottles';
     const customerInsightsSample = action === 'demo-customer-insights';
-    let sample = visitSample?createVisitWorkflowDemo():auditSample?createAuditDemo():carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : bottleSample ? createBottleKeepDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : shiftSample ? createShiftDemo() : bookingSample ? createBookingDemo() : rotationSample ? createRotationDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample || commissionSample ? createPeriodReportDemo(Date.now(),{commission:commissionSample})
+    let sample = attentionSample?createFloorAttentionDemo():visitSample?createVisitWorkflowDemo():auditSample?createAuditDemo():carrySample?createPayrollCarryDemo(Date.now(),{advanced:advancedCarrySample}):customerInsightsSample?createCustomerInsightsDemo():helpSample?createHelpCompensationDemo():alertSample?createOperationalReviewDemo():analyticsSample ? createVisitAnalyticsDemo() : bottleSample ? createBottleKeepDemo() : customerNoticeSample ? createCustomerNoticeDemo() : laborSample ? createLaborDemo() : shiftSample ? createShiftDemo() : bookingSample ? createBookingDemo() : rotationSample ? createRotationDemo() : dutySample ? createCastDutyDemo() : payrollSample ? createPayrollDemo() : billingSample ? createBillingDemo() : reportSample || commissionSample ? createPeriodReportDemo(Date.now(),{commission:commissionSample})
       : cashSample ? createCashDemo(Date.now(),{fromReport:reportCloseSample}) : createPhaseTwoDemo(fromOpening ? 'closed' : 'live');
-    if (visitSample || roleSample || auditSample || carrySample || helpSample || alertSample || cashSample || reportSample || commissionSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || bookingSample || rotationSample || dutySample || customerNoticeSample || bottleSample || customerInsightsSample) demoRole = 'admin';
+    if (attentionSample || visitSample || roleSample || auditSample || carrySample || helpSample || alertSample || cashSample || reportSample || commissionSample || analyticsSample || billingSample || payrollSample || laborSample || shiftSample || bookingSample || rotationSample || dutySample || customerNoticeSample || bottleSample || customerInsightsSample) demoRole = 'admin';
     if (fromOpening) {
       sample.tables = structuredClone(state.tables);
       sample.layoutAreas = getLayoutAreas(state);
@@ -7627,8 +7720,8 @@ function clickAction(target) {
     saveState(sample);
     announcedAutoExtensions.clear();
     announcedVisitEnds.clear();
-    visitAnchor=null;visitFeedback=null;
-    selected = fromOpening || visitSample || cashSample || reportSample || analyticsSample || customerInsightsSample ? null : 'a1';
+    visitAnchor=null;visitFeedback=null;attentionReturn=null;
+    selected = fromOpening || attentionSample || visitSample || cashSample || reportSample || analyticsSample || customerInsightsSample ? null : 'a1';
     area=null; filter='all'; showHiddenStock=false; mobileDetails=false; rotationSearch=''; rotationLimit=rotationPageSize;
     reportDate = ''; resetCashView(); resetCommissionView(); registerHistoryDate=''; registerHistoryCount=registerHistoryLimit; customersQuery = ''; bottleSearch=''; bottleLimits={}; customerFilters = {}; customerListPage = 0; customerInsightView = {rank:'',page:0};
     analyticsRange = analyticsSample ? {start:getReportDates(sample)[0],end:sample.day.date} : {};
@@ -7637,7 +7730,8 @@ function clickAction(target) {
     laborRange = laborSample ? {start:getStaffLabor(sample).attendance[0].date,end:sample.day.date} : {};
     reportInterval = reportSample ? {mode:'range',start:getReportDates(sample)[0],end:sample.day.date} : {mode:'day'};
     reportExportError = '';
-    if (!fromOpening) setFloorView('list',getLayoutAreas(state)[0]);
+    if (!fromOpening) setFloorView(attentionSample?defaultFloorView():'list',getLayoutAreas(state)[0]);
+    if(attentionSample&&floorView==='plan')selectVisibleTicket();
     if(carrySample){payrollMonth=sample.day.date.slice(0,7);payrollCastId='cast2';}
     const laborPage=page==='attendance' ? 'attendance' : 'labor';
     go(roleSample?'settings':bottleSample?'bottles':commissionSample?'commission':rotationSample?'rotation':carrySample?'payroll':customerInsightsSample?'customer-insights':alertSample?'operational-alerts':analyticsSample ? 'analytics' : customerNoticeSample ? 'customers' : laborSample ? laborPage : shiftSample ? 'shifts' : helpSample || payrollSample ? 'payroll' : reportSample || reportCloseSample || auditSample ? 'reports' : registerSample ? 'register' : cashSample ? 'cash' : 'floor');
@@ -7652,6 +7746,7 @@ function clickAction(target) {
       toast(bottleSample?'ボトルキープのサンプルを読み込みました。':rotationSample?'付け回しのサンプルを読み込みました。':carrySample?'前月の返金と給与繰越調整のサンプルを読み込みました。':customerInsightsSample?'顧客分析・ランクのサンプルを読み込みました。':helpSample?'ヘルプ接客30分の承認待ちサンプルを読み込みました。':alertSample?'営業確認のサンプルを読み込みました。':analyticsSample ? '滞在・指名分析のサンプルを読み込みました。' : customerNoticeSample ? '顧客のお知らせのサンプルを読み込みました。' : laborSample ? '役職別の勤怠と人件費のサンプルを読み込みました。' : shiftSample ? '確定シフトと勤務希望のサンプルを読み込みました。' : dutySample ? 'A-01の注文では、勤務中の美月を担当に選べます。' : payrollSample ? '給与と日払いのサンプルを読み込みました。' : billingSample ? 'A-01は約30秒後に自動延長。A-02の自動延長はオフです。'
         : commissionSample ? '歩合のサンプルを読み込みました。'
         : reportSample ? '期間集計のサンプルを読み込みました。'
+        : attentionSample ? '30卓の営業サンプルを読み込みました。'
         : reportCloseSample ? '日報とレジ締めのサンプルを読み込みました。'
         : visitSample ? '来店・注文・会計・退店のサンプルを読み込みました。' : registerSample ? 'レジ締めのサンプルを読み込みました。' : cashSample ? '入出金と日報のサンプルを読み込みました。' : '営業中のサンプルを読み込みました。');
     }
@@ -8320,6 +8415,10 @@ function submitDialog(form) {
       break;
     case 'ticket-note':
       commit({type:'saveTicketNote',ticketId:id,note:value('ticketNote')},'伝票メモを保存しました。');
+      break;
+    case 'ticket-checkout-request':
+      if(permittedAction(modal.type))void commit({type:'setCheckoutRequest',ticketId:id,requested:modal.requested},
+        modal.requested?'会計依頼を記録しました。':'会計依頼を取り消しました。');
       break;
     case 'ticket-end':
       commit({type:'adjustTicketEnd',ticketId:id,minutes:numeric('timeAdjustment'),reason:value('reason')},'終了時刻を更新しました。');
@@ -9380,12 +9479,13 @@ dialog.addEventListener('close',()=> {
     if(registerClosed){
       (app.querySelector('[data-register-result]')||app.querySelector('#workspace'))?.focus({preventScroll:true});
     }else if(result?.kind==='depart'&&result.status==='saved'&&page==='floor'&&result.scope===visitWorkspaceKey()){
-      focusFloorTable(result.tableId);
+      if(!focusAttention(attentionReturn))focusFloorTable(result.tableId);
+      attentionReturn=null;
     }else if(wasCheckout&&result?.status==='saved'&&mobileDetails){
       app.querySelector('.detail-dock [data-action="depart"]')?.focus({preventScroll:true});
-    }else if(mobileDetails&&matchMedia('(max-width: 1050px)').matches&&app.querySelector('.detail.mobile-visible')?.contains(document.activeElement)){/* keep the operator's current control */}
+    }else if(mobileDetails&&floorDetailIsOverlay()&&app.querySelector('.detail.mobile-visible')?.contains(document.activeElement)){/* keep the operator's current control */}
     else if (priorFocus?.isConnected) priorFocus.focus({preventScroll:true});
-    else if(mobileDetails&&matchMedia('(max-width: 1050px)').matches){
+    else if(mobileDetails&&floorDetailIsOverlay()){
       const panel=app.querySelector('.detail.mobile-visible'),action=priorFocus?.dataset?.action,id=priorFocus?.dataset?.id;
       const scope=priorFocus?.closest('.detail-dock')?panel?.querySelector('.detail-dock'):panel;
       const equivalent=action&&[...(scope?.querySelectorAll('[data-action]')??[])].find(el=>el.dataset.action===action&&el.dataset.id===id&&el.dataset.product===priorFocus?.dataset?.product&&!el.disabled);
@@ -9396,7 +9496,7 @@ dialog.addEventListener('close',()=> {
   }
 });
 document.addEventListener('keydown', (event) => {
-  if(event.key==='Tab'&&!dialog.open&&!workspaceMenu.open&&mobileDetails&&matchMedia('(max-width: 1050px)').matches){
+  if(event.key==='Tab'&&!dialog.open&&!workspaceMenu.open&&mobileDetails&&floorDetailIsOverlay()){
     const panel=app.querySelector('.detail.mobile-visible');
     const controls=panel?[...panel.querySelectorAll('button:not(:disabled),summary,a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]')].filter(el=>el.getClientRects().length):[];
     if(controls.length){
@@ -9406,8 +9506,8 @@ document.addEventListener('keydown', (event) => {
       }
     }
   }
-  if (event.key === 'Escape' && !workspaceMenu.open && !dialog.open && mobileDetails && matchMedia('(max-width: 1050px)').matches) {
-    mobileDetails=false;render();focusFloorTable(selected);
+  if (event.key === 'Escape' && !workspaceMenu.open && !dialog.open && mobileDetails && floorDetailIsOverlay()) {
+    closeFloorDetail();
   }
 });
 window.addEventListener('resize',fitDetailViewport,{passive:true});
@@ -9480,9 +9580,6 @@ setInterval(()=> {
     for (const time of app.querySelectorAll('[data-ends]')) time.textContent=visitCountdown(Number(time.dataset.ends),now);
     for (const countdown of app.querySelectorAll('[data-auto-extension-deadline]')) {
       countdown.textContent = formatAutoExtensionCountdown(Number(countdown.dataset.autoExtensionDeadline),now);
-    }
-    for (const countdown of app.querySelectorAll('[data-visit-ends]')) {
-      countdown.textContent = formatVisitEndCountdown(Number(countdown.dataset.visitEnds),now);
     }
   }
 },1000);

@@ -31,7 +31,7 @@ const auditLabels = {
   saveStaffPerson:'勤務者台帳の変更',saveStaffRate:'勤務者の時給変更',saveStaffAttendance:'役職別勤怠の記録・訂正',voidStaffAttendance:'役職別勤怠の取消',
   saveStaffPayrollDraft:'従業員給与の下書き保存',finalizeStaffPayroll:'従業員給与の確定',bindStaffPayrollAccount:'従業員支給明細のアカウント連携',
   requestDailyPay: '日払いの申請', reviewDailyPay: '日払いの審査', payDailyPay: '日払いの支給',
-  saveTicketNote: '伝票メモの変更', adjustTicketEnd: '終了時刻の調整', adjustTicketGuests: '利用人数の変更',
+  saveTicketNote: '伝票メモの変更', setCheckoutRequest:'会計依頼の変更', adjustTicketEnd: '終了時刻の調整', adjustTicketGuests: '利用人数の変更',
   extendOverdue:'一括延長', seat:'来店登録', order:'注文登録', move:'卓移動・連結', extend:'延長登録',
   depart:'退店', serve:'提供済み', kitchenStage:'厨房の提供状況',reviewOperationalAlert:'営業確認候補の確認記録',saveProfitInputs:'月次費用の変更',savePayrollCarrySetting:'確定給与の繰越設定',saveAlertThresholds:'営業確認基準の変更',saveCustomerRankSettings:'顧客ランク基準の変更',saveTerminalPaymentControl:'端末決済確認設定の変更',beginTerminalPlan:'端末決済確認開始',beginTerminalAttempt:'端末処理開始記録',resolveTerminalAttempt:'端末結果照合',reverseTerminalAttempt:'端末取消照合',abandonTerminalPlan:'端末決済確認解除',issueCoupon:'クーポン発行',revokeCoupon:'クーポン無効化',applyCoupon:'クーポン適用',removeCoupon:'クーポン解除', editTicketLine:'注文訂正', cancelTicketExtension:'延長の取消',
   issueGuestOrderSession:'QR注文リンク発行',revokeGuestOrderSession:'QR注文リンク無効化',reviewGuestOrderRequest:'QR注文依頼の確認',submitGuestOrder:'ゲスト注文依頼',
