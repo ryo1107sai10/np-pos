@@ -97,7 +97,7 @@ function projectTicket(ticket) {
   return {
     ...pick(ticket, ['id', 'number', 'tableIds', 'tableLabels', 'guests', 'admittedGuests', 'createdAt', 'status',
       'endsAt', 'departedAt', 'settledAt', 'serviceRate', 'calculationSettings', 'discount', 'settlementRevision',
-      'autoExtensionResumedAt', 'autoExtensionPausedAt', 'autoExtensionPauseSource']),
+      'autoExtensionResumedAt', 'autoExtensionPausedAt', 'autoExtensionPauseSource', 'checkoutRequestedAt']),
     customer: '',
     tableHistory: (ticket.tableHistory ?? []).map((row) => pick(row,['tableId','attachedAt','releasedAt'])),
     ...(ticket.discountRequest && { discountRequest: { id: ticket.discountRequest.id } }),

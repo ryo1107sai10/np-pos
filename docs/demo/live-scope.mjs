@@ -20,7 +20,7 @@ import {isRegisterCashAmount,getCashCountTotal} from './register-cash.mjs';
 const bookingCommands=new Set(['saveFloorBooking','markFloorBookingArrival','closeFloorBooking']);
 export const liveScopeCommands=Object.freeze([
   'open','seat','move','order','extend','extendOverdue','deposit','settle','depart','close','syncAutoExtensions',
-  'pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage',
+  'pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','setCheckoutRequest','serve','kitchenStage',
   'recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut',
   'discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void',
   'editDeposit','cancelDeposit','splitTicket','mergeTicket','partialSettleTicket','setTicketCustomer','setTicketCompanion','correctRegisterCount','saveCalculationSettings','saveMenuPrice','cancelMenuPrice','saveCastRateSchedule','cancelCastRateSchedule',
@@ -34,7 +34,7 @@ const adminOperations=new Set(['saveRolePolicy','saveControls','approveDiscount'
 const todayOnly=new Set([...managerOperations,'approveDiscount','rejectDiscount','setTicketCustomer','setTicketCompanion']);
 const allowedOmissions=new Set(['closedDays','customers.photo','customers.bottleKeeps.photo','movements','cashMovements.history','payroll.records.history','attendance.history','work-schedule.history','tickets.closed-cache','tickets.completed-history','tickets.active-details','masters.archived-details','customers.profile-details','settings.rule-history','masters.active-extra','settings.legacy-details','printDocuments.history','floorBookings.history','tickets.legacy-details']);
 const natural=value=>Number.isSafeInteger(value)&&value>=0;
-const activeTicketCommands=new Set([...bookingCommands,'open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion']);
+const activeTicketCommands=new Set([...bookingCommands,'open','close','seat','move','order','extend','extendOverdue','deposit','settle','depart','syncAutoExtensions','pauseVisitAutoExtension','resumeVisitAutoExtension','setTableAutoExtension','saveTicketNote','setCheckoutRequest','serve','kitchenStage','recordCashMovement','editCashMovement','voidCashMovement','issuePrintDocument','recordPrintResult','stockAdjust','recordStockOperation','setMenuSoldOut','discount','approveDiscount','rejectDiscount','adjustTicketEnd','adjustTicketGuests','editTicketLine','cancelTicketExtension','cancelLine','void','editDeposit','cancelDeposit','setTicketCustomer','setTicketCompanion']);
 export function verifiedLiveScope(result){
   const scope=result?.liveScope,state=result?.state,role=result?.role;
   const isLiveTicketCommand=type=>activeTicketCommands.has(type)||scope?.streamedArchiveMode===true&&targetedPaidReceiptCommands.includes(type);

@@ -806,4 +806,28 @@
     :where(html[data-theme="dark"]) .np-visit-amount > h3 { color: var(--np-ink); }
     :where(html[data-theme="dark"]) .np-order-review-button > small > strong { color: var(--np-ink); }
   }
+  /* floor-attention.css */
+  @media screen {
+    :where(html[data-theme="dark"]) .np-floor-attention { background: var(--np-glass); background-image: linear-gradient(145deg,color-mix(in srgb,var(--np-brand-soft) 44%,transparent),transparent 58%); box-shadow: var(--np-shadow), inset 0 1px 0 var(--np-surface); }
+    :where(html[data-theme="dark"]) .np-attention-header-icon, :where(html[data-theme="dark"]) .np-attention-symbol { background: var(--np-brand-soft); color: var(--np-brand); }
+    :where(html[data-theme="dark"]) .np-attention-count { background: var(--np-raised); color: var(--np-subtle); }
+    :where(html[data-theme="dark"]) .np-attention-item { background: var(--np-surface); }
+    :where(html[data-theme="dark"]) .np-attention-row { background: transparent; color: var(--np-ink); }
+    :where(html[data-theme="dark"]) .np-attention-row:hover { background: var(--np-raised); }
+    :where(html[data-theme="dark"]) .np-attention-context > span { color: var(--np-subtle); }
+    :where(html[data-theme="dark"]) .np-attention-next time { color: var(--np-subtle); }
+    :where(html[data-theme="dark"]) .np-attention-next > span:last-child { color: var(--np-brand); }
+    :where(html[data-theme="dark"]) .np-attention-item[data-attention-kind=depart] .np-attention-symbol { color: var(--np-positive); background: var(--np-raised); }
+    :where(html[data-theme="dark"]) .np-attention-item[data-attention-urgent] :is(.np-attention-symbol, time) { color: var(--np-warning); }
+    :where(html[data-theme="dark"]) .np-attention-item[data-attention-urgent] .np-attention-symbol { background: var(--np-raised); }
+    :where(html[data-theme="dark"]) .np-floor-attention summary { color: var(--np-brand); }
+    :where(html[data-theme="dark"]) .np-attention-empty { color: var(--np-subtle); }
+    :where(html[data-theme="dark"]) .np-detail-checkout-request { background: var(--np-brand-soft); color: var(--np-ink); }
+    @media (min-width: 768px) and (max-width: 1050px) {
+      :where(html[data-theme="dark"]) .workspace[data-page=floor] .detail { box-shadow: var(--np-shadow); }
+    }
+    @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+      :where(html[data-theme="dark"]) .np-floor-attention { background: var(--np-surface); }
+    }
+  }
 }

@@ -21,6 +21,32 @@ export function createVisitWorkflowDemo(now = Date.now()) {
   return state;
 }
 
+export function createFloorAttentionDemo(now=Date.now()){
+  const areas=['メイン','ラウンジ','VIP'];
+  const prefixes=['A','B','VIP'];
+  const tables=areas.flatMap((area,areaIndex)=>Array.from({length:10},(_,index)=>({
+    id:`table-5ce650b0-e52d-45cc-9112-${String(areaIndex*10+index+1).padStart(12,'0')}`,
+    name:`${prefixes[areaIndex]}-${String(index+1).padStart(2,'0')}`,area,capacity:areaIndex===2?6:4,
+    x:index%4*3,y:Math.floor(index/4)*3,
+  })));
+  let state=createDemo('closed',now);
+  const step=(command,minutesAgo)=>{state=apply(state,command,now-minutesAgo*60_000,demoAdmin);};
+  step({type:'saveLayout',areas,tables},105);
+  step({type:'open',openingCash:20_000},100);
+  const link=tables[0].id;
+  for(const [index,table] of tables.entries()){
+    if([1,8,14,19,26,29].includes(index))continue;
+    const minutesAgo=index===0?67:index===2?54:index===20?51:43-index%20;
+    step({type:'seat',tableIds:table.id===link?[link,tables[1].id]:[table.id],guests:index%3+1,setId:'set60'},minutesAgo);
+  }
+  const ticketAt=index=>state.tickets.find(ticket=>ticket.tableIds.includes(tables[index].id));
+  step({type:'setCheckoutRequest',ticketId:ticketAt(11).id,requested:true},9);
+  step({type:'settle',ticketId:ticketAt(6).id,payments:[{method:'cash',amount:quote(state,ticketAt(6).id).remaining}]},8);
+  step({type:'setCheckoutRequest',ticketId:ticketAt(21).id,requested:true},6);
+  step({type:'settle',ticketId:ticketAt(27).id,payments:[{method:'card',amount:quote(state,ticketAt(27).id).remaining}]},5);
+  return state;
+}
+
 export function createPhaseTwoDemo(mode = 'live', now = Date.now()) {
   let state = createDemo(mode, now);
   const step = (command, at = now) => { state = apply(state, command, at, demoAdmin); };

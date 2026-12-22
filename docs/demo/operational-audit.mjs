@@ -314,12 +314,13 @@ function auditTicketDetails(before, after, action) {
       before:beforeTimes,after:afterTimes,reason:textReason(action.reason)};
   }
   const memo = action.type === 'saveTicketNote';
-  const key = memo ? 'note' : 'endsAt';
+  const key = memo ? 'note' : action.type==='setCheckoutRequest' ? 'checkoutRequestedAt' : 'endsAt';
   const oldValue = previous[key] ?? null;
   const newValue = current[key] ?? null;
   if (oldValue === newValue) return null;
   return { target:target('ticket',current.id,`伝票 No. ${current.number}`), before:{[key]:oldValue}, after:{[key]:newValue},
-    reason:memo ? (newValue ? '伝票メモを保存' : '伝票メモを解除') : textReason(action.reason) };
+    reason:memo ? (newValue ? '伝票メモを保存' : '伝票メモを解除')
+      : action.type==='setCheckoutRequest' ? (action.requested?'会計依頼を記録':'会計依頼を取り消し') : textReason(action.reason) };
 }
 
 function auditCustomers(before, after, action) {
@@ -617,7 +618,7 @@ export function buildOperationAudit(before, after, action, at, actor) {
     const reasons = {enqueue:'待機に追加',start:action.sourceId ? '接客先を移動' : '接客を開始',swap:'次の待機と交代',finish:'接客を終了',remove:'待機を取消',correct:'待機の割当を訂正'};
     if (ticket && changes.length) details = {target:target('ticket',ticket.id,`伝票 No. ${ticket.number}`),
       before:values('before'),after:values('after'),reason:reasons[action.mode]};
-  } else if (['saveTicketNote','adjustTicketEnd','adjustTicketGuests','adjustPersonalSales'].includes(action.type)) {
+  } else if (['setCheckoutRequest','saveTicketNote','adjustTicketEnd','adjustTicketGuests','adjustPersonalSales'].includes(action.type)) {
     details = auditTicketDetails(before, after, action);
   } else if (settingActions.has(action.type)) {
     details = auditSettings(before, after, action);

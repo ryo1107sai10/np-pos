@@ -2107,6 +2107,7 @@ function settleOpenTicket(next,ticket,action,now,actor){
   delete ticket.paymentsCorrectedAt;
   ticket.settlement = quote(next, ticket.id);
   endTicketCastRotation(ticket,now,'checkout');
+  delete ticket.checkoutRequestedAt;
   ticket.status = 'paid';
   ticket.settledAt = now;
   ticket.settledBy = { ...actor };
@@ -2437,6 +2438,11 @@ function reduce(state, action, now, actor, context = null) {
     return next;
   }
   switch (action.type) {
+    case 'setCheckoutRequest':
+      assert(['admin','manager','staff'].includes(actor.role)&&typeof action.requested==='boolean','会計依頼を記録できません。');
+      if(action.requested)ticket.checkoutRequestedAt??=now;
+      else delete ticket.checkoutRequestedAt;
+      break;
     case 'saveTicketNote':
       saveTicketNote(ticket, action.note, actor);
       break;
@@ -2610,6 +2616,7 @@ function reduce(state, action, now, actor, context = null) {
       }
       recordTableAssignment(ticket, [], now);
       endTicketCastRotation(ticket,now,'voided');
+      delete ticket.checkoutRequestedAt;
       ticket.status = 'void';
       break;
     default:

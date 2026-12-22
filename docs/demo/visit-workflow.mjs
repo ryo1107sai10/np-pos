@@ -16,6 +16,7 @@ export function nextTableAction({ticket,status,open,reservationDue,canSeat,canOr
   if (status==='paid') return canDepart?'退店へ':'会計を確認';
   if (terminalPending && canCheckout) return '決済結果を確認';
   if (ticket.discountRequest && canCheckout) return '値引き承認待ち';
+  if (Number.isSafeInteger(ticket.checkoutRequestedAt)&&canCheckout) return '会計へ進む';
   if (status==='soon'||status==='overtime') {
     if (canExtend&&canCheckout) return '延長・会計へ';
     if (canExtend) return '延長へ';
@@ -29,7 +30,7 @@ export function visitAmount(label,amount,yen,{attr='',heading=false}={}) {
   return `<div class="np-visit-amount"><${tag}>${label}</${tag}><strong class="money"${attr?' '+attr:''}>${yen(amount)}</strong></div>`;
 }
 
-export function tableMatchesFilter(status,filter) {
+export function tableMatchesFilter(status,filter,checkoutRequested=false) {
   return filter==='all'||filter===status||filter==='used'&&status!=='available'
-    ||filter==='urgent'&&['soon','overtime','paid'].includes(status);
+    ||filter==='urgent'&&(checkoutRequested||['soon','overtime','paid'].includes(status));
 }

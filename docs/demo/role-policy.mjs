@@ -39,8 +39,8 @@ const groups = {
   },
   checkout:{
     title:'会計の操作', detail:'会計確定、値引き、前受金、伝票取消',
-    commands:['deposit','editDeposit','cancelDeposit','discount','settle','void','splitTicket','mergeTicket','partialSettleTicket',...terminalCheckoutCommands],
-    actions:['settle','auto-extension-checkout','deposit','edit-deposit','cancel-deposit','discount','void','ticket-split','ticket-merge','ticket-partial-settle',...paymentActions,'terminal-attempt','terminal-result','terminal-abandon'],
+    commands:['setCheckoutRequest','deposit','editDeposit','cancelDeposit','discount','settle','void','splitTicket','mergeTicket','partialSettleTicket',...terminalCheckoutCommands],
+    actions:['ticket-checkout-request','settle','auto-extension-checkout','deposit','edit-deposit','cancel-deposit','discount','void','ticket-split','ticket-merge','ticket-partial-settle',...paymentActions,'terminal-attempt','terminal-result','terminal-abandon'],
   },
   printing:{
     title:'帳票の発行', detail:'確認伝票、レシート、領収書、延長見積書',
@@ -92,7 +92,7 @@ const permissions = {
   ticketNotes:{title:'伝票メモ',commands:['saveTicketNote'],actions:['ticket-note']},
   addOrders:{title:'注文・提供済みの登録',commands:['issueGuestOrderSession','revokeGuestOrderSession','reviewGuestOrderRequest','order','serve','kitchenStage'],pages:['kitchen'],actions:['guest-orders','guest-issue','guest-revoke','guest-approve','guest-reject','guest-refresh','guest-copy','order','category','product','serve','kitchen-stage','order-line-stage','order-line-reset','order-line-edit','order-line-remove','order-draft-confirm','order-draft-discard',...orderWorkspaceActions]},
   editOrders:{title:'注文の訂正・取消',commands:['cancelLine','editTicketLine','setMenuSoldOut'],actions:['cancel-line','edit-ticket-line','menu-sold-out','menu-sold-out-change']},
-  takePayment:{title:'会計確定',commands:['settle','partialSettleTicket',...terminalCheckoutCommands],actions:['settle','ticket-partial-settle','auto-extension-checkout',...paymentActions,'terminal-attempt','terminal-result','terminal-abandon']},
+  takePayment:{title:'会計依頼・会計確定',commands:['setCheckoutRequest','settle','partialSettleTicket',...terminalCheckoutCommands],actions:['ticket-checkout-request','settle','ticket-partial-settle','auto-extension-checkout',...paymentActions,'terminal-attempt','terminal-result','terminal-abandon']},
   deposits:{title:'前受金の登録・訂正',commands:['deposit','editDeposit','cancelDeposit'],actions:['deposit','edit-deposit','cancel-deposit']},
   discounts:{title:'値引きの登録・申請',commands:['discount'],actions:['discount']},
   transferTickets:{title:'伝票の分割・統合と個別会計',commands:['splitTicket','mergeTicket','partialSettleTicket'],actions:['ticket-split','ticket-merge','ticket-partial-settle',...individualPaymentActions]},

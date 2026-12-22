@@ -8,6 +8,7 @@ const paths = {
   chart: '<path d="M3 4v16h18M8 16v-5m5 5V7m5 9v-7"/>',
   calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h2m4 0h2"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-2 7-2 9h16c0-2-2-2-2-9m-8 12a2 2 0 0 0 4 0"/>',
   checkout: '<path d="M4 7V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v2m-14 9v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3m-9-4h13m-4-4 4 4-4 4"/>',
   power: '<path d="M12 2v9m5-6a8 8 0 1 1-10 0"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
