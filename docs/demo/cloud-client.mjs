@@ -6,7 +6,7 @@ import { offlineCommands, offlineLimit, openOperationQueue, orderCanWait } from 
 import { getCastDutyMode } from './cast-duty.mjs';
 import { createOfflineWorkspace, offlineWorkspaceLifetime, openOfflineWorkspaceCache, restoreOfflineExtras, sealOfflineExtras, usableOfflineWorkspace, sealScopedOfflineWorkspace, restoreScopedOfflineWorkspace } from './offline-snapshot.mjs';
 import { roleAllowsCommand } from './role-policy.mjs';
-import { isConcurrentOrder, orderConcurrencyWindow } from './order-concurrency.mjs';
+import { isConcurrentOrder, isConcurrentSettlement, orderConcurrencyWindow } from './order-concurrency.mjs';
 import {isRevisionStream,readRevisionStream} from './revision-stream.mjs';
 import {liveOrderBasis,mergeLiveOrderResponse,storageUsageModel,verifiedHistoryRevision} from './live-order-response.mjs';
 import {aggregateClosedPeriod} from './closed-period.mjs';
@@ -611,7 +611,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     if(wait<250)return refreshStore(scope);
     // Under constant writes, cap resubscription frequency; each notification
     // may be followed by a state request and shares the actor's read budget.
-    scope.nextEventAt=Date.now()+1000;
+    scope.nextEventAt=Date.now()+800;
     const controller=new AbortController();revisionWait=controller;
     const stopped=()=>controller.signal.aborted||scope!==activeScope||workspaceLocked||ended||globalThis.document?.hidden||!isOnline();
     try{
@@ -848,10 +848,14 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
         scope.validatedOfflineOperation=operation.body.operationId;
       }
       // Background and reconnect replay must keep its original strict revision check.
-      const allowConcurrentOrder = !operation.offlineScoped && operation.body.operationId === immediateId && scope.queue.length === 1
-        && isOnline() && isConcurrentOrder(operation.body.command);
+      const immediateOnline=!operation.offlineScoped&&operation.body.operationId===immediateId&&scope.queue.length===1&&isOnline();
+      const operatorCommand=operation.body.command;
+      const allowConcurrentOrder=immediateOnline&&isConcurrentOrder(operatorCommand);
+      const allowIndependentVisit=immediateOnline&&(allowConcurrentOrder||isConcurrentSettlement(operatorCommand))&&
+        !(operatorCommand.type==='settle'&&current.state?.terminalPaymentControl?.enabled);
       const basis=allowConcurrentOrder&&!current.liveScope&&operation.body.expectedRevision===current.revision?liveOrderBasis(current):null;
-      const body = allowConcurrentOrder ? {...operation.body,allowConcurrentOrder:true,...(basis&&{liveOrderPatch:true,historyRevision:basis.historyRevision})} : operation.body;
+      const body={...operation.body,...(allowConcurrentOrder&&{allowConcurrentOrder:true}),
+        ...(allowIndependentVisit&&{allowIndependentVisit:true}),...(basis&&{liveOrderPatch:true,historyRevision:basis.historyRevision})};
       const serial = ++scope.sequence;
       const result = await request(`${storePath(scope)}/${operation.route}`, { method: 'POST', body });
       assertScope(scope);assertWorkspaceUnlocked();
@@ -977,9 +981,10 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     const scopedOffline=Boolean(liveScope&&!isOnline()&&canQueueScopedOfflineOrder(command));
     if(liveScope&&!scopedOffline&&(!isOnline()||current.status!=='synced'||current.pending||activeScope.cold))throw new CloudError('offline-command','営業限定モードでは、端末PINで保護された通常注文以外はオンライン接続が必要です。');
     if(liveScope&&!scopedCommandAllowed(liveScope,current.state,command))throw new CloudError('live-scope-command','この操作は過去履歴の全体確認が必要です。営業限定モードでは利用できません。');
-    const canCheckNewerOrders = !liveScope&&expectedRevision > 0 && expectedRevision < current.revision && !current.pending
-      && current.revision - expectedRevision <= orderConcurrencyWindow && isOnline() && !activeScope.cold && isConcurrentOrder(command);
-    if (!Number.isSafeInteger(expectedRevision) || (expectedRevision !== current.revision && !canCheckNewerOrders)) {
+    const canCheckNewerVisit = expectedRevision > 0 && expectedRevision < current.revision && !current.pending
+      && current.revision - expectedRevision <= orderConcurrencyWindow && isOnline() && !activeScope.cold
+      && (isConcurrentOrder(command)||!current.state.terminalPaymentControl?.enabled&&isConcurrentSettlement(command));
+    if (!Number.isSafeInteger(expectedRevision) || (expectedRevision !== current.revision && !canCheckNewerVisit)) {
       throw new CloudError('revision-conflict', conflictMessage, 409);
     }
     if (activeScope.cold) validateColdCommand(command);
@@ -1357,7 +1362,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
         // Do not clear a newer selection made while this request was pending.
         if(scope===activeScope&&scope.focusRequest===requestToken&&scope.focusTicketId===id)scope.focusTicketId=null;
         throw error;
-      }finally{if(scope.focusRequest===requestToken)delete scope.focusRequest;if(scope===activeScope)schedule();}
+      }finally{if(scope.focusRequest===requestToken)delete scope.focusRequest;if(scope===activeScope)schedule(nextRefreshDelay(scope));}
     },
     compactNativeTickets(input){return compactStorage(input,'tickets');},
     compactWorkSchedule(input){return compactStorage(input,'schedule');},
