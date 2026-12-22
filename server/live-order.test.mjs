@@ -73,3 +73,37 @@ test('oversized V3 marker returns explicit read-only metadata, not an empty or f
  await assert.rejects(command(db,owner,id,current.revision,order,patchFlags(current)),{code:'history-full-state-unavailable'});assert.equal(sqlite.prepare('SELECT revision FROM np_stores WHERE id=?').get(id).revision,current.revision);
  await assert.rejects(readState(db,outside,id),{code:'store-access'});
 });
+
+
+test('two operators can order and settle independent visits, while a stale checkout for the same visit stays fenced',async t=>{
+ const {db,id,current,order}=await fixture(t);
+ const base=await command(db,owner,id,current.revision,{type:'seat',tableIds:['a2'],guests:1,setId:'set60'});
+ const nextTicket=base.state.tickets.find(ticket=>ticket.tableIds.includes('a2'));
+ const payment={type:'settle',ticketId:nextTicket.id,payments:[{method:'cash',amount:quote(base.state,nextTicket.id).remaining}]};
+ const [ordered,paid]=await Promise.all([
+  command(db,staff,id,base.revision,order,{...patchFlags(base),allowIndependentVisit:true}),
+  command(db,manager,id,base.revision,payment,{allowIndependentVisit:true}),
+ ]);
+ assert.equal(Math.max(ordered.revision,paid.revision),base.revision+2);
+ const fresh=await readState(db,owner,id);
+ assert.equal(fresh.state.tickets.find(ticket=>ticket.id===nextTicket.id).payments.length,1);
+ assert.equal(fresh.state.tickets.find(ticket=>ticket.id===order.ticketId).lines.filter(line=>line.menuId==='highball').length,1);
+ const staleCheckout={type:'settle',ticketId:order.ticketId,payments:[{method:'cash',amount:quote(fresh.state,order.ticketId).remaining}]};
+ const changed=await command(db,staff,id,fresh.revision,order,{allowConcurrentOrder:true,allowIndependentVisit:true});
+ await assert.rejects(command(db,manager,id,fresh.revision,staleCheckout,{allowIndependentVisit:true}),{code:'revision-conflict'});
+ const confirmed=await readState(db,owner,id);
+ assert.equal(confirmed.revision,changed.revision);
+ assert.equal(confirmed.state.tickets.find(ticket=>ticket.id===order.ticketId).payments.length,0);
+});
+
+test('ordinary checkout can only rebase across complete audited operations on other visits',async t=>{
+ const {db,sqlite,id,current,order}=await fixture(t);
+ const base=await command(db,owner,id,current.revision,{type:'seat',tableIds:['a2'],guests:1,setId:'set60'});
+ const ticket=base.state.tickets.find(row=>row.tableIds.includes('a2'));
+ const settle={type:'settle',ticketId:ticket.id,payments:[{method:'cash',amount:quote(base.state,ticket.id).remaining}]};
+ const changed=await command(db,staff,id,base.revision,order,{allowConcurrentOrder:true});
+ await assert.rejects(command(db,manager,id,base.revision,settle),{code:'revision-conflict'});
+ sqlite.prepare('DELETE FROM np_audit_events WHERE store_id=? AND revision=?').run(id,changed.revision);
+ await assert.rejects(command(db,manager,id,base.revision,settle,{allowIndependentVisit:true}),{code:'revision-conflict'});
+ assert.equal((await readState(db,owner,id)).revision,changed.revision);
+});

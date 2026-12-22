@@ -36,7 +36,7 @@ import { getNextAutoExtensionAt } from '../docs/auto-extension.mjs';
 import { getMonthlyReportSales, getReportDay, isReportDate } from '../docs/report-period.mjs';
 import { getCustomRole, isCustomRoleId,roleGroupAllowed } from '../docs/role-policy.mjs';
 import { staffPayrollMemberRoles } from '../docs/staff-payroll.mjs';
-import { isConcurrentOrder, orderConcurrencyWindow } from '../docs/order-concurrency.mjs';
+import { isConcurrentOrder, isConcurrentSettlement, orderConcurrencyWindow } from '../docs/order-concurrency.mjs';
 import { ApiError, canOperate, projectState, requireCondition, roles, validateSnapshot, verifyCommand } from './policy.mjs';
 import { emailAddress, prepared, readRows, resultRow } from './db-queries.mjs';
 import {enforceAdminMfa,enforceRouteMfa} from './mfa-policy.mjs';
@@ -53,7 +53,7 @@ import {movementLedgerStatements,inventoryLedgerEntityReadSql,inventoryLedgerRow
 import {readScopedRegisterHeader,readScopedCashHeader,scopedRegisterReplacementStatements} from './scoped-register.mjs';
 import {customerMediaEntityReadSql,customerMediaRowKind,readScopedCustomerMedia,writeCustomerMediaStatements} from './customer-media.mjs';
 import {canUseLiveScope,verifyScopedCommand,scopeFacts,scopedOpenContext,scopedCommandsFor,scopedOmissions,projectScopedState,liveScopeThreshold} from './live-scope.mjs';
-// A bounded tenth attempt allows a burst of ten compatible orders; non-order revisions still stop rebase.
+// Bound CAS retries when independent visits or ordinary orders contend.
 const maxOrderWriteRetries = 9;
 // A bounded advisory lane smooths bursts that happen to reach the same Worker
 // isolate. It stores ONLY short-lived contention metadata, never request I/O,
@@ -70,18 +70,19 @@ async function withLocalOrderLane(storeId, run, {waitMs=500,leaseMs=localLaneLea
     if(!held||held.expires<=now) {
       if(!held&&localOrderLanes.size>=localLaneLimit) {
         for(const [id,lane] of localOrderLanes)if(lane.expires<=now)localOrderLanes.delete(id);
-        if(localOrderLanes.size>=localLaneLimit)return run(attempt>0);
+        if(localOrderLanes.size>=localLaneLimit)return run();
       }
       localOrderLanes.set(storeId,{token,expires:now+leaseMs});
-      try{return await run(attempt>0);}
-      finally{if(localOrderLanes.get(storeId)?.token===token)localOrderLanes.delete(storeId);}
+      const release=()=>{if(localOrderLanes.get(storeId)?.token===token)localOrderLanes.delete(storeId);};
+      try{return await run(release);}
+      finally{release();}
     }
     if(now-began>=waitMs)break;
     // This timer belongs to the calling request; it does not await anything
     // created by another request, and falls back after a bounded wait.
     await new Promise(resolve=>setTimeout(resolve,10));
   }
-  return run(true);
+  return run();
 }
 const textEncoder = new TextEncoder();
 const automaticExtensionActor = Object.freeze({uid:'np-system:auto-extension',email:'自動延長（サーバー）'});
@@ -389,8 +390,8 @@ function snapshotStatement(db, actor, storeId, since = null, pendingOperation = 
   // Both formats and the authorization decision share a single SQL read snapshot.
   // Unchanged polls do not join the section payloads at all.
   // An operation's deduplication record and any intervening-order count can be
-  // read in that same snapshot. This avoids a series of separate D1 round trips
-  // each time a concurrent writer advances the store revision.
+  // read in that same snapshot. Materialize this one authorized row so D1
+  // does not expand the manifest checks separately for every UNION arm.
   const lookup = pendingOperation ? `,o.actor_uid AS operation_actor_uid,o.fingerprint AS operation_fingerprint,
     CASE WHEN s.revision > ? AND s.revision - ? <= ? THEN (
       SELECT COUNT(*) FROM np_operations i WHERE i.store_id=s.id AND i.revision>?
@@ -408,7 +409,7 @@ function snapshotStatement(db, actor, storeId, since = null, pendingOperation = 
   const selected=selectLargeScope?`CASE WHEN ${marker} AND json_valid(${metadata}) AND m.role IN ('admin','manager','staff') AND p.profile_id IS NULL AND (json_extract(${metadata},'$.totalBytes')>=CASE WHEN substr(marker.payload,1,19) IN ('NP-POS-SECTIONS-VH'||char(10),'NP-POS-SECTIONS-VI'||char(10),'NP-POS-SECTIONS-VJ'||char(10)) THEN 16777216 ELSE ${liveScopeThreshold} END OR ${payrollScope}=1 OR ${attendanceScope}=1 OR ${scheduleScope}=1 OR (${ticketScope}>0 OR ${masterScope}=1 OR ${profileScope}=1 OR ${configScope}=1 OR ${masterDetailsScope}=1 OR ${storeConfigScope}=1 OR ${printScope}=1 OR ${bookingScope}=1)) THEN 1 ELSE 0 END`:'0';
   const liveGate=`a.role IN ('admin','manager','staff','cast') AND (a.role='cast' OR ? IS NULL OR a.revision<>?) AND a.history_read_only=0`;
   const gate=liveGate+' AND a.scope_selected=0';
-  return prepared(db, `WITH access AS (
+  return prepared(db, `WITH access AS MATERIALIZED (
     SELECT s.id,s.revision,m.role,p.profile_id,h.source_revision AS archive_source_revision,h.archive_revision,
       l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version AS ledger_format,l.omitted_days AS ledger_omitted_days,${inventoryMetadata}, CASE WHEN ${marker} THEN 1 ELSE 0 END AS is_v3,${guarded} AS history_read_only,${selected} AS scope_selected,${omitPayrollRecords||selectLargeScope?payrollScope:'0'} AS payroll_omitted,${omitAttendanceRecords||selectLargeScope?attendanceScope:'0'} AS attendance_omitted,${omitSchedule||selectLargeScope?scheduleScope:'0'} AS schedule_omitted,${omitTickets||selectLargeScope?ticketScope:'0'} AS tickets_omitted${lookup} FROM np_stores s
     JOIN np_store_access m ON m.store_id = s.id AND m.uid = ?
@@ -447,30 +448,37 @@ function parseSnapshot(rows, since, pendingOperation,options={}) {
 
 async function parseAuthorizedSnapshot(db,actor,storeId,rows,since,pendingOperation,options={}){
   const first=rows[0],manifest=rows.find(row=>row.row_kind==null&&row.section===null&&row.position===0)?.payload;
-  const entries=scheduleEntriesFromManifest(manifest);
-  const scheduleRows=entries&&first&&first.history_read_only!==1&&first.schedule_omitted!==1&&(since!==first.revision||first.role==='cast')?
-    await readScheduleSnapshotRows(db,actor,storeId,{revision:first.revision,role:first.role,profileId:first.profile_id??null},entries):[];
-  const ticketEntry=nativeTicketEntryFromManifest(manifest);
-  const readTickets=ticketEntry&&first&&first.history_read_only!==1&&(since!==first.revision||first.role==='cast');
-  const ticketRows=readTickets&&first.tickets_omitted!==1&&first.tickets_omitted!==3?await readNativeTicketRows(db,actor,storeId,{revision:first.revision,role:first.role,profileId:first.profile_id??null},ticketEntry,{activeOnly:first.tickets_omitted===2}):[];
-  if(readTickets&&first.tickets_omitted===1)await verifyNativeTicketCoverage(db,storeId,first.revision,ticketEntry);
-  const catalog=masterEntriesFromManifest(manifest),masterIntegrityMode=['NP-POS-SECTIONS-VG\n','NP-POS-SECTIONS-VH\n','NP-POS-SECTIONS-VI\n','NP-POS-SECTIONS-VJ\n'].some(prefix=>manifest?.startsWith(prefix))===true,readCatalog=catalog.length&&first&&first.history_read_only!==1&&(since!==first.revision||first.role==='cast');
-  const omitMasterArchive=Boolean(readCatalog&&(options.omitExternalHistory===true||first.scope_selected===1)&&masterArchivedBytes(catalog)>=masterOmissionThreshold);
-  const omitMasterDetails=Boolean(readCatalog&&masterIntegrityMode&&(options.omitExternalHistory===true||first.scope_selected===1)&&masterDetailsShouldOmit(catalog));
-  const masterRows=readCatalog?await readMasterCatalogRows(db,actor,storeId,{revision:first.revision,role:first.role,profileId:first.profile_id??null},catalog,{omitArchive:omitMasterArchive,omitDetails:omitMasterDetails,integrity:masterIntegrityMode}):[];
-  const profile=profileEntryFromManifest(manifest),readProfiles=profile&&first&&first.history_read_only!==1&&(since!==first.revision||first.role==='cast');
-  const omitProfiles=Boolean(readProfiles&&(options.omitExternalHistory===true||first.scope_selected===1)&&customerProfileBytes(profile)>=profileOmissionThreshold);
-  const profileRows=readProfiles?await readProfileRows(db,actor,storeId,{revision:first.revision,role:first.role,profileId:first.profile_id??null},profile,{omit:omitProfiles}):[];
-  const ruleEntries=configRuleEntriesFromManifest(manifest),omitConfigRules=Boolean(readProfiles&&['NP-POS-SECTIONS-VF\n','NP-POS-SECTIONS-VG\n','NP-POS-SECTIONS-VH\n','NP-POS-SECTIONS-VI\n','NP-POS-SECTIONS-VJ\n'].some(prefix=>manifest.startsWith(prefix))&&(options.omitExternalHistory===true||first.scope_selected===1)&&configRuleBytes(ruleEntries)>=configRuleOmissionThreshold);
-  const configRuleRows=readProfiles?await readConfigRuleRows(db,actor,storeId,{revision:first.revision,role:first.role,profileId:first.profile_id??null},ruleEntries,{omit:omitConfigRules,openDate:options.configRuleOpenDate??null,deepRelationsMode:['NP-POS-SECTIONS-VH\n','NP-POS-SECTIONS-VI\n','NP-POS-SECTIONS-VJ\n'].some(prefix=>manifest.startsWith(prefix))}):[];
-  const storeConfigEntries=storeConfigEntriesFromManifest(manifest),omitStoreConfig=Boolean(readProfiles&&masterIntegrityMode&&(options.omitExternalHistory===true||first.scope_selected===1)&&storeConfigShouldOmit(storeConfigEntries));
-  const storeConfigRows=readProfiles&&masterIntegrityMode?await readStoreConfigRows(db,actor,storeId,{revision:first.revision,role:first.role,profileId:first.profile_id??null},storeConfigEntries,{omit:omitStoreConfig,relationMode:['NP-POS-SECTIONS-VH\n','NP-POS-SECTIONS-VI\n','NP-POS-SECTIONS-VJ\n'].some(prefix=>manifest.startsWith(prefix))}):[];
-  const printEntry=printEntryFromManifest(manifest),readPrint=printEntry&&first&&first.history_read_only!==1&&(since!==first.revision||first.role==='cast');
-  const omitPrintHistory=Boolean(readPrint&&(options.omitExternalHistory===true||first.scope_selected===1));
-  const printRows=readPrint?await readPrintRows(db,actor,storeId,{revision:first.revision,role:first.role,profileId:first.profile_id??null},printEntry,{omit:omitPrintHistory}):[];
-  const bookingEntry=bookingEntryFromManifest(manifest),readBooking=bookingEntry&&first&&first.history_read_only!==1&&(since!==first.revision||first.role==='cast');
-  const omitBookingHistory=Boolean(readBooking&&(options.omitExternalHistory===true||first.scope_selected===1));
-  const bookingRows=readBooking?await readBookingRows(db,actor,storeId,{revision:first.revision,role:first.role,profileId:first.profile_id??null},bookingEntry,{omit:omitBookingHistory}):[];
+  const hydrate=first&&first.history_read_only!==1&&(since!==first.revision||first.role==='cast');
+  const fence=hydrate&&{revision:first.revision,role:first.role,profileId:first.profile_id??null};
+  const entries=scheduleEntriesFromManifest(manifest),ticketEntry=nativeTicketEntryFromManifest(manifest);
+  const catalog=masterEntriesFromManifest(manifest);
+  const masterIntegrityMode=['NP-POS-SECTIONS-VG\n','NP-POS-SECTIONS-VH\n','NP-POS-SECTIONS-VI\n','NP-POS-SECTIONS-VJ\n'].some(prefix=>manifest?.startsWith(prefix));
+  const relationMode=['NP-POS-SECTIONS-VH\n','NP-POS-SECTIONS-VI\n','NP-POS-SECTIONS-VJ\n'].some(prefix=>manifest?.startsWith(prefix));
+  const partial=options.omitExternalHistory===true||first?.scope_selected===1;
+  const readCatalog=hydrate&&catalog.length,readTickets=hydrate&&ticketEntry;
+  const omitMasterArchive=Boolean(readCatalog&&partial&&masterArchivedBytes(catalog)>=masterOmissionThreshold);
+  const omitMasterDetails=Boolean(readCatalog&&masterIntegrityMode&&partial&&masterDetailsShouldOmit(catalog));
+  const profile=profileEntryFromManifest(manifest),readProfiles=hydrate&&profile;
+  const omitProfiles=Boolean(readProfiles&&partial&&customerProfileBytes(profile)>=profileOmissionThreshold);
+  const ruleEntries=configRuleEntriesFromManifest(manifest);
+  const omitConfigRules=Boolean(readProfiles&&partial&&['NP-POS-SECTIONS-VF\n','NP-POS-SECTIONS-VG\n','NP-POS-SECTIONS-VH\n','NP-POS-SECTIONS-VI\n','NP-POS-SECTIONS-VJ\n'].some(prefix=>manifest.startsWith(prefix))&&configRuleBytes(ruleEntries)>=configRuleOmissionThreshold);
+  const storeConfigEntries=storeConfigEntriesFromManifest(manifest);
+  const omitStoreConfig=Boolean(readProfiles&&masterIntegrityMode&&partial&&storeConfigShouldOmit(storeConfigEntries));
+  const printEntry=printEntryFromManifest(manifest),bookingEntry=bookingEntryFromManifest(manifest);
+  const omitPrintHistory=Boolean(hydrate&&printEntry&&partial),omitBookingHistory=Boolean(hydrate&&bookingEntry&&partial);
+  // All parts are read-only and tied to the same role and revision. Fetch the
+  // independent ledgers together so each does not add its own round trip.
+  const [scheduleRows,ticketRows,masterRows,profileRows,configRuleRows,storeConfigRows,printRows,bookingRows]=await Promise.all([
+    hydrate&&entries&&first.schedule_omitted!==1?readScheduleSnapshotRows(db,actor,storeId,fence,entries):[],
+    readTickets&&first.tickets_omitted!==1&&first.tickets_omitted!==3?readNativeTicketRows(db,actor,storeId,fence,ticketEntry,{activeOnly:first.tickets_omitted===2}):[],
+    readCatalog?readMasterCatalogRows(db,actor,storeId,fence,catalog,{omitArchive:omitMasterArchive,omitDetails:omitMasterDetails,integrity:masterIntegrityMode}):[],
+    readProfiles?readProfileRows(db,actor,storeId,fence,profile,{omit:omitProfiles}):[],
+    readProfiles?readConfigRuleRows(db,actor,storeId,fence,ruleEntries,{omit:omitConfigRules,openDate:options.configRuleOpenDate??null,deepRelationsMode:relationMode}):[],
+    readProfiles&&masterIntegrityMode?readStoreConfigRows(db,actor,storeId,fence,storeConfigEntries,{omit:omitStoreConfig,relationMode}):[],
+    hydrate&&printEntry?readPrintRows(db,actor,storeId,fence,printEntry,{omit:omitPrintHistory}):[],
+    hydrate&&bookingEntry?readBookingRows(db,actor,storeId,fence,bookingEntry,{omit:omitBookingHistory}):[],
+    readTickets&&first.tickets_omitted===1?verifyNativeTicketCoverage(db,storeId,first.revision,ticketEntry):undefined,
+  ]);
   const current=parseSnapshot(rows,since,pendingOperation,{...options,printRows,omitPrintHistory,bookingRows,omitBookingHistory,scheduleRows,ticketRows,masterRows,omitMasterArchive,profileRows,omitProfiles,configRuleRows,omitConfigRules,omitMasterDetails,storeConfigRows,omitStoreConfig});
   if(current.storage?.payrollOmittedParts)await verifyOmittedPayrollParts(db,storeId,current.revision,current.storage.payrollOmittedParts);
   await prepareActiveAttendance(db,actor,storeId,current);
@@ -959,10 +967,10 @@ async function revokePayrollMembership(db,actor,storeId,memberUid,oldRole,role,p
   return {ok:true};
 }
 
-// A successful order already has the exact committed state in memory. A
+// A successful visit operation already has the exact committed state in memory. A
 // lightweight, fresh read still fences its response against revoked access,
 // role changes and a newer store revision.
-async function confirmOrderRevision(db,actor,storeId,revision,storage){
+async function confirmVisitRevision(db,actor,storeId,revision,storage){
   const row=await resultRow(db,`SELECT s.revision,m.role,p.profile_id,l.ledger_revision
     FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=?
     LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid
@@ -983,8 +991,23 @@ async function hasOnlyInterveningOrders(db, storeId, expectedRevision, latestRev
   return count === distance;
 }
 
-async function saveOperation(db, actor, storeId, command, observed, observedAt, orderRetries = maxOrderWriteRetries) {
-  const { operationId, operation, value, expectedRevision = 0, allowConcurrentOrder, liveOrderPatch,historyRevision,liveScope } = command;
+async function hasIndependentVisitChanges(db,storeId,expectedRevision,revision,ticketId,order){
+  const distance=revision-expectedRevision;
+  if(distance<=0||distance>orderConcurrencyWindow)return false;
+  const {count}=await resultRow(db,`SELECT COUNT(*) AS count FROM np_operations o
+    LEFT JOIN np_audit_events a ON a.store_id=o.store_id AND a.revision=o.revision AND a.operation_id=o.operation_id
+    WHERE o.store_id=? AND o.revision>? AND o.revision<=?
+    AND CASE WHEN ?=1 AND o.operation='order' THEN 1
+      WHEN o.operation IN ('order','settle') AND json_valid(a.payload) THEN
+        json_extract(a.payload,'$.action')=o.operation AND json_extract(a.payload,'$.target.kind')='ticket'
+        AND json_type(a.payload,'$.target.id')='text' AND length(json_extract(a.payload,'$.target.id'))>0
+        AND json_extract(a.payload,'$.target.id')<>?
+      ELSE 0 END`,storeId,expectedRevision,revision,order?1:0,ticketId);
+  return count===distance;
+}
+
+async function saveOperation(db, actor, storeId, command, observed, observedAt, orderRetries = maxOrderWriteRetries, releaseLane) {
+  const { operationId, operation, value, expectedRevision = 0, allowConcurrentOrder, allowIndependentVisit, liveOrderPatch,historyRevision,liveScope } = command;
   requireCondition(typeof operationId === 'string' && /^[a-zA-Z0-9_-]{16,100}$/.test(operationId),
     400, 'invalid-operation-id', '操作番号が無効です。');
   requireCondition(Number.isSafeInteger(expectedRevision) && expectedRevision >= 0,
@@ -993,6 +1016,8 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   const scheduled = actor === automaticExtensionActor;
   const pendingOperation = {operationId,expectedRevision};
   const canRebaseOrder = operation === 'command' && allowConcurrentOrder === true && expectedRevision > 0 && isConcurrentOrder(value);
+  const canRebaseVisit=operation==='command'&&allowIndependentVisit===true&&expectedRevision>0&&
+    typeof value?.ticketId==='string'&&value.ticketId.length>0&&(canRebaseOrder||isConcurrentSettlement(value));
   const wantsPatch=canRebaseOrder&&liveOrderPatch===true&&Number.isSafeInteger(historyRevision)&&historyRevision>=0;
   const wantsScope=operation==='command'&&liveScope===true;
   const compactingMedia=operation==='compact-media',compactingEntities=operation==='compact-entities',compactingInventory=operation==='compact-inventory',compactingOperational=operation==='compact-operational',compactingRelations=operation==='compact-relations',compactingAttendance=operation==='compact-attendance',compactingSchedule=operation==='compact-schedule',compactingTickets=operation==='compact-tickets',compactingActiveTickets=operation==='compact-active-tickets',compactingTargetedTickets=operation==='compact-targeted-tickets',compactingProfileRules=operation==='compact-profile-rules',compactingConfigRuleScope=operation==='compact-config-rule-scope',compactingMasterIntegrity=operation==='compact-master-integrity',compactingDeepRelations=operation==='compact-deep-relations',compactingPrintLedger=operation==='compact-print-ledger',compactingStreamedArchive=operation==='compact-streamed-archive',compactingScoped=compactingStreamedArchive||compactingPrintLedger||compactingDeepRelations||compactingMasterIntegrity||compactingConfigRuleScope||compactingProfileRules||compactingTargetedTickets||compactingActiveTickets||compactingTickets||compactingSchedule||compactingMedia||compactingEntities||compactingInventory||compactingOperational||compactingRelations||compactingAttendance;
@@ -1003,14 +1028,14 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   // small read before the advisory lane instead. The complete, revision-
   // fenced state and command authorization are always checked INSIDE the lane,
   // and the original/new role must match (except an idempotent retry).
-  if(canRebaseOrder&&!observed){
+  if((canRebaseOrder||canRebaseVisit)&&!observed){
     const initial=memberRequired(await findMembership(db,actor,storeId));
     enforceAdminMfa(actor,initial.role);
-    return withLocalOrderLane(storeId,async()=>{
+    return withLocalOrderLane(storeId,async release=>{
       const latest=await snapshot(db,actor,storeId,null,pendingOperation,patchOptions);
       if(latest.recorded?.actor_uid!==actor.uid)
         requireCondition(latest.role===initial.role&&(latest.profileId??null)===(initial.profile_id??null),403,'forbidden','操作の権限が変更されました。');
-      return saveOperation(db,actor,storeId,command,latest,undefined,orderRetries);
+      return saveOperation(db,actor,storeId,command,latest,undefined,orderRetries,release);
     },{waitMs:1200,leaseMs:1600});
   }
   let current=observed??await snapshot(db,actor,storeId,null,pendingOperation,patchOptions);
@@ -1143,7 +1168,15 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   const onlyOrders = () => Object.hasOwn(current,'interveningOrders') ?
     current.revision > expectedRevision && current.revision - expectedRevision <= orderConcurrencyWindow &&
     current.interveningOrders === current.revision - expectedRevision : hasOnlyInterveningOrders(db,storeId,expectedRevision,current.revision);
-  if (!canRebaseOrder || current.revision === expectedRevision || !await onlyOrders()) checkRevision(current.revision);
+  let rebasedIndependentVisit=false;
+  if(current.revision!==expectedRevision&&!(canRebaseOrder&&await onlyOrders())){
+    // A current quote and the audit identity of each intervening visit are
+    // checked on both the first write and each CAS retry. An order or a second
+    // payment on the same receipt can never rebase a stale checkout.
+    rebasedIndependentVisit=canRebaseVisit&&!(value.type==='settle'&&current.state.terminalPaymentControl?.enabled)
+      &&await hasIndependentVisitChanges(db,storeId,expectedRevision,current.revision,value.ticketId,canRebaseOrder);
+    if(!rebasedIndependentVisit)checkRevision(current.revision);
+  }
   if (due && !syncExtensions) {
     await saveAutoExtensionSync(db, actor, storeId, current, now);
     throw new ApiError(409, 'auto-extension-updated', '自動延長で伝票が更新されました。伝票を開き直して金額を確認してください。');
@@ -1448,7 +1481,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   // command guards with the new revision. Missing reads use the normal fallback.
   // Small legacy snapshots are cheap to re-read on the uncommon CAS miss.
   // Skip preparing the full retry query on every successful legacy order.
-  const captureRetry = canRebaseOrder && orderRetries > 0 && storage.format===3;
+  const captureRetry = (canRebaseOrder||canRebaseVisit) && orderRetries > 0 && storage.format===3;
   if(captureRetry)statements.push(snapshotStatement(db,actor,storeId,null,pendingOperation,true,hotOptions));
   const results = await db.batch(statements);
   if (results[0]?.meta?.changes && storeStorageUsage(storage).warning && !storeStorageUsage(current.storage)?.warning) {
@@ -1456,7 +1489,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   }
   if (scheduled) return {changed:Boolean(results[0]?.meta?.changes)};
   if (!results[0]?.meta?.changes) {
-    if (canRebaseOrder && orderRetries > 0) {
+    if ((canRebaseOrder||canRebaseVisit) && orderRetries > 0) {
       // One atomic authorized read replaces the previous sequence of operation,
       // membership, state and order-window reads after an optimistic write loses.
       const currentRows = captureRetry ? results.at(-1)?.results : null;
@@ -1464,7 +1497,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
       if (matchingOperation(latest.recorded,actor,fingerprint)) return readVisibleState(db,actor,storeId,{liveScope:scoped});
       checkAccess(latest.role,latest.profileId);
       if(latest.revision > current.revision && latest.revision - expectedRevision <= orderConcurrencyWindow)
-        return saveOperation(db,actor,storeId,command,latest,undefined,orderRetries - 1);
+        return saveOperation(db,actor,storeId,command,latest,undefined,orderRetries - 1,releaseLane);
       checkRevision(latest.revision);
       throw new ApiError(409, 'revision-conflict', '更新が重なりました。最新の内容を確認してください。');
     }
@@ -1478,6 +1511,9 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     requireCondition(!rolePolicyChange,409,'role-in-use','メンバーや招待に使われているカスタム役職は削除・基本役職の変更ができません。');
     throw new ApiError(409, 'revision-conflict', '更新が重なりました。最新の内容を確認してください。');
   }
+  // The CAS has committed. Let the next device enter the write lane while
+  // this response reauthorizes and constructs its read projection.
+  releaseLane?.();
   // V6 has a separately advancing canonical inventory projection. Re-read
   // the bounded live state (without inventory payloads) to verify the exact
   // committed fence and ensure no appended rows masquerade as full history.
@@ -1528,11 +1564,12 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   }
   // Reauthorize at the committed revision as before. If no other write occurred,
   // there is no reason to transfer and decode the snapshot we just encoded.
-  const confirmed=(canRebaseOrder&&!current.profileId
-    ?await confirmOrderRevision(db,actor,storeId,revision,storage)
+  const confirmed=((canRebaseOrder||canRebaseVisit)&&!current.profileId
+    ?await confirmVisitRevision(db,actor,storeId,revision,storage)
     :null)??await snapshot(db,actor,storeId,revision,null,hotOptions);
   const committed=confirmed.unchanged?{state:next,storage,revision,role:confirmed.role,historyRevision:confirmed.historyRevision,...(confirmed.profileId&&{profileId:confirmed.profileId})}:confirmed;
   if(hot){
+    if(rebasedIndependentVisit)return readVisibleState(db,actor,storeId);
     // A successful CAS is not proof that response privileges or archive revision
     // remained unchanged. Do not return partial or stale projection after role
     // changes, subsequent non-order updates, or archive edits.
@@ -1544,9 +1581,9 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   return visibleSnapshot(committed,actor.uid);
 }
 
-export function applyCommand(db, actor, storeId, { operationId, command, expectedRevision, allowConcurrentOrder,liveOrderPatch,historyRevision,liveScope }) {
+export function applyCommand(db, actor, storeId, { operationId, command, expectedRevision, allowConcurrentOrder,allowIndependentVisit,liveOrderPatch,historyRevision,liveScope }) {
   requireCondition(expectedRevision !== undefined, 400, 'invalid-revision', '保存番号が無効です。');
-  return saveOperation(db, actor, storeId, { operationId, operation: 'command', value: command, expectedRevision, allowConcurrentOrder,liveOrderPatch,historyRevision,liveScope });
+  return saveOperation(db, actor, storeId, { operationId, operation: 'command', value: command, expectedRevision, allowConcurrentOrder,allowIndependentVisit,liveOrderPatch,historyRevision,liveScope });
 }
 
 export function migrateState(db, actor, storeId, { operationId, snapshot: value }) {

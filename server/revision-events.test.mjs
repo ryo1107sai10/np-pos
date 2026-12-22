@@ -62,7 +62,7 @@ test('long polling observes new orders, current-role changes and revocation befo
   await assert.rejects(readRevisionEvents(db,staff,'shop',{after:1,role:'manager',waitMs:8000},options),{code:'store-access'});
   waits=0;options.sleep=async ms=>{time+=ms;waits++;};
   assert.deepEqual(await readRevisionEvents(db,actor,'shop',{after:2,role:'admin',waitMs:8000},options),{kind:'idle',cursor:2});
-  assert.equal(waits,8);
+  assert.equal(waits,16);
   const abort=new AbortController();options.signal=abort.signal;options.sleep=async()=>abort.abort();
   await assert.rejects(readRevisionEvents(db,actor,'shop',{after:2,role:'admin',waitMs:8000},options),{code:'event-cancelled'});
 });
@@ -98,7 +98,7 @@ test('SSE opens authorized headers immediately, checks ordered revisions/role, e
   const revoked=await open(staff,'manager',1);assert.equal(revoked.status,200);assert.deepEqual(await readRevisionStream(revoked),{kind:'access-denied'});
   waits=0;timing.sleep=async ms=>{clock+=ms;waits++;};const initialClock=clock;
   const text=await (await open(actor,'admin',2)).text();assert.match(text,/: connected\n\n/);assert.match(text,/: heartbeat\n\n/);assert.match(text,/event: idle\nid: 2\ndata: \{"kind":"idle","cursor":2\}/);
-  assert.equal(clock-initialClock,8000);assert.equal(waits,8);assert.ok(queries.every(sql=>!sql.includes('np_state_chunks')));
+  assert.equal(clock-initialClock,8000);assert.equal(waits,16);assert.ok(queries.every(sql=>!sql.includes('np_state_chunks')));
 });
 
 test('local workerd HTTP long wait sees a committed D1 revision and membership removal',

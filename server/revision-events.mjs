@@ -7,7 +7,7 @@ import {isCustomRoleId} from '../docs/role-policy.mjs';
 // only revision numbers, never business data, operator IDs, or operation types.
 export const revisionEventWindow=64;
 export const maxRevisionWaitMs=8000;
-const pollInterval=1000;
+const pollInterval=500;
 const streamRoles=new Set(['admin','manager','staff']);
 
 export function revisionEventQuery(search){

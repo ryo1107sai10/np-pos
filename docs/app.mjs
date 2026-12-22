@@ -304,6 +304,7 @@ let lastMinute = '';
 let saveAvailable = true;
 let pendingStorage = false;
 let committing = false;
+let visitCommitRender;
 let syncingLocalExtensions = false;
 let cloudBusy = false;
 let cloudMessage = '';
@@ -2200,7 +2201,15 @@ function cloudUpdated(next) {
   if(dialog.open&&modal?.type==='cloud'&&!cloudBusy&&(before.mfaChallenge!==next.mfaChallenge||before.mfaEnrollment!==next.mfaEnrollment||before.mfaRequirement!==next.mfaRequirement))paintDialog();
   if (accountChanged && dialog.open && modal?.type === 'cloud-groups' && !modal.demo) dialog.close();
   if (scopeChanged || contextChanged || before.state !== next.state || before.status !== next.status
-    || before.pending !== next.pending || before.scopedOfflineReady!==next.scopedOfflineReady || before.mfaRequirement!==next.mfaRequirement || accountChanged) render({preserveFocus: true});
+    || before.pending !== next.pending || before.scopedOfflineReady!==next.scopedOfflineReady || before.mfaRequirement!==next.mfaRequirement || accountChanged) {
+    // The order or checkout dialog is still active. Its completion paints the
+    // floor once with the saved receipt. Authorization and recovery changes
+    // must still replace the workspace immediately.
+    const sameVisit=visitCommitRender&&dialog.open&&modal===visitCommitRender.modal&&page==='floor';
+    if(sameVisit&&!scopeChanged&&!contextChanged&&!accountChanged&&next.state&&next.status==='synced'&&
+      !next.restricted&&before.mfaRequirement===next.mfaRequirement&&!isDeviceLocked())visitCommitRender.pending=true;
+    else render({preserveFocus:true});
+  }
   if (before.status === 'offline' && next.status === 'ready' && !next.store && next.stores.length > 0) void restoreCloud();
 }
 
@@ -2697,6 +2706,7 @@ async function commit(command, message, after, {fromWorkspace = null} = {}) {
   committing = true;
   const activeModal = modal;
   const storeId = cloudState.store?.id;
+  if(storeId&&activeModal?.visitReturn&&page==='floor'&&['order','settle'].includes(command.type))visitCommitRender={modal:activeModal,pending:false};
   const revision = fromWorkspace ? cloudState.revision : activeModal?.revision;
   const workspaceDate = state.day.date;
   const role = currentRole();
@@ -2720,6 +2730,7 @@ async function commit(command, message, after, {fromWorkspace = null} = {}) {
       dialog.close();
     }
     if (!queued && demoPractice) mobileDetails = false;
+    if(visitCommitRender)visitCommitRender.pending=false;
     render();
     if (fromWorkspace && !queued) after?.(next);
     const tablePrefix=result?`${tableName(result.tableId)} · `:'';
@@ -2780,6 +2791,9 @@ async function commit(command, message, after, {fromWorkspace = null} = {}) {
     }
   } finally {
     committing = false;
+    const repaint=visitCommitRender?.pending;
+    visitCommitRender=undefined;
+    if(repaint)render({preserveFocus:true});
     if (submit?.isConnected) {
       if (['settled-ticket-payment','archive-tender-correct'].includes(modal?.type)) refreshPaymentCorrection();
       else if(activeModal?.type==='settle')updatePaymentNote();

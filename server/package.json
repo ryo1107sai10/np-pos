@@ -7,6 +7,7 @@
     "build:check": "wrangler deploy --dry-run --config ../wrangler.jsonc",
     "test": "node --test *.test.mjs",
     "verify:peak": "node verify-peak.mjs",
+    "verify:cloud-floor": "node verify-cloud-floor.mjs",
     "verify:restore": "node restore-drill.mjs",
     "restore:daily-backup": "node restore-backup.mjs"
   },

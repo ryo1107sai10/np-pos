@@ -956,7 +956,7 @@ test('scoped large-store state never saves offline data or sends history-depende
   command(body,{setRevision}){bodies.push(body);if(fail){fail=false;throw new Error('lost response');}setRevision(body.expectedRevision+1,{...live,floorMonthSales:999});return Response.json(scopedV3(body.expectedRevision+1,{...live,floorMonthSales:999}));}
  });
  setRevision(30,live);await client.start();await client.enterStore('shop');assert.ok(client.snapshot.liveScope);assert.equal(client.snapshot.state.floorMonthSales,null);assert.equal(await client.saveOfflineSnapshot({force:true}),false);assert.ok(cacheWrites.every(row=>row===null));
- assert.throws(()=>client.submit({type:'cancelSettlement'}),{code:'live-scope-command'});assert.throws(()=>client.submit(simpleOrder,29),{code:'revision-conflict'});
+ assert.throws(()=>client.submit({type:'cancelSettlement'}),{code:'live-scope-command'});assert.throws(()=>client.submit({type:'settle',ticketId:'tab'},29),{code:'revision-conflict'});
  setOnline(false);assert.throws(()=>client.submit(simpleOrder),{code:'offline-command'});assert.equal(client.snapshot.pending,0);
  setOnline(true);await client.submit(simpleOrder);assert.equal(client.snapshot.revision,31);assert.equal(client.snapshot.state.floorMonthSales,999);assert.equal(bodies[0].liveScope,true);assert.equal(bodies[0].historyRevision,20);assert.equal(bodies[0].allowConcurrentOrder,true);assert.equal(bodies[0].liveOrderPatch,undefined);
  fail=true;const queued=await client.submit({type:'deposit',ticketId:'tab',method:'cash',amount:300});assert.equal(queued.queued,true);assert.equal(client.snapshot.pending,1);
