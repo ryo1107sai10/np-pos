@@ -81,7 +81,7 @@ import { catalogDeletionBlocker, getOrderCategories, getStoreSettings, stockDele
 import {menuPriceBook,effectiveMenuPriceVersions,pendingMenuPriceVersions,menuPriceVersionAt} from './menu-price-history.mjs';
 import {castRateBook,pendingCastRateVersions,castRateVersionAt} from './cast-rate-history.mjs';
 import {castRateFields,castRateLabel,renderCastRateSettings} from './cast-rate-ui.mjs';
-import { commitStoreSettingsEditor, handleStoreSettingsEditorAction, renderStoreSettingsEditor } from './store-settings-editor.mjs';
+import { commitStoreSettingsEditor, createStoreSettingsEditor, handleStoreSettingsEditorAction, renderStoreSettingsEditor } from './store-settings-editor.mjs';
 import { openBarcodeScanner } from './barcode-scanner.mjs';
 import { cloudConfig } from './cloud-config.mjs';
 import { createCloudClient } from './cloud-client.mjs';
@@ -3985,12 +3985,14 @@ function paintDialog(layoutFileInput) {
       }
       return;
     }
-    case 'store-settings':
-      present('店舗設定', renderStoreSettingsEditor(modal.editor, { escape, icon, yen, priceMode:getCalculationSettings(state).priceMode,
+    case 'store-settings': {
+      const {directProduct} = modal.editor;
+      present(directProduct ? '新規商品を登録' : '店舗設定', renderStoreSettingsEditor(modal.editor, { escape, icon, yen, priceMode:getCalculationSettings(state).priceMode,
         stockDeletionBlocker: checkStockDeletion, catalogDeletionBlocker: checkCatalogDeletion }),
-        '店舗設定を保存', { style: 'store-settings-dialog' });
+        directProduct ? 'メニューに登録' : '店舗設定を保存', { style: directProduct ? 'store-settings-dialog store-product-create-dialog' : 'store-settings-dialog' });
       dialog.querySelector('#submit-dialog').formNoValidate = true;
       return;
+    }
     case 'edit-layout':
       present('ホールのレイアウト編集', renderLayoutEditor(modal.layout, escape), 'レイアウトを保存', { style: 'modal-layout' });
       return;
@@ -7663,7 +7665,10 @@ function clickAction(target) {
   if (action === 'layout-export') { exportStoreFile(); return; }
   if (action === 'store-settings' || action === 'stock-settings') {
     const tab = action === 'stock-settings' ? 'stock' : ['plans','cast'].includes(id) ? id : 'menu';
-    openDialog('store-settings', { editor: { settings: getStoreSettings(state), tab, selected: {} } });
+    const directProduct = action === 'store-settings' && id === 'new-product';
+    const editor = createStoreSettingsEditor(getStoreSettings(state), tab, {directProduct});
+    openDialog('store-settings', {editor});
+    if (directProduct) dialog.querySelector('[name="store-name"]')?.focus({preventScroll:true});
     return;
   }
   if (action.startsWith('store-editor-') && modal?.editor) {
@@ -8436,7 +8441,8 @@ function submitDialog(form) {
       const removeMenuIds = [...(modal.editor.removeMenuIds ?? [])];
       const removeCastIds = [...(modal.editor.removeCastIds ?? [])];
       const settings = structuredClone(modal.editor.settings);
-      commit({ type: 'saveStoreSettings', settings, removeStockIds, removeMenuIds, removeCastIds }, '店舗設定を保存しました。', () => {
+      const message = modal.editor.directProduct ? '新規商品をメニューに登録しました。' : '店舗設定を保存しました。';
+      commit({ type: 'saveStoreSettings', settings, removeStockIds, removeMenuIds, removeCastIds }, message, () => {
         showHiddenStock = false;
       });
       break;

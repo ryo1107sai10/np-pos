@@ -31,8 +31,8 @@ export function renderWorkspaceMenu({pages, page, ready, isOpen, hasTables, stor
     ...(!cloud ? [{group:'アカウント', title:'サンプル操作', glyph:'refresh', action:'demo'}] : []),
   ];
   const keywords=String(query).normalize('NFKC').toLocaleLowerCase('ja').trim().split(/\s+/).filter(Boolean);
-  const settingMatches=ready&&keywords.length ? storeSettingEntries({hasTables,cloud},permittedAction)
-    .filter(entry=>matchesStoreSetting(entry,query)) : [];
+  const settingMatches=ready ? storeSettingEntries({hasTables,cloud},permittedAction)
+    .filter(entry=>keywords.length ? matchesStoreSetting(entry,query) : entry.id==='new-product') : [];
   const entries = [...routes,...shortcuts,...account].filter(({action}) => permittedAction(action)).filter(({title,group,aliases=''})=>{
     const searchable=(title+' '+group+' '+aliases).normalize('NFKC').toLocaleLowerCase('ja');
     return keywords.every(word=>searchable.includes(word));
@@ -41,7 +41,8 @@ export function renderWorkspaceMenu({pages, page, ready, isOpen, hasTables, stor
   if(settingsPage&&settingMatches.some(({group})=>group==='other')&&!entries.includes(settingsPage)){
     entries.push({...settingsPage,settingsQuery:query});
   }
-  const shortcutsOnTop=keywords.length ? [] : entries.filter(({action,id}) => action==='demo'||action==='navigate'&&id==='settings');
+  const shortcutsOnTop=keywords.length ? [] : ['new-product','settings','demo']
+    .flatMap(key=>entries.filter(({action,id})=>key==='demo' ? action==='demo' : id===key));
   const menuItem = ({id,title,action,glyph,settingsQuery}) => {
     const current = action === 'navigate' && id === page ? ' aria-current="page"' : '';
     const search = settingsQuery ? ` data-settings-query="${escape(settingsQuery)}"` : '';
