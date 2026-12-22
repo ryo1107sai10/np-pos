@@ -37,6 +37,14 @@ for(const width of [320,390])test(`the 30-table demo keeps the exact table and s
   expect([(await heading.boundingBox()).y,(await detailAmount.boundingBox()).y]).toEqual(pinnedBefore);
 
   await press(dock,'注文');
+  await press(modal,'ホールに戻る');
+  await expect(panel).not.toBeVisible();
+  await expect(table).toBeFocused();
+  await expect(table).toHaveAttribute('aria-pressed','true');
+  await expect.poll(()=>viewport(page)).toEqual(position);
+  await expect(page.getByRole('region',{name:'直前に操作した卓'})).toContainText('VIP-02');
+  await table.click();
+  await press(dock,'注文');
   await expect(modal.locator('.np-visit-header')).toContainText('VIP-02');
   await modal.locator('button.product[data-id=highball]').click();
   await press(modal,'注文を確定');
@@ -54,7 +62,11 @@ for(const width of [320,390])test(`the 30-table demo keeps the exact table and s
   await expect(total).toHaveText(yen(due));
   await expect(modal.locator('.np-visit-header')).toContainText('VIP-02');
   await expect(modal.getByText('前受金 ¥2,000 充当済み')).toBeVisible();
-  await expect(methods.getByRole('button',{name:'カード',exact:true}).locator('[data-method-total]')).toHaveText(yen(due+fee('card')));
+  const card=methods.getByRole('button',{name:'カード',exact:true});
+  const qr=methods.getByRole('button',{name:'QR決済',exact:true});
+  await expect(card.locator('[data-method-total]')).toHaveText(yen(due+fee('card')));
+  await expect(card.locator('[data-method-difference]')).toHaveText(`+${yen(fee('card'))}`);
+  await expect(qr.locator('[data-method-difference]')).toHaveText('¥0');
   await expect(variance).toHaveText('¥0');
   await press(methods,'カード');
   await expect(total).toHaveText(yen(due+fee('card')));
@@ -68,6 +80,7 @@ for(const width of [320,390])test(`the 30-table demo keeps the exact table and s
   await modal.getByRole('combobox',{name:'決済ブランド',exact:true}).selectOption(qrBrand);
   await expect(total).toHaveText(yen(due+fee('qr',qrBrand)));
   await expect(variance).toHaveText(`+${yen(fee('qr',qrBrand))}`);
+  await expect(qr.locator('[data-method-difference]')).toHaveText(`+${yen(fee('qr',qrBrand))}`);
   await press(methods,'現金');
   await expect(total).toHaveText(yen(due));
   await press(methods,'QR決済');
@@ -91,6 +104,10 @@ for(const width of [320,390])test(`the 30-table demo keeps the exact table and s
   await press(methods,'QR決済');
   await modal.getByRole('combobox',{name:'決済ブランド',exact:true}).selectOption(qrBrand);
   await press(modal,'会計を確定');
+  await expect(modal).not.toBeVisible();
+  await expect(panel.locator('[data-visit-result=settle]')).toContainText(`今回のお支払い ${yen(due+fee('qr',qrBrand))}`);
+  await expect(detailAmount).toHaveText(yen(due+fee('qr',qrBrand)+2000));
+  await expect(dock).toContainText('会計確定額（前受金込み）');
   await expect(heading).toBeVisible();
   await expect.poll(()=>viewport(page)).toEqual(position);
   const paid=ticketAt(await stored(page),'VIP-02').payments[0];
@@ -131,9 +148,9 @@ test('extension comparisons follow the plan and the horizontal map position surv
   expect(position.left).toBeGreaterThan(0);
   await press(dock,'会計へ進む');
   await expect(modal.locator('.np-visit-header')).toContainText('VIP-04');
-  await press(modal,'伝票に戻る');
-  await expect(detail(page).getByRole('heading',{name:'VIP-04',exact:true})).toBeVisible();
-  await press(detail(page),'伝票詳細を閉じる');
+  await press(modal,'ホールに戻る');
+  await expect(detail(page)).not.toBeVisible();
+  await expect(seat(page,'VIP-04')).toBeFocused();
   await expect.poll(()=>viewport(page)).toEqual(position);
   await expect(seat(page,'VIP-04')).toHaveAttribute('aria-pressed','true');
 });

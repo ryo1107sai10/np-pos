@@ -79,20 +79,24 @@ for(const [width,height] of [[768,1024],[1180,820]])test(`30-table iPad layout k
   try{
     const page=await context.newPage();
     await sample(page,baseURL);
-    const floor=page.locator('.floor');
+    const floor=page.locator('.floor'),floorMain=page.locator('.np-floor-main');
     const mainMap=page.getByRole('region',{name:'メインの卓配置'});
     await expect(mainMap.locator('.layout-tile')).toHaveCount(10);
     await expect(detail(page).getByRole('heading',{name:'A-01',exact:true})).toBeVisible();
     const mapBox=await floor.boundingBox(),receiptBox=await detail(page).boundingBox();
     expect(receiptBox.x).toBeGreaterThanOrEqual(mapBox.x+mapBox.width);
-    expect(Math.abs(receiptBox.y-mapBox.y)).toBeLessThan(3);
+    expect(Math.abs(receiptBox.y-(await floorMain.boundingBox()).y)).toBeLessThan(3);
+    expect(mapBox.y).toBeGreaterThan(receiptBox.y);
+    expect(Math.abs((await queue(page).boundingBox()).y-receiptBox.y)).toBeLessThan(3);
+    expect(receiptBox.y+receiptBox.height).toBeLessThanOrEqual(height);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     await row(page,'VIP-02').tap();
     await expect(page.locator('#dialog').locator('.np-visit-header')).toContainText('VIP-02');
-    await press(page.locator('#dialog'),'伝票に戻る');
+    await press(page.locator('#dialog'),'ホールに戻る');
     await expect(page.getByRole('region',{name:'VIPの卓配置'})).toBeVisible();
     await expect(seat(page,'VIP-02')).toHaveAttribute('aria-pressed','true');
     await expect(detail(page).getByRole('heading',{name:'VIP-02',exact:true})).toBeVisible();
+    await expect(detail(page).locator('.np-ticket-fixed')).toContainText('会計依頼');
     await expect(page.locator('.detail-shade')).not.toBeVisible();
   }finally{await context.close();}
 });

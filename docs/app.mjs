@@ -682,7 +682,7 @@ function visitResultFor(command,next,active,queued) {
   }else if(!revealVisitTable(tableId,ticket,{detail:true}))return null;
   visitFeedback={...visitAnchor,kind:command.type,status:queued?'pending':'saved',message,
     ...(command.type==='order'&&!queued&&{note:`${command.items.reduce((sum,row)=>sum+row.quantity,0)}点`}),
-    ...(command.type==='settle'&&!queued&&ticket.settlement&&{note:yen(ticket.settlement.total)})};
+    ...(command.type==='settle'&&!queued&&Number.isSafeInteger(ticket.settlement?.paid)&&{note:`今回のお支払い ${yen(ticket.settlement.paid)}`})};
   return visitFeedback;
 }
 
@@ -1194,7 +1194,7 @@ function announceVisitEndNotices(notices) {
 }
 
 function visitBalance(ticket,quote,terminal) {
-  if(ticket.status==='paid')return {label:'会計確定額',amount:quote.total};
+  if(ticket.status==='paid')return {label:quote.deposit>0?'会計確定額（前受金込み）':'会計確定額',amount:quote.total};
   if(terminal)return {label:'決済確認額',amount:terminal.due+terminal.fee};
   return {label:'お支払い予定額',amount:quote.remaining};
 }
@@ -1293,12 +1293,13 @@ function renderFloor(notices, visitEndNotices, now, lookup, amountBreakdownOpen,
   const floorContent = areas.length === 0 ? emptyState
     : showingPlan ? planHint + floorLayoutStage(visible, planArea, { renderSeat, escape })
     : `<div class="table-grid">${visible.length ? visible.map(renderSeat).join('') : emptyState}</div>`;
-  return `${!isOpen ? `<div class="notice"><span>${icon('info',17)}開店すると、空席から来店を登録できます。</span></div>`
+  return `<div class="floor-layout">
+    <div class="np-floor-main">
+    ${!isOpen ? `<div class="notice"><span>${icon('info',17)}開店すると、空席から来店を登録できます。</span></div>`
     :renderFloorAttention(attention,now,{escape,icon,tableName,areaName:id=>areaByTable.get(id),expanded:attentionExpanded,
       actionLabel:(...args)=>floorAttentionAction(...args)[1],automaticActions:attentionAutomaticActions})}${renderMetrics(lookup)}
     ${isOpen && getCastDutyMode(state) !== 'all' && (permittedAction('order') || permittedAction('edit-ticket-line'))
       ? `<div class="notice" data-floor-duty>${renderFloorCastDuty(getAssignableCast(state,now))}</div>` : ''}
-    <div class="floor-layout">
       <section class="floor" aria-labelledby="floor-title"><div class="floor-heading">
       <div class="floor-heading-main"><h2 id="floor-title" tabindex="-1">${icon('grid',17)}${showingPlan ? '店内レイアウト' : '座席一覧'}</h2>
         <div class="np-floor-view-controls">${!showingPlan?areaPicker:''}${viewSwitch}</div></div>
@@ -1307,6 +1308,7 @@ function renderFloor(notices, visitEndNotices, now, lookup, amountBreakdownOpen,
       ${areas.length ? `<div class="seating-toolbar glass${showingPlan ? ' seating-plan-toolbar' : ''}"><div class="seg" role="group" aria-label="卓の状態で絞り込む">${[['all','すべて'],['used','使用中'],['available','空席'],['urgent','要対応卓']].map(([key,text])=>`<button type="button" data-action="filter" data-id="${key}" aria-pressed="${key===filter}">${text}<small>${counts[key]}</small></button>`).join('')}</div>${showingPlan?areaPicker:''}</div>` : ''}
       <div class="floor-content">${floorContent}</div>
       </section>
+    </div>
       ${mobileDetails ? `<button type="button" class="detail-shade" data-action="hide-detail" aria-hidden="true" tabindex="-1"></button>` : ''}${renderDetail(notices,now,lookup,amountBreakdownOpen)}
     </div>`;
 }
@@ -1584,11 +1586,11 @@ function renderDetail(notices, now, lookup, amountBreakdownOpen) {
   return `<aside class="detail ${mobileDetails ? 'mobile-visible' : ''}" aria-label="伝票詳細" data-ticket="${escape(ticket.id)}" tabindex="-1">
     <div class="detail-head"><h2>${icon('ticket',17)}伝票詳細</h2><span class="detail-number">No. ${ticket.number}</span>
       ${button('その他','ticket-more',{glyph:'more',tone:'quiet',cls:'ticket-more-trigger',id:ticket.id,data:'aria-label="伝票のその他" aria-haspopup="dialog"'})}${detailClose}</div>
-    <div class="np-ticket-fixed"><div class="detail-title"><h3>${escape(tableName(selected))}</h3>${pill(status)}</div>
-    <div class="detail-meta"><span>${icon('users',13)}${ticket.guests}名${customerName ? ` · ${escape(customerName)}` : ''}</span><span>${settled ? `${icon('check',13)}退店待ち` : `${icon('clock',13)}<time data-ends="${ticket.endsAt}">${visitCountdown(ticket.endsAt,now)}</time>`}</span></div></div>
+    <div class="np-ticket-fixed"><div class="detail-title"><h3>${escape(tableName(selected))}</h3>${pill(status,checkoutRequested?'会計依頼':statuses[status])}</div>
+    <div class="detail-meta"><span>${icon('users',13)}${ticket.guests}名${customerName ? ` · ${escape(customerName)}` : ''}</span><span>${settled ? `${icon('check',13)}退店待ち` : `${icon('clock',13)}<time data-ends="${ticket.endsAt}">${visitCountdown(ticket.endsAt,now)}</time>`}</span>
+    ${checkoutRequested?`<span>${icon('bell',13)}受付 ${dateTime.format(ticket.checkoutRequestedAt)}</span>`:''}</div></div>
     <div class="detail-inner">
     ${renderVisitFeedback(activeVisitFeedback(ticket.id))}
-    ${checkoutRequested?`<p class="np-detail-checkout-request">${icon('bell',15)}会計依頼 · ${dateTime.format(ticket.checkoutRequestedAt)}</p>`:''}
     ${ticket.note ? `<p class="ticket-operation-note">${escape(ticket.note)}</p>` : ''}
     ${ticket.tableIds.length > 1 ? `<div class="detail-links" aria-label="同じ伝票の卓">${ticket.tableIds.map(id=>`<span class="detail-link">${escape(tableName(id))}</span>`).join('')}</div>` : ''}
     ${warning ? `<div class="auto-extension-detail-warning" role="group" aria-label="自動延長まで1分以内">${renderAutoExtensionBadge('soon',{icon})}
@@ -3068,8 +3070,11 @@ async function openScopedCustomerDialog(type,customerId,data={}){
 }
 
 function present(title, body, primary, { submit = true, style = '', footerLeading,headingContext, fixedSummary='' } = {}) {
+  const returnToFloor=!demoPractice&&modal?.visitReturn&&['order','settle'].includes(modal.type)
+    ? button('ホールに戻る','dismiss',{glyph:'grid',tone:'quiet',cls:'np-visit-floor-back',data:'data-return-floor',disabled:committing}) : '';
+  const close=`<button type="button" class="icon-btn" data-action="dismiss" aria-label="閉じる">${icon('x',19)}</button>`;
   dialog.className = `modal ${style}`;
-  dialog.innerHTML = `<form id="dialog-form"><header class="modal-head">${headingContext?`<div class="np-visit-modal-title"><h2 id="dialog-title">${title}</h2>${headingContext}</div>`:`<h2 id="dialog-title">${title}</h2>`}<button type="button" class="icon-btn" data-action="dismiss" aria-label="閉じる">${icon('x',19)}</button></header>${fixedSummary?`<div class="np-visit-fixed-summary">${fixedSummary}</div>`:''}<div class="modal-body">${body}<p class="form-error" role="alert" hidden></p></div>${primary ? `<footer class="modal-foot">${footerLeading??button('キャンセル','dismiss',{tone:'quiet'})}${submit ? `<button type="submit" class="btn btn-primary" id="submit-dialog">${primary}</button>` : ''}</footer>` : ''}</form>`;
+  dialog.innerHTML = `<form id="dialog-form"><header class="modal-head">${headingContext?`<div class="np-visit-modal-title"><h2 id="dialog-title">${title}</h2>${headingContext}</div>`:`<h2 id="dialog-title">${title}</h2>`}${returnToFloor?`<div class="np-modal-head-actions">${returnToFloor}${close}</div>`:close}</header>${fixedSummary?`<div class="np-visit-fixed-summary">${fixedSummary}</div>`:''}<div class="modal-body">${body}<p class="form-error" role="alert" hidden></p></div>${primary ? `<footer class="modal-foot">${footerLeading??button('キャンセル','dismiss',{tone:'quiet'})}${submit ? `<button type="submit" class="btn btn-primary" id="submit-dialog">${primary}</button>` : ''}</footer>` : ''}</form>`;
 }
 
 async function loadArchiveHistory(query={}, {trail=[]}={}){
@@ -6097,17 +6102,21 @@ function updateCheckoutAlternatives(payment,due){
   terms[method]={brandId,waiveFee};
   modal.payments=[payment];
   for(const control of controls){
-    const choice=control.dataset.id,amount=control.querySelector('[data-method-total]');
+    const choice=control.dataset.id;
+    const amount=control.querySelector('[data-method-total]'),difference=control.querySelector('[data-method-difference]');
     const description=dialog.querySelector(`[data-method-description="${choice}"]`);
     control.setAttribute('aria-pressed',String(choice===method));
     try{
       const fee=getSettlementPaymentFees(state,[{method:choice,amount:due,...terms[choice]}]).total;
       const text=yen(due+fee);
-      const accessibleText=`お支払い ${text}、現金との差額 ${paymentDifference(fee,yen)}`;
+      const delta=paymentDifference(fee,yen);
+      const accessibleText=`お支払い ${text}、現金との差額 ${delta}`;
       if(amount.textContent!==text)amount.textContent=text;
+      difference.textContent=choice==='cash'?'基準':delta;
       if(description.textContent!==accessibleText)description.textContent=accessibleText;
     }catch{
       amount.textContent='—';
+      difference.textContent='—';
       description.textContent='決済条件を確認してください。';
     }
   }
@@ -7668,7 +7677,14 @@ function clickAction(target) {
     return;
   }
   if (action === 'hide-detail') { closeFloorDetail(); return; }
-  if (action === 'dismiss') { if(modal?.type==='cloud'&&cloudBusy&&cloudState.mfaEnrollment)return; if(confirmOrderDeparture())dialog.close(); return; }
+  if (action === 'dismiss') {
+    if(modal?.type==='cloud'&&cloudBusy&&cloudState.mfaEnrollment)return;
+    const returnToFloor=target.hasAttribute('data-return-floor');
+    if(returnToFloor&&committing||!confirmOrderDeparture())return;
+    if(returnToFloor&&modal)modal.returnToFloor=true;
+    dialog.close();
+    return;
+  }
   if (action === 'open-ticket') { openTicket(id); return; }
   if(action==='focus-ticket'){void focusActiveTicket(id);return;}
   if (action === 'history-receipt') {
@@ -9509,8 +9525,12 @@ dialog.addEventListener('close',()=> {
     const wasCheckout=modal?.type==='settle';
     const registerClosed=modal?.registerClosed;
     const visitReturn=modal?.visitReturn,result=modal?.visitResult,floorPosition=modal?.floorPosition;
+    const returnToFloor=modal?.returnToFloor;
     modal=null;
     const restored=!result&&!demoPractice&&visitReturn?.ticketId&&restoreVisit(visitReturn);
+    const returnedToFloor=returnToFloor&&restored;
+    const attentionOrigin=attentionReturn;
+    if(returnedToFloor){mobileDetails=false;attentionReturn=null;}
     if((wasOrder||restored)&&!isDeviceLocked())render({preserveFocus:true});
     if (pendingStorage) {
       pendingStorage = false;
@@ -9523,6 +9543,8 @@ dialog.addEventListener('close',()=> {
     }else if(result?.kind==='depart'&&result.status==='saved'&&page==='floor'&&result.scope===visitWorkspaceKey()){
       if(!focusAttention(attentionReturn))focusFloorTable(result.tableId);
       attentionReturn=null;
+    }else if(returnedToFloor){
+      if(!focusAttention(attentionOrigin,{scroll:false}))focusFloorTable(selected,{scroll:false});
     }else if(wasCheckout&&result?.status==='saved'&&mobileDetails){
       app.querySelector('.detail-dock [data-action="depart"]')?.focus({preventScroll:true});
     }else if(mobileDetails&&floorDetailIsOverlay()&&app.querySelector('.detail.mobile-visible')?.contains(document.activeElement)){/* keep the operator's current control */}
