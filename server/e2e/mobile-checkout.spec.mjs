@@ -34,7 +34,8 @@ test('mobile checkout puts amount and method first, reconciles cash and restrict
   expect(totalBox.y).toBeLessThan(methodsBox.y);
   await expect(total).toHaveText(format(due));
   await expect(modal.getByText('前受金 ¥3,000 充当済み')).toBeVisible();
-  await expect(methods.getByRole('button')).toHaveText(['現金','カード','QR決済']);
+  await expect(methods.getByRole('button')).toHaveCount(3);
+  for(const method of ['現金','カード','QR決済'])await expect(methods.getByRole('button',{name:method,exact:true})).toBeVisible();
   await expect(other.getByRole('button',{name:'値引き',exact:true})).toHaveCount(0);
   await expect(modal).not.toContainText('売掛');
   const change=modal.locator('#cash-tender-change'),received=modal.locator('[name=cashReceived]');
