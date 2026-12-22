@@ -76,6 +76,12 @@
   .np-visit-header strong { font-size: 15px; color: var(--np-ink); }
   .np-visit-header span { font-size: 12px; color: var(--np-subtle); }
   .np-visit-modal-title + .icon-btn { flex: 0 0 auto; }
+  .np-modal-head-actions { display: flex; align-items: center; flex: none; gap: 3px; }
+  .np-modal-head-actions .np-visit-floor-back { min-height: 44px; padding-inline: 6px; font-size: 12px; white-space: nowrap; }
+  .np-modal-head-actions .icon-btn { min-width: 44px; min-height: 44px; }
+  @media (max-width: 360px) {
+    .np-modal-head-actions .np-visit-floor-back .icon { display: none; }
+  }
   .np-ticket-fixed { flex: 0 0 auto; min-width: 0; padding: 8px 13px; border-bottom: 1px solid var(--np-divider); background: var(--np-surface); }
   .detail[data-ticket] .detail-inner { padding-block-start: 7px; }
   .np-order-context > .btn { justify-self: start; }

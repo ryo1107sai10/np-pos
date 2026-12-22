@@ -14,8 +14,9 @@ export function renderCheckoutTotal({due,fee=0,deposit=0},yen){
 }
 
 export function renderCheckoutMethodPicker(method,{button}){
-  return `<div class="np-checkout-methods" role="group" aria-label="支払方法">${methodChoices.map(([id,name,glyph])=>
-    button(`<span>${name}</span><strong class="money" data-method-total>—</strong>`,'checkout-method',
+  return `<p class="np-checkout-comparison" aria-hidden="true">支払方法 <span>現金との差額</span></p>
+    <div class="np-checkout-methods" role="group" aria-label="支払方法">${methodChoices.map(([id,name,glyph])=>
+    button(`<span>${name}</span><strong class="money" data-method-total>—</strong><small class="money" data-method-difference aria-hidden="true">—</small>`,'checkout-method',
       {id,glyph,data:`aria-label="${name}" aria-pressed="${id===method}" aria-describedby="checkout-method-${id}"`})).join('')}</div>
     ${methodChoices.map(([id])=>`<span class="sr-only" id="checkout-method-${id}" data-method-description="${id}"></span>`).join('')}`;
 }
