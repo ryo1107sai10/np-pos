@@ -39,7 +39,7 @@ export function renderFloorAttention(rows,now,{escape,icon,tableName,areaName,ac
     return `<li class="np-attention-item" data-attention-kind="${kind}"${automaticNotice||overdue?' data-attention-urgent':''}>
       <button class="np-attention-row" type="button" data-action="floor-attention" data-id="${escape(ticket.id)}" aria-label="${escape(`${tables} ${label} ${action}`)}"${timing?` aria-describedby="${timeId}"`:''}>
         <span class="np-attention-symbol" aria-hidden="true">${icon({extend:'clock',checkout:'wallet',depart:'checkout'}[kind],17)}</span>
-        <span class="np-attention-context"><strong title="${escape(tables)}">${escape(tables)}</strong><span>${label}${areas?` · ${escape(areas)}`:''}</span></span>
+        <span class="np-attention-context"><strong title="${escape(tables)}">${escape(tables)}</strong><span>${label}${areas?`<span class="np-attention-area"> · ${escape(areas)}</span>`:''}</span></span>
         <span class="np-attention-next"><span id="${timeId}">${timing}</span><span>${action}${icon('chevron-right',14)}</span></span>
       </button>${automaticNotice?automaticActions(ticket,kind):''}</li>`;
   };

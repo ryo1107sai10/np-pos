@@ -593,6 +593,10 @@
   :where(html[data-theme="dark"]) .np-checkout-total { background: var(--np-brand-soft,var(--panel)); border-color: var(--np-brand-line,var(--line)); }
   :where(html[data-theme="dark"]) .np-checkout-total [data-checkout-total] { color: var(--np-ink,var(--text)); }
   :where(html[data-theme="dark"]) .np-checkout-total-meta, :where(html[data-theme="dark"]) .np-checkout-cash-due { color: var(--np-subtle,var(--muted)); }
+  :where(html[data-theme="dark"]) .np-checkout-comparison { color: var(--np-ink); }
+  :where(html[data-theme="dark"]) .np-checkout-comparison span { color: var(--np-subtle); }
+  :where(html[data-theme="dark"]) .np-checkout-methods small { color: var(--np-subtle); }
+  :where(html[data-theme="dark"]) .np-checkout-methods [aria-pressed="true"] small { color: currentColor; }
   :where(html[data-theme="dark"]) .np-checkout-methods .btn[aria-pressed="true"] { color: var(--np-brand,var(--accent)); background: var(--np-brand-soft,var(--panel)); border-color: var(--np-brand,var(--accent)); }
   :where(html[data-theme="dark"]) .np-checkout-dialog #card-fee-preview { color: var(--np-ink); background: var(--np-raised); border-color: var(--np-stroke); }
   :where(html[data-theme="dark"]) .np-checkout-dialog #card-fee-preview dt { color: var(--np-subtle); }
@@ -834,7 +838,6 @@
     :where(html[data-theme="dark"]) .np-attention-item[data-attention-urgent] .np-attention-symbol { background: var(--np-raised); }
     :where(html[data-theme="dark"]) .np-floor-attention summary { color: var(--np-brand); }
     :where(html[data-theme="dark"]) .np-attention-empty { color: var(--np-subtle); }
-    :where(html[data-theme="dark"]) .np-detail-checkout-request { background: var(--np-brand-soft); color: var(--np-ink); }
     @media (min-width: 768px) and (max-width: 1050px) {
       :where(html[data-theme="dark"]) .workspace[data-page=floor] .detail { box-shadow: var(--np-shadow); }
     }

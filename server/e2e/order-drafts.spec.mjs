@@ -14,8 +14,10 @@ for(const width of [1440,390]) test(`staged and incomplete order draft survives 
  await page.locator('button.product[data-id=castDrink]').click();await page.locator('[name=castIds][value=cast2]').check();await page.locator('[name=quantity]').fill('');
  await expect(page.locator('#order-draft-status')).toContainText('未確定の注文下書き');await expect.poll(async()=>{const rows=await draft(page);return rows[0]?.data.raw.fields.quantity;}).toBe('');
  // Declining the exit leaves the incomplete form untouched, accepting saves without a business operation.
- page.once('dialog',d=>d.dismiss());await page.getByRole('button',{name:'閉じる',exact:true}).click();await expect(page.getByRole('dialog')).toBeVisible();
- await acceptNext(page);await page.getByRole('button',{name:'閉じる',exact:true}).click();await expect(page.getByRole('dialog')).not.toBeVisible();
+ const exit=page.locator('#dialog').getByRole('button',{name:width===390?'ホールに戻る':'閉じる',exact:true});
+ page.once('dialog',d=>d.dismiss());await exit.click();await expect(page.getByRole('dialog')).toBeVisible();
+ await acceptNext(page);await exit.click();await expect(page.getByRole('dialog')).not.toBeVisible();
+ if(width===390)await expect(page.getByRole('complementary',{name:'伝票詳細'})).not.toBeVisible();
  const beforeReload=await sample(page);expect(beforeReload.tickets.find(row=>row.id===ticket.id).lines).toEqual(ticket.lines);expect(beforeReload.stock).toEqual(initial.stock);expect(beforeReload.movements).toEqual(initial.movements);
  await page.reload();await openA1(page);await expect(page.locator('#order-cart')).toContainText('大・烏龍茶割り');await expect(page.locator('[name=quantity]')).toHaveValue('');await expect(page.locator('[name=castIds][value=cast2]')).toBeChecked();
  await expect(page.getByRole('button',{name:'注文を確定',exact:true})).toBeDisabled();await page.locator('[name=quantity]').fill('3');await page.getByRole('button',{name:'下書き内容を確認済み'}).click();await page.getByRole('button',{name:'注文を確定',exact:true}).click();await expect(page.getByRole('dialog')).not.toBeVisible();

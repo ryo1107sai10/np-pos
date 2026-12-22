@@ -30,13 +30,18 @@
   color: var(--np-subtle,var(--muted)); font-size: 12px;
 }
 .np-checkout-total-meta:has(> :only-child[hidden]) { display: none; }
+.np-checkout-comparison { display: flex; justify-content: space-between; gap: 4px; margin: 0 0 -4px; color: var(--np-ink); font-size: 12px; font-weight: 670; }
+.np-checkout-comparison span { color: var(--np-subtle); font-weight: 500; }
 .np-checkout-methods { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; }
 .np-checkout-methods .btn {
-  display: grid; grid-template-columns: auto auto; place-content: center; justify-items: center; align-items: center; gap: 3px 4px;
-  min-width: 0; min-height: 55px; padding: 6px 4px; font-size: 12px;
+  display: grid; grid-template-columns: auto auto; justify-content: center; align-content: start; justify-items: center; align-items: center; gap: 3px 4px;
+  min-width: 0; min-height: 66px; padding: 7px 4px; font-size: 12px;
 }
 .np-checkout-methods .icon { width: 14px; height: 14px; }
-.np-checkout-methods strong { grid-column: 1 / -1; font-size: 14px; font-weight: 720; white-space: nowrap; }
+.np-checkout-methods :is(strong,small) { grid-column: 1 / -1; max-width: 100%; overflow-wrap: anywhere; text-align: center; }
+.np-checkout-methods strong { font-size: 14px; font-weight: 720; }
+.np-checkout-methods small { color: var(--np-subtle); font-size: 11px; line-height: 1.2; }
+.np-checkout-methods [aria-pressed="true"] small { color: currentColor; }
 .np-checkout-methods .btn[aria-pressed="true"] {
   color: var(--np-brand,var(--accent)); background: var(--np-brand-soft,var(--panel)); border-color: var(--np-brand,var(--accent));
 }
@@ -83,5 +88,5 @@
   :is(.np-checkout-dialog,.np-extension-dialog) .modal-body { padding: 10px; }
   :is(.np-checkout-dialog,.np-extension-dialog) .modal-foot { display: grid; grid-template-columns: auto minmax(0,1fr); padding-inline: 10px; }
   .np-checkout-dialog :is(input,select) { font-size: 16px; }
-  .np-checkout-methods strong { font-size: 13px; white-space: normal; overflow-wrap: anywhere; }
+  .np-checkout-methods strong { font-size: 13px; }
 }

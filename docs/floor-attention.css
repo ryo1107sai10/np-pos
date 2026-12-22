@@ -1,4 +1,5 @@
 @media screen {
+  .np-floor-main { min-width: 0; }
   .np-floor-attention {
     margin-block: 0 12px;
     padding: 8px;
@@ -41,16 +42,22 @@
   .np-floor-attention summary { display: flex; align-items: center; gap: 4px; width: fit-content; min-height: 44px; padding-inline: 7px; color: var(--np-brand); font-size: 12px; font-weight: 680; cursor: pointer; }
   .np-floor-attention details[open] summary .icon { transform: rotate(180deg); }
   .np-attention-empty { margin: 0; padding: 5px 3px 3px; color: var(--np-subtle); font-size: 12px; }
-  .np-detail-checkout-request { display: flex; align-items: center; gap: 6px; margin-block: 8px; padding: 7px; border: 1px solid var(--np-brand-line); border-radius: 8px; background: var(--np-brand-soft); color: var(--np-ink); font-size: 12px; }
 
   @media (min-width: 768px) {
+    .np-floor-main { container-type: inline-size; }
     .np-attention-list { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .np-attention-context strong { white-space: normal; overflow-wrap: anywhere; line-height: 1.15; }
     .np-floor-attention { padding: 10px; }
+    .workspace[data-page=floor] .detail {
+      position: sticky; top: 10px;
+    }
+    .np-attention-row { gap: 5px; padding-inline: 6px; }
+    .np-attention-symbol { width: 26px; height: 26px; }
   }
   @media (min-width: 768px) and (max-width: 1050px) {
     .workspace[data-page=floor] .floor-layout { display: grid; grid-template-columns: minmax(0,1fr) minmax(256px,34%); gap: 11px; }
     .workspace[data-page=floor] .detail {
-      display: flex; position: sticky; inset: auto; top: 10px; z-index: auto; width: auto;
+      display: flex; right: auto; bottom: auto; left: auto; z-index: auto; width: auto;
       overflow: hidden; box-shadow: var(--np-shadow);
     }
     .workspace[data-page=floor] .detail[data-ticket] { height: var(--detail-visible-height,440px); }
@@ -63,6 +70,26 @@
     .workspace[data-page=floor] .layout-tile .seat { padding-inline: 5px; gap: 3px; }
     .workspace[data-page=floor] .layout-tile .seat-top { flex-wrap: wrap; }
     .workspace[data-page=floor] .layout-tile .np-seat-next { display: none; }
+  }
+  @container (min-width: 880px) {
+    .np-attention-list { grid-template-columns: repeat(4,minmax(0,1fr)); }
+  }
+  @container (550px < width <= 680px) {
+    .np-floor-main .metric > div { width: 100%; }
+    .np-floor-main .metric-icon { position: absolute; inset-block-start: 10px; inset-inline-end: 10px; width: 24px; height: 24px; }
+    .np-floor-main .metric-title { display: flex; align-items: center; min-height: 24px; padding-inline-end: 24px; }
+  }
+  @container (max-width: 550px) {
+    .np-floor-main .metrics { grid-template-columns: repeat(2,minmax(0,1fr)); margin-bottom: 16px; }
+    .np-floor-main .metric:nth-child(2) { border-inline-end: 0; }
+    .np-floor-main .metric:nth-last-child(n+3) { border-block-end: 1px solid var(--np-divider); }
+  }
+  @container (max-width: 460px) {
+    .np-attention-row { grid-template-columns: minmax(0,1fr) auto; padding-inline: 8px; }
+    .np-attention-symbol, .np-attention-area { display: none; }
+  }
+  @container (max-width: 380px) {
+    .np-attention-list { grid-template-columns: minmax(0,1fr); }
   }
   @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
     .np-floor-attention { background: var(--np-surface); backdrop-filter: none; }
