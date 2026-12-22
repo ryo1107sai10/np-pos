@@ -20,7 +20,7 @@ import {stocktakeBasis,stocktakeApprovalEnabled,stocktakeEntries,stocktakeReques
 import {renderStocktakeApprovals} from './stocktake-approval-ui.mjs';
 import {individualCheckoutLimit,individualEqualShares,normalizeIndividualCheckout} from './individual-checkout.mjs';
 import {renderIndividualCheckoutControls,renderPersonSelector,readIndividualShares,individualDraftRequest,renderIndividualPreview,renderIndividualReceipt} from './individual-checkout-ui.mjs';
-import {renderCheckoutTotal,renderCheckoutMethodPicker,renderCheckoutCash} from './checkout-ui.mjs';
+import {paymentDifference,renderCheckoutBreakdown,renderCheckoutTotal,renderCheckoutMethodPicker,renderCheckoutCash,renderExtensionTotals} from './checkout-ui.mjs';
 import {terminalPaymentEnabled,openTerminalPlan,getTerminalPlan,terminalPlanReady,planPayments} from './terminal-payments.mjs';
 import {renderTerminalPlan,renderTerminalResult,renderTerminalSettings,renderTerminalReceipt} from './terminal-payment-ui.mjs';
 import {refundApprovalEnabled,refundApprovalEntry,approvalStatus,refundApprovalLabel} from './refund-approval.mjs';
@@ -615,29 +615,46 @@ function floorTableButton(tableId) {
   return [...app.querySelectorAll('.floor-content [data-action=table]')].find(button=>button.dataset.id===tableId);
 }
 
-function focusFloorTable(tableId) {
+function focusFloorTable(tableId,{scroll=true}={}) {
   const seat=floorTableButton(tableId);
   if(!seat)return;
-  seat.scrollIntoView({block:'nearest',inline:'nearest'});
+  if(scroll)seat.scrollIntoView({block:'nearest',inline:'nearest'});
   (seat.disabled?app.querySelector('#floor-title'):seat)?.focus({preventScroll:true});
 }
 
-function focusAttention(origin){
+function focusAttention(origin,{scroll=true}={}){
   if(!origin||origin.scope!==visitWorkspaceKey()||page!=='floor')return false;
   const entry=[...app.querySelectorAll('[data-action=floor-attention][data-id]')].find(el=>el.dataset.id===origin.ticketId);
   const details=entry?.closest('details');
   if(details)details.open=true;
   const control=entry??app.querySelector('#floor-attention-title');
   if(!control)return false;
-  control.focus();
+  control.focus({preventScroll:!scroll});
   return true;
+}
+
+function captureFloorPosition(){
+  if(page!=='floor')return null;
+  const plan=app.querySelector('.floor-content .layout-stage-scroll');
+  return {tableId:selected,scope:visitWorkspaceKey(),view:floorView,area:floorView==='plan'?planArea:area,
+    x:window.scrollX,y:window.scrollY,planX:plan?.scrollLeft,planY:plan?.scrollTop};
+}
+
+function restoreFloorPosition(position){
+  if(!position||page!=='floor'||position.scope!==visitWorkspaceKey()||position.tableId!==selected
+    ||position.view!==floorView||position.area!==(floorView==='plan'?planArea:area))return;
+  const plan=app.querySelector('.floor-content .layout-stage-scroll');
+  if(plan&&position.planX!==undefined)plan.scrollTo(position.planX,position.planY);
+  window.scrollTo(position.x,position.y);
 }
 
 function closeFloorDetail(){
   const origin=attentionReturn;
+  const position=captureFloorPosition();
   attentionReturn=null;mobileDetails=false;
   render();
-  if(floorDetailIsOverlay()&&!focusAttention(origin))focusFloorTable(selected);
+  if(floorDetailIsOverlay()&&!focusAttention(origin,{scroll:false}))focusFloorTable(selected,{scroll:false});
+  restoreFloorPosition(position);
 }
 
 function visitHeader(origin,ticket) {
@@ -1561,14 +1578,15 @@ function renderDetail(notices, now, lookup, amountBreakdownOpen) {
       + (extensionPlans().length ? button('延長','extend',{glyph:'clock',id:ticket.id}) : '')
       + button(openTerminalPlan(state,ticket.id)?'端末決済結果を確認':'会計へ進む',checkoutAction,{glyph:'arrow-right',tone:'primary',id:ticket.id,cls:'btn-block',disabled:Boolean(requested)||checkoutAction==='auto-extension-checkout'&&pendingVisitAutoExtensionTicket===ticket.id});
   const balance=visitBalance(ticket,q,settled?null:openTerminalPlan(state,ticket.id));
-  const detailDock = primaryActions ? `<div class="detail-dock" role="group" aria-label="主要操作">
+  const detailDock = `<div class="detail-dock" role="group" aria-label="${primaryActions?'主要操作':'伝票の金額'}">
     <div class="detail-dock-total">${visitAmount(balance.label,balance.amount,yen,{attr:'data-visit-detail-amount'})}</div>
-    <div class="detail-actions">${primaryActions}</div></div>` : '';
+    ${primaryActions?`<div class="detail-actions">${primaryActions}</div>`:''}</div>`;
   return `<aside class="detail ${mobileDetails ? 'mobile-visible' : ''}" aria-label="伝票詳細" data-ticket="${escape(ticket.id)}" tabindex="-1">
     <div class="detail-head"><h2>${icon('ticket',17)}伝票詳細</h2><span class="detail-number">No. ${ticket.number}</span>
       ${button('その他','ticket-more',{glyph:'more',tone:'quiet',cls:'ticket-more-trigger',id:ticket.id,data:'aria-label="伝票のその他" aria-haspopup="dialog"'})}${detailClose}</div>
-    <div class="detail-inner"><div class="detail-title"><h3>${escape(tableName(selected))}</h3>${pill(status)}</div>
-    <div class="detail-meta"><span>${icon('users',13)}${ticket.guests}名${customerName ? ` · ${escape(customerName)}` : ''}</span><span>${settled ? `${icon('check',13)}退店待ち` : `${icon('clock',13)}<time data-ends="${ticket.endsAt}">${visitCountdown(ticket.endsAt,now)}</time>`}</span></div>
+    <div class="np-ticket-fixed"><div class="detail-title"><h3>${escape(tableName(selected))}</h3>${pill(status)}</div>
+    <div class="detail-meta"><span>${icon('users',13)}${ticket.guests}名${customerName ? ` · ${escape(customerName)}` : ''}</span><span>${settled ? `${icon('check',13)}退店待ち` : `${icon('clock',13)}<time data-ends="${ticket.endsAt}">${visitCountdown(ticket.endsAt,now)}</time>`}</span></div></div>
+    <div class="detail-inner">
     ${renderVisitFeedback(activeVisitFeedback(ticket.id))}
     ${checkoutRequested?`<p class="np-detail-checkout-request">${icon('bell',15)}会計依頼 · ${dateTime.format(ticket.checkoutRequestedAt)}</p>`:''}
     ${ticket.note ? `<p class="ticket-operation-note">${escape(ticket.note)}</p>` : ''}
@@ -3004,7 +3022,9 @@ function openDialog(type, data = {}) {
   if (!dialog.open) priorFocus = document.activeElement;
   const visitReturn=page==='floor'&&['order','settle','depart','extend','extend-overdue'].includes(type)?visitOrigin(data.ticketId)
     : type==='seat'&&page==='floor'&&data.tableId?{tableId:data.tableId,scope:visitWorkspaceKey()}:null;
-  modal = {type,storeId:cloudState.store?.id,revision:cloudState.revision,...data,visitReturn};
+  const floorPosition=(dialog.open&&data.ticketId&&modal?.ticketId===data.ticketId&&modal.floorPosition)
+    || (visitReturn&&['order','settle'].includes(type)?captureFloorPosition():null);
+  modal = {type,storeId:cloudState.store?.id,revision:cloudState.revision,...data,visitReturn,floorPosition};
   paintDialog();
   if (!dialog.open) dialog.showModal();
 }
@@ -3047,9 +3067,9 @@ async function openScopedCustomerDialog(type,customerId,data={}){
   finally{active.customerLoading=false;if(modal===active&&dialog.open)paintDialog();}
 }
 
-function present(title, body, primary, { submit = true, style = '', footerLeading,headingContext } = {}) {
+function present(title, body, primary, { submit = true, style = '', footerLeading,headingContext, fixedSummary='' } = {}) {
   dialog.className = `modal ${style}`;
-  dialog.innerHTML = `<form id="dialog-form"><header class="modal-head">${headingContext?`<div class="np-visit-modal-title"><h2 id="dialog-title">${title}</h2>${headingContext}</div>`:`<h2 id="dialog-title">${title}</h2>`}<button type="button" class="icon-btn" data-action="dismiss" aria-label="閉じる">${icon('x',19)}</button></header><div class="modal-body">${body}<p class="form-error" role="alert" hidden></p></div>${primary ? `<footer class="modal-foot">${footerLeading??button('キャンセル','dismiss',{tone:'quiet'})}${submit ? `<button type="submit" class="btn btn-primary" id="submit-dialog">${primary}</button>` : ''}</footer>` : ''}</form>`;
+  dialog.innerHTML = `<form id="dialog-form"><header class="modal-head">${headingContext?`<div class="np-visit-modal-title"><h2 id="dialog-title">${title}</h2>${headingContext}</div>`:`<h2 id="dialog-title">${title}</h2>`}<button type="button" class="icon-btn" data-action="dismiss" aria-label="閉じる">${icon('x',19)}</button></header>${fixedSummary?`<div class="np-visit-fixed-summary">${fixedSummary}</div>`:''}<div class="modal-body">${body}<p class="form-error" role="alert" hidden></p></div>${primary ? `<footer class="modal-foot">${footerLeading??button('キャンセル','dismiss',{tone:'quiet'})}${submit ? `<button type="submit" class="btn btn-primary" id="submit-dialog">${primary}</button>` : ''}</footer>` : ''}</form>`;
 }
 
 async function loadArchiveHistory(query={}, {trail=[]}={}){
@@ -4494,50 +4514,42 @@ function paintDialog(layoutFileInput) {
       updateOrderDraftBanner();
       return;
     }
-    case 'extend': {
-      const context=visitHeader(modal.visitReturn,ticket);
-      const activePlanId = modal.extensionId ?? extensionPlans()[0]?.id;
-      const options = extensionPlans().map((plan, index)=> {
-        const next = apply(state,{type:'extend',ticketId:id,menuId:plan.id});
-        const final = quote(next,id);
-        const newTicket = next.tickets.find((current)=>current.id===id);
-        return `<label class="extend-option"><input type="radio" name="extensionId" value="${escape(plan.id)}" ${(modal.extensionId ? modal.extensionId === plan.id : index === 0) ? 'checked' : ''}><span><strong>${escape(plan.name)}</strong><small>${plan.duration}分 · 終了予定 ${dateTime.format(newTicket.endsAt)}</small></span><span><strong class="money">+${yen(final.total-q.total)}</strong><small>延長後 ${yen(final.total)}</small></span></label>`;
-      }).join('');
-      present('セットを延長',`${context?'':headline}<p class="form-copy">人数、指名料、サービス料・税を含めた追加額です。</p><fieldset class="choices extend-choices"><legend class="sr-only">延長時間</legend>${options}</fieldset>
-        <div id="extension-mix">${renderExtensionMix(ticket,activePlanId,modal.extensionMix)}</div>
-        <div class="ops-actions">${button('延長見積書','extension-quote',{glyph:'printer'})}</div>`,'延長を確定',
-        {headingContext:context,footerLeading:context?button('伝票に戻る','dismiss',{glyph:'arrow-left',tone:'quiet'}):undefined});
+    case 'extend':
+    case 'extend-overdue': {
+      const overdue=modal.type==='extend-overdue',now=Date.now();
+      const context=visitHeader(modal.visitReturn??visitOrigin(ticket.id),ticket);
+      const options=extensionPlans().flatMap(plan=>{
+        const count=overdue?getOverdueExtensionCount(ticket,plan,now):1;
+        if(count<1||count>maxOverdueExtensionCount)return [];
+        const command={type:overdue?'extendOverdue':'extend',ticketId:id,menuId:plan.id,...(overdue&&{expectedCount:count})};
+        try{
+          const preview=apply(state,command,now);
+          return [{plan,count,endsAt:preview.tickets.find(row=>row.id===id).endsAt,total:quote(preview,id).total}];
+        }catch{return [];}
+      });
+      const planId=options.some(({plan})=>plan.id===modal.extensionId)?modal.extensionId:options[0]?.plan.id;
+      modal.extensionBeforeTotal=q.total;
+      modal.extensionTotalsByPlan=new Map(options.map(({plan,total})=>[plan.id,total]));
+      if(overdue)modal.overdueExtensionCounts=new Map(options.map(({plan,count})=>[plan.id,count]));
+      const choices=options.map(({plan,count,endsAt,total})=>
+        `<label class="extend-option"><input type="radio" name="extensionId" value="${escape(plan.id)}"${plan.id===planId?' checked':''}>
+          <span><strong>${escape(plan.name)}</strong><small>${plan.duration}分${overdue?` × ${count}回`:''} · 終了予定 ${dateTime.format(endsAt)}</small></span>
+          <span><strong class="money">${paymentDifference(total-q.total,yen)}</strong><small>延長後 ${yen(total)}</small></span></label>`).join('');
+      const hint=overdue?`終了予定 ${dateTime.format(ticket.endsAt)} からの超過分を、プランの時間単位で切り上げます。`
+        :'追加額には人数分の料金、指名料、サービス料・税が含まれます。';
+      const body=choices?`<fieldset class="choices extend-choices"><legend class="sr-only">延長プラン</legend>${choices}</fieldset>
+        <p class="form-copy">${hint}</p><div id="extension-mix">${renderExtensionMix(ticket,planId,modal.extensionMix)}</div>
+        ${overdue?'':`<div class="ops-actions">${button('延長見積書','extension-quote',{glyph:'printer'})}</div>`}`
+        :'<p class="form-copy">現在適用できる延長プランがありません。伝票や終了時刻を確認してください。</p>';
+      present(overdue?'超過分を一括延長':'セットを延長',body,planId?(overdue?'一括延長を確定':'延長を確定'):null,
+        {style:'np-extension-dialog',headingContext:context,fixedSummary:renderExtensionTotals(q.total,yen),
+          footerLeading:modal.visitReturn?button('伝票に戻る','dismiss',{glyph:'arrow-left',tone:'quiet'}):undefined});
       updateExtensionMixPreview();
       return;
     }
     case 'seat-history': {
       const history = ticket.tableHistory ?? [];
       present('使用卓の履歴', `${headline}${history.length ? `<ol class="seat-history">${history.map((entry) => `<li><span class="metric-icon">${icon('table',17)}</span><div><strong>${escape(tableName(entry.tableId))}</strong><p>${dateTime.format(entry.attachedAt)} 〜 ${entry.releasedAt ? dateTime.format(entry.releasedAt) : '使用中'} · JST</p></div></li>`).join('')}</ol>` : '<p class="form-copy">この伝票の使用卓履歴はありません。</p>'}`, null);
-      return;
-    }
-    case 'extend-overdue': {
-      const now = Date.now();
-      const options = extensionPlans().flatMap((plan) => {
-        const count = getOverdueExtensionCount(ticket,plan,now);
-        if (count < 1 || count > maxOverdueExtensionCount) return [];
-        try {
-          const preview = apply(state,{type:'extendOverdue',ticketId:id,menuId:plan.id,expectedCount:count},now);
-          const newTicket = preview.tickets.find((entry) => entry.id === id);
-          return [{plan,count,endsAt:newTicket.endsAt,total:quote(preview,id).total}];
-        } catch {
-          return [];
-        }
-      });
-      modal.overdueExtensionCounts = new Map(options.map(({plan,count}) => [plan.id,count]));
-      const choices = options.map(({plan,count,endsAt,total},index) =>
-        `<label class="extend-option"><input type="radio" name="extensionId" value="${escape(plan.id)}"${index === 0 ? ' checked' : ''}>
-          <span><strong>${escape(plan.name)}</strong><small>${plan.duration}分 × ${count}回 · 終了予定 ${dateTime.format(endsAt)}</small></span>
-          <span><strong class="money">+${yen(total-q.total)}</strong><small>延長後 ${yen(total)}</small></span></label>`).join('');
-      const body = choices
-        ? `<p class="form-copy">終了予定 ${dateTime.format(ticket.endsAt)} から現在までの超過分を、選んだプランの時間単位で切り上げて登録します。</p><fieldset class="choices extend-choices"><legend class="sr-only">一括延長プラン</legend>${choices}</fieldset>
-          <div id="extension-mix">${renderExtensionMix(ticket,options[0].plan.id)}</div>`
-        : '<p class="form-copy">一括延長できるプランがありません。超過時間と延長プランを確認してください。</p>';
-      present('超過分を一括延長',headline + body,choices ? '一括延長を確定' : null);
       return;
     }
     case 'deposit':
@@ -4606,16 +4618,15 @@ function paintDialog(layoutFileInput) {
       if(ticket?.status!=='open'||ticket.discountRequest){
         present('お会計','<p class="form-copy">伝票が更新されました。会計を開き直してください。</p>',null,{style:'np-checkout-dialog'});return;
       }
-      const headingContext=visitHeader(modal.visitReturn,ticket);
-      const context=headingContext?'':`<span class="np-checkout-context">${escape(titles(ticket))} · ${ticket.guests}名${customerName?` · ${escape(customerName)}`:''}</span>`;
-      const back=headingContext?button('伝票に戻る','dismiss',{glyph:'arrow-left',tone:'quiet'}):undefined;
+      const headingContext=visitHeader(modal.visitReturn??visitOrigin(ticket.id),ticket);
+      const back=modal.visitReturn?button('伝票に戻る','dismiss',{glyph:'arrow-left',tone:'quiet'}):undefined;
       const plan=openTerminalPlan(state,id);
       if(plan){
         const ready=terminalPlanReady(plan);
-        present('お会計・端末決済確認',renderCheckoutTotal({due:plan.due,fee:plan.fee,deposit:q.deposit,context},yen)
-          +(ready&&getCashPaymentAmount(planPayments(plan))>0?renderCheckoutCash(modal.cashReceived,{escape,button}):'')
+        present('お会計・端末決済確認',(ready&&getCashPaymentAmount(planPayments(plan))>0?renderCheckoutCash(modal.cashReceived,{escape,button}):'')
           +renderTerminalPlan(plan,{escape,yen,button,isAdmin:currentRole()==='admin'}),
-        ready?'会計を確定':null,{style:'individual-checkout-dialog np-checkout-dialog',headingContext,footerLeading:back});
+        ready?'会計を確定':null,{style:'individual-checkout-dialog np-checkout-dialog',headingContext,footerLeading:back,
+          fixedSummary:renderCheckoutTotal({due:plan.due,fee:plan.fee,deposit:q.deposit},yen)});
         updatePaymentNote();
         return;
       }
@@ -4627,15 +4638,16 @@ function paintDialog(layoutFileInput) {
           ${modal.individualCheckout?'':button('支払いを1件に戻す','checkout-simple',{tone:'quiet'})}</div></section>`
         :renderCheckoutMethodPicker(modal.payments[0].method,{button})
           +`<div id="payment-rows">${renderPayment(modal.payments[0],0,true)}</div>`}
-        ${renderCheckoutCash(modal.cashReceived,{escape,button})}
-        <div id="payment-note" class="result-bar" aria-live="polite" hidden></div>
         <div id="card-fee-preview" class="card-fee-preview" aria-live="polite" hidden></div>
+        <div id="payment-note" class="result-bar" aria-live="polite" hidden></div>
+        ${renderCheckoutCash(modal.cashReceived,{escape,button})}
         <p class="np-checkout-helper" data-checkout-terminal-note hidden></p>`
         :'<p class="np-checkout-helper">追加のお支払いはありません。会計を確定できます。</p>';
-      present('お会計',renderCheckoutTotal({due:q.remaining,deposit:q.deposit,context},yen)+paymentRows
+      present('お会計',paymentRows
         +`<details class="np-checkout-details"><summary>金額の内訳${icon('chevron-down',16)}</summary>${totalRows(q,{large:true,balanceLabel:'今回のお支払い額（加算前）'})}</details>`
         +(isVisitAutoExtensionPaused(ticket)?renderVisitAutoExtensionPaused({icon}):'')+renderCheckoutOther(ticket,q),
-      '会計を確定',{style:'individual-checkout-dialog np-checkout-dialog',headingContext,footerLeading:back});
+      '会計を確定',{style:'individual-checkout-dialog np-checkout-dialog',headingContext,footerLeading:back,
+        fixedSummary:renderCheckoutTotal({due:q.remaining,deposit:q.deposit},yen)});
       updatePaymentNote();
       return;
     }
@@ -4981,7 +4993,7 @@ function renderExtensionMix(ticket, menuId, preset) {
       <div class="form-grid">${plans.map(({id,name,price}) => label(escape(name),
         `<input name="extensionPlanQuantity" data-plan-id="${escape(id)}" value="${value(id)}" type="number" min="0" max="${ticket.guests}" step="1" inputmode="numeric">`,
         `${yen(price)} / 人`)).join('')}</div>
-      <div class="result-bar" data-extension-mix-preview aria-live="polite"></div>
+      <p class="field-help" data-extension-mix-preview aria-live="polite" hidden></p>
     </fieldset>`;
 }
 
@@ -5003,23 +5015,29 @@ function extensionCommand(form) {
 }
 
 function updateExtensionMixPreview() {
+  const totalOutput=dialog.querySelector('[data-extension-after]');
+  if(!totalOutput)return;
+  const difference=dialog.querySelector('[data-extension-difference]');
+  const option=dialog.querySelector('[name=extensionId]:checked');
   const fields = dialog.querySelector('[data-extension-allocations]');
-  if (!fields) return;
-  const enabled = dialog.querySelector('[name=splitExtension]').checked;
-  fields.disabled = fields.hidden = !enabled;
+  const enabled=Boolean(dialog.querySelector('[name=splitExtension]')?.checked);
+  const error=fields?.querySelector('[data-extension-mix-preview]');
+  if(fields)fields.disabled=fields.hidden=!enabled;
+  if(error)error.hidden=true;
   modal.expectedMixTotal = undefined;
-  if (!enabled) return;
-  const output = fields.querySelector('[data-extension-mix-preview]');
-  try {
-    const command = extensionCommand(dialog.querySelector('form'));
-    const current = quote(state,modal.ticketId);
-    const preview = apply(state,command,Date.now());
-    const total = quote(preview,modal.ticketId).total;
-    modal.expectedMixTotal = total;
-    output.textContent = `追加 ${yen(total - current.total)} ／ 延長後 ${yen(total)}`;
-  } catch (error) {
-    output.textContent = error.message;
+  let total=modal.extensionTotalsByPlan.get(option?.value);
+  if(enabled){
+    try{
+      const preview=apply(state,extensionCommand(dialog.querySelector('form')),Date.now());
+      total=modal.expectedMixTotal=quote(preview,modal.ticketId).total;
+    }catch(err){
+      total=undefined;
+      error.textContent=err.message;
+      error.hidden=false;
+    }
   }
+  totalOutput.textContent=total===undefined?'—':yen(total);
+  difference.textContent=total===undefined?'—':paymentDifference(total-modal.extensionBeforeTotal,yen);
 }
 
 function renderExtensionQuoteOptions(options) {
@@ -6071,6 +6089,30 @@ function updateCheckoutCash(amount){
   return empty||valid&&!shortage;
 }
 
+function updateCheckoutAlternatives(payment,due){
+  const controls=dialog.querySelectorAll('[data-action=checkout-method]');
+  if(!controls.length)return;
+  const terms=modal.methodTerms??={};
+  const {method,brandId,waiveFee}=payment;
+  terms[method]={brandId,waiveFee};
+  modal.payments=[payment];
+  for(const control of controls){
+    const choice=control.dataset.id,amount=control.querySelector('[data-method-total]');
+    const description=dialog.querySelector(`[data-method-description="${choice}"]`);
+    control.setAttribute('aria-pressed',String(choice===method));
+    try{
+      const fee=getSettlementPaymentFees(state,[{method:choice,amount:due,...terms[choice]}]).total;
+      const text=yen(due+fee);
+      const accessibleText=`お支払い ${text}、現金との差額 ${paymentDifference(fee,yen)}`;
+      if(amount.textContent!==text)amount.textContent=text;
+      if(description.textContent!==accessibleText)description.textContent=accessibleText;
+    }catch{
+      amount.textContent='—';
+      description.textContent='決済条件を確認してください。';
+    }
+  }
+}
+
 function updatePaymentNote() {
   if(modal?.type!=='settle')return;
   const checkoutButton=dialog.querySelector('#submit-dialog');
@@ -6095,9 +6137,7 @@ function updatePaymentNote() {
   const terminalNote=dialog.querySelector('[data-checkout-terminal-note]');
   terminalNote.hidden=external.length===0;
   terminalNote.textContent=useTerminal?'外部端末を操作する前に、決済結果の確認へ進みます。':'外部端末での決済を確認してから会計を確定してください。';
-  for(const control of dialog.querySelectorAll('[data-action=checkout-method]')){
-    control.setAttribute('aria-pressed',String(control.dataset.id===payments[0]?.method));
-  }
+  updateCheckoutAlternatives(payments[0],due);
   const cardPreview=dialog.querySelector('#card-fee-preview');
   const total=dialog.querySelector('[data-checkout-total]'),feeLabel=dialog.querySelector('[data-checkout-fee]');
   let breakdown;
@@ -6110,15 +6150,17 @@ function updatePaymentNote() {
     checkoutButton.disabled=true;
     return;
   }
-  const {metadata,fees,total:fee}=breakdown;
+  const {fees,total:fee}=breakdown;
   const totalLabel=yen(due+fee);
   if(total.textContent!==totalLabel)total.textContent=totalLabel;
   feeLabel.hidden=fee<=0;
   feeLabel.textContent=`決済加算 ${yen(fee)} 込み`;
-  cardPreview.hidden=fee<=0&&!(external.length&&payments.length>1);
-  cardPreview.innerHTML=cardPreview.hidden?'':`<dl>${payments.map(({method,amount},index)=>['card','qr'].includes(method)&&amount>0
-    ? `<div><dt>${escape(metadata[index].brandName||tenderMethods[method])}端末の決済額${external.length>1?`（${index+1}行目）`:''}</dt>
-      <dd${method==='card'?' data-card-charge':''}>${yen(amount+fees[index])}</dd></div>`:'').join('')}</dl>`;
+  cardPreview.hidden=false;
+  const breakdownHtml=renderCheckoutBreakdown(due,payments,breakdown,{escape,yen},{single:!modal.splitPayments&&!modal.individualCheckout});
+  if(!cardPreview.firstElementChild||modal.checkoutBreakdown!==breakdownHtml){
+    cardPreview.innerHTML=breakdownHtml;
+    modal.checkoutBreakdown=breakdownHtml;
+  }
   const individualPreview=dialog.querySelector('[data-individual-preview]');
   let validIndividual=true;
   if(individualPreview&&modal.individualCheckout){
@@ -7653,7 +7695,7 @@ function clickAction(target) {
     }
     revealVisitTable(id,ticket,{detail:true});
     render({preserveFocus:true});
-    if (floorDetailIsOverlay()) app.querySelector('.detail-mobile-close')?.focus();
+    if (floorDetailIsOverlay()) app.querySelector('.detail-mobile-close')?.focus({preventScroll:true});
     if(ticket.npTargetStub)void focusActiveTicket(ticket.id);
     return;
   }
@@ -7863,7 +7905,7 @@ function clickAction(target) {
   if(action==='checkout-method'&&modal?.type==='settle'&&!modal.splitPayments&&!modal.individualCheckout&&Object.hasOwn(tenderMethods,id)){
     const row=dialog.querySelector('.np-checkout-one-payment');
     if(!row||row.querySelector('[name=paymentMethod]').value===id)return;
-    const payment={method:id,amount:quote(state,modal.ticketId).remaining};
+    const payment={method:id,amount:quote(state,modal.ticketId).remaining,...modal.methodTerms?.[id]};
     modal.payments=[payment];
     row.outerHTML=renderPayment(payment,0,true);
     updatePaymentNote();return;
@@ -9186,7 +9228,7 @@ dialog.addEventListener('change', (event) => {
   if (['extend','extend-overdue'].includes(modal?.type) && event.target.name === 'extensionId') {
     const ticket = state.tickets.find(({id}) => id === modal.ticketId);
     dialog.querySelector('#extension-mix').innerHTML = renderExtensionMix(ticket,event.target.value);
-    modal.expectedMixTotal = undefined;
+    updateExtensionMixPreview();
   }
   if (['extend','extend-overdue'].includes(modal?.type) && event.target.name === 'splitExtension') updateExtensionMixPreview();
   if (modal?.type === 'attendance-editor' && event.target.name === 'attendanceClass') {
@@ -9466,7 +9508,7 @@ dialog.addEventListener('close',()=> {
     const wasOrder=modal?.type==='order';
     const wasCheckout=modal?.type==='settle';
     const registerClosed=modal?.registerClosed;
-    const visitReturn=modal?.visitReturn,result=modal?.visitResult;
+    const visitReturn=modal?.visitReturn,result=modal?.visitResult,floorPosition=modal?.floorPosition;
     modal=null;
     const restored=!result&&!demoPractice&&visitReturn?.ticketId&&restoreVisit(visitReturn);
     if((wasOrder||restored)&&!isDeviceLocked())render({preserveFocus:true});
@@ -9492,6 +9534,7 @@ dialog.addEventListener('close',()=> {
       const depart = wasCheckout && panel?.querySelector('.detail-dock [data-action="depart"]');
       (equivalent||depart||panel?.querySelector('.detail-mobile-close')||app.querySelector('#workspace'))?.focus({preventScroll:true});
     }else app.querySelector('#workspace')?.focus({preventScroll:true});
+    restoreFloorPosition(floorPosition);
     priorFocus=null;
   }
 });

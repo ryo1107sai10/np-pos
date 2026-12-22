@@ -40,10 +40,19 @@ export function createFloorAttentionDemo(now=Date.now()){
     step({type:'seat',tableIds:table.id===link?[link,tables[1].id]:[table.id],guests:index%3+1,setId:'set60'},minutesAgo);
   }
   const ticketAt=index=>state.tickets.find(ticket=>ticket.tableIds.includes(tables[index].id));
+  step({type:'order',ticketId:ticketAt(21).id,items:[
+    {menuId:'nomination',quantity:1,castIds:['cast1']},
+    {menuId:'champagne',quantity:1,castIds:['cast1']},
+    ...['highball','oolong','nuts','beer','fruits','highball','beer','oolong','highball'].map(menuId=>({menuId,quantity:1})),
+  ]},12);
   step({type:'setCheckoutRequest',ticketId:ticketAt(11).id,requested:true},9);
   step({type:'settle',ticketId:ticketAt(6).id,payments:[{method:'cash',amount:quote(state,ticketAt(6).id).remaining}]},8);
+  step({type:'deposit',ticketId:ticketAt(21).id,amount:2000,method:'cash'},7);
   step({type:'setCheckoutRequest',ticketId:ticketAt(21).id,requested:true},6);
   step({type:'settle',ticketId:ticketAt(27).id,payments:[{method:'card',amount:quote(state,ticketAt(27).id).remaining}]},5);
+  step({type:'saveCardFeeSettings',settings:{enabled:true,rateBps:750,brands:[
+    {id:'ab11cf00-21a6-4c5a-8dd6-08bea7c22056',method:'qr',name:'デモQR',rateBps:300,enabled:true},
+  ]}},4);
   return state;
 }
 
