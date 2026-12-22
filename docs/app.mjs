@@ -117,7 +117,7 @@ import { attendanceTimeUnits, getAttendanceTimeUnit, getRegisterSettings, operat
 import { filterPayrollNames, workOptions } from './work-pay-ui.mjs';
 import { getAttendanceBatchRows, readAttendanceBatch, readAttendanceTime, renderAttendanceBatchRows } from './attendance-batch-ui.mjs';
 import { renderCloseReview } from './close-review.mjs';
-import { registerAmount, registerBlockers, registerHistoryLimit, renderRegisterBalances, renderRegisterHistoryRow, renderRegisterWorkspace } from './register-workspace.mjs';
+import { registerAmount, registerBlockers, registerDifferenceStatus, registerHistoryLimit, renderRegisterBalances, renderRegisterHistoryRow, renderRegisterWorkspace } from './register-workspace.mjs';
 import { renderWorkspaceMenu } from './workspace-menu.mjs';
 import { renderSettingsWorkspace, storeSettingEntries } from './settings-workspace.mjs';
 import { canEditStoreMember, renderRoleMembers, renderRoleMemberForm, renderRolePermissionPreview } from './role-members.mjs';
@@ -4867,6 +4867,7 @@ function paintDialog(layoutFileInput) {
       present('レジ締め',renderRegisterClose(totals) + offlineNote + review,offline ? '閉店の送信待ちを保存' : '閉店を確定',
         {style:'ops-modal cash-dialog np-register-dialog np-register-close-dialog',
           headingContext:`<div class="np-visit-header"><span>営業日 <time datetime="${date}">${date}</time></span></div>`,
+          fixedSummary:renderRegisterBalances({expectedCash:totals.expectedCash},{yen},{live:true}),
           footerLeading:page==='reports'?button('日報に戻る','dismiss',{tone:'quiet',glyph:'arrow-left'}):undefined});
       updateCashCloseDifference(dialog.querySelector('[name=actualCash]'));
       return;
@@ -4901,8 +4902,11 @@ function paintDialog(layoutFileInput) {
       const record=modal.scopedCloseHeader?permittedAction('archive-register-correct')&&scopedRegisterRecord(cloudState.liveScope,state,modal.scopedCloseHeader,cloudState.historyRevision):state.closedDays.find(({date})=>date===modal.closeDate);
       if(!record||record.date!==modal.closeDate||modal.scopedCloseHeader&&modal.scopedCloseHistoryRevision!==cloudState.historyRevision){present('閉店時の実残高を訂正','<p class="notice">締め済みレジの情報が更新されています。履歴を開き直してください。</p>',null,{style:'ops-modal cash-dialog'});return;}
       modal.expectedCash = record.expectedCash;
+      const date=escape(record.date);
       present('閉店時の実残高を訂正',renderRegisterClose({expectedCash:record.expectedCash},record),'訂正を保存',
-        {style:'ops-modal cash-dialog np-register-dialog'});
+        {style:'ops-modal cash-dialog np-register-dialog',
+          headingContext:`<div class="np-visit-header"><span>営業日 <time datetime="${date}">${date}</time></span></div>`,
+          fixedSummary:renderRegisterBalances(record,{yen},{live:true})});
       if (record.cashDenominations) {
         dialog.querySelector('[name=countByDenomination]').checked = true;
         updateCashDenominations();
@@ -5321,13 +5325,10 @@ function renderRegisterClose(totals, archived) {
     ['その他の現金入金',totals.cashIn + totals.recoveries.cash],
     ['出金・経費',-totals.cashOut],
   ];
-  const date = archived?.date ?? state.day.date;
   const breakdown = rows.length ? cashDisclosure('register-breakdown','理論残高の内訳',
     `<dl class="cash-close-breakdown">${rows.map(([name,amount]) => `<div><dt>${name}</dt><dd>${registerAmount(amount,yen)}</dd></div>`).join('')}</dl>`,{icon}) : '';
-  return `${archived?`<p class="np-register-note">営業日 <time datetime="${escape(date)}">${escape(date)}</time></p>`:''}
-    ${renderRegisterBalances({...archived,expectedCash:totals.expectedCash},{yen},{live:true})}
-    <div class="np-register-cash-entry">${label('実際のレジ残高（円）',`<input name="actualCash" type="number" min="0" max="${cashEntryMaximum}" step="1" value="${archived?.actualCash ?? ''}" required inputmode="numeric" autocomplete="off" placeholder="数えた現金を入力"${archived?'':' autofocus'}>`)}</div>
-    <label class="inline-check"><input name="countByDenomination" type="checkbox" aria-controls="cash-denominations">金種別に数える</label>
+  return `<div class="np-register-cash-entry">${label('実際のレジ残高（円）',`<input name="actualCash" type="number" min="0" max="${cashEntryMaximum}" step="1" value="${archived?.actualCash ?? ''}" required inputmode="numeric" autocomplete="off" placeholder="数えた現金を入力"${archived?'':' autofocus'}>`)}</div>
+    <label class="inline-check np-register-denomination-choice"><input name="countByDenomination" type="checkbox" aria-controls="cash-denominations">金種別に数える</label>
     <div id="cash-denominations" class="cash-denominations" hidden>${cashDenominations.map((denomination) =>
       label(`${yen(denomination)}の枚数`,`<input data-cash-denomination="${denomination}" type="number" min="0" max="${Math.floor(cashEntryMaximum / denomination)}" step="1" inputmode="numeric" value="${archived?.cashDenominations?.[denomination] ?? ''}" placeholder="0" disabled>`)).join('')}</div>
     <details class="np-cash-options" data-register-reason${archived?' open data-required':''}>
@@ -5368,14 +5369,18 @@ function updateCashCloseDifference(input) {
   const hasVariance = difference !== null && difference !== 0;
   variance.classList.toggle('np-register-variance',hasVariance);
   variance.classList.toggle('np-register-match',difference===0);
+  const differenceLabel=variance.querySelector('[data-register-variance-label]');
+  const {label:status}=registerDifferenceStatus(difference);
+  if(differenceLabel.textContent!==status)differenceLabel.textContent=status;
   const reason = dialog.querySelector('[data-register-reason]');
   const requiresReason = modal.type === 'correct-register-count' || hasVariance;
+  const wasRequired=reason.hasAttribute('data-required');
   reason.toggleAttribute('data-required',requiresReason);
   if (requiresReason) reason.open = true;
   const field = reason.querySelector('[name=reason]');
   field.required = requiresReason;
   if (modal.type === 'close') reason.querySelector('.field > span').textContent = hasVariance?'差額の理由（必須）':'締めメモ';
-  if (!requiresReason && !field.value.trim()) reason.open = false;
+  if (wasRequired && !requiresReason && !field.value.trim()) reason.open = false;
 }
 
 function renderProducts() {
@@ -7720,7 +7725,11 @@ function clickAction(target) {
     openDialog(action,{cashKind:Object.hasOwn(cashMovementKinds,kind)?kind:undefined});
     return;
   }
-  if (['demo','open','seat','close'].includes(action)) {openDialog(action); return;}
+  if (['demo','open','seat','close'].includes(action)) {
+    if(action==='close')target.focus({preventScroll:true});
+    openDialog(action);
+    return;
+  }
   if (['demo-start','demo-live','demo-visit','demo-floor-attention','demo-cash','demo-register','demo-report-close','demo-audit','demo-roles','demo-reports','demo-commission','demo-analytics','demo-alerts','demo-billing','demo-payroll','demo-help-pay','demo-payroll-carry','demo-payroll-carry-advanced','demo-labor','demo-shifts','demo-bookings','demo-rotation','demo-cast-duty','demo-customer-notices','demo-bottles','demo-customer-insights'].includes(action)) {
     const fromOpening = action === 'demo-start';
     const visitSample=action==='demo-visit';
