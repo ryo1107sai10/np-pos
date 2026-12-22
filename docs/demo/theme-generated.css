@@ -357,9 +357,14 @@
   :where(html[data-theme="dark"]) .np-register-overview header span, :where(html[data-theme="dark"]) .np-register-history header span, :where(html[data-theme="dark"]) .np-register-day header span, :where(html[data-theme="dark"]) .np-register-note { color: var(--np-subtle,var(--lr-muted)); }
   :where(html[data-theme="dark"]) .np-register-balances > div, :where(html[data-theme="dark"]) .np-register-day { background: var(--np-surface,var(--lr-surface)); }
   :where(html[data-theme="dark"]) .np-register-balances dt { color: var(--np-subtle,var(--lr-muted)); }
+  :where(html[data-theme="dark"]) .np-register-balances dd { color: var(--np-ink,var(--text)); }
+  :where(html[data-theme="dark"]) .np-register-balances small { color: var(--np-subtle); }
   :where(html[data-theme="dark"]) :is(.report-overview-register,.np-register-overview,.np-register-dialog) .np-register-balances > div:first-child { background: var(--np-brand-soft,var(--lr-surface)); border-color: var(--np-brand-line,var(--lr-border)); }
   :where(html[data-theme="dark"]) :is(.report-overview-register,.np-register-overview,.np-register-dialog) .np-register-balances > div:first-child dd { color: var(--np-brand,var(--lr-iris)); }
-  :where(html[data-theme="dark"]) .np-register-balances .np-register-variance dd { color: var(--np-warning,var(--text)); }
+  :where(html[data-theme="dark"]) .np-register-balances .np-register-delta { background: var(--np-raised,var(--lr-surface)); }
+  :where(html[data-theme="dark"]) .np-register-balances .np-register-variance { border-color: color-mix(in srgb,var(--np-warning) 34%,var(--np-stroke)); }
+  :where(html[data-theme="dark"]) .np-register-balances .np-register-variance :is(dd,small) { color: var(--np-warning,var(--text)); }
+  :where(html[data-theme="dark"]) .np-register-balances .np-register-match :is(dd,small) { color: var(--np-positive,var(--lr-teal)); }
   :where(html[data-theme="dark"]) .np-register-day .np-cash-options { background: transparent; }
   :where(html[data-theme="dark"]) .np-register-day .np-cash-options summary { color: var(--np-subtle,var(--lr-muted)); }
   :where(html[data-theme="dark"]) .np-register-dialog [data-register-reason][data-required] { background: transparent; }
@@ -367,12 +372,17 @@
     :where(html[data-theme="dark"]) .report-overview-date { color: var(--np-subtle); }
     :where(html[data-theme="dark"]) .report-overview-card { color: var(--np-ink); background: var(--np-surface); }
     :where(html[data-theme="dark"]) .report-overview-sales { border-color: var(--np-brand-line); background: var(--np-brand-soft); }
-    :where(html[data-theme="dark"]) .report-overview-card h2 .icon { color: var(--np-brand); }
+    :where(html[data-theme="dark"]) :is(.report-overview-card,.np-register-overview) h2 .icon { color: var(--np-brand); }
+    :where(html[data-theme="dark"]) :is(.report-overview-register,.np-register-overview) { background: var(--np-glass); background-image: linear-gradient(145deg,color-mix(in srgb,var(--np-brand-soft) 53%,transparent),transparent 54%); box-shadow: var(--np-shadow), inset 0 1px 0 var(--np-surface); }
     :where(html[data-theme="dark"]) .report-overview-sales > p, :where(html[data-theme="dark"]) .report-tender-summary > div > span, :where(html[data-theme="dark"]) .report-overview-card dt { color: var(--np-subtle); }
+    :where(html[data-theme="dark"]) .report-tender-summary dl > div { background: var(--np-surface); }
     :where(html[data-theme="dark"]) .np-register-blockers { color: var(--np-warning); }
     :where(html[data-theme="dark"]) .report-overview-card .np-register-status, :where(html[data-theme="dark"]) .np-register-overview header .np-register-status { color: var(--np-subtle); background: var(--np-raised); }
     :where(html[data-theme="dark"]) :is(.report-overview-card,.np-register-overview) header .np-register-status[data-closed] { color: var(--np-positive); }
-    :where(html[data-theme="dark"]) .np-register-dialog .np-register-match dd { color: var(--np-positive); }
+    :where(html[data-theme="dark"]) .np-register-dialog .np-register-denomination-choice { background: var(--np-raised); }
+    @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+      :where(html[data-theme="dark"]) :is(.report-overview-register,.np-register-overview) { background: var(--np-surface); }
+    }
   }
   /* workspace-extra.css */
   :where(html[data-theme="dark"]) .analytics-metrics span, :where(html[data-theme="dark"]) .analytics-metrics small { color: var(--muted); }

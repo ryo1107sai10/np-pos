@@ -596,7 +596,13 @@
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.np-register-balances { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; margin: 0; }
+.np-register-balances {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 5px;
+  margin: 0;
+}
 .np-register-balances > div,
 .np-register-day {
   min-width: 0;
@@ -606,13 +612,25 @@
   background: var(--np-surface,var(--lr-surface));
 }
 .np-register-balances dt { color: var(--np-subtle,var(--lr-muted)); font-size: 12px; }
-.np-register-balances dd { margin: 4px 0 0; font-size: clamp(15px,3.9vw,23px); font-weight: 740; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.np-register-balances dd {
+  margin: 4px 0 0;
+  color: var(--np-ink,var(--text));
+  font-size: clamp(14px,5.6cqi,22px);
+  font-weight: 740;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.np-register-balances small { display: block; margin-top: 4px; color: var(--np-subtle); font-size: 11px; font-weight: 640; }
 :is(.report-overview-register,.np-register-overview,.np-register-dialog) .np-register-balances > div:first-child {
   background: var(--np-brand-soft,var(--lr-surface));
   border-color: var(--np-brand-line,var(--lr-border));
 }
 :is(.report-overview-register,.np-register-overview,.np-register-dialog) .np-register-balances > div:first-child dd { color: var(--np-brand,var(--lr-iris)); }
-.np-register-balances .np-register-variance dd { color: var(--np-warning,var(--text)); }
+.np-register-balances .np-register-delta { background: var(--np-raised,var(--lr-surface)); }
+.np-register-balances .np-register-variance { border-color: color-mix(in srgb,var(--np-warning) 34%,var(--np-stroke)); }
+.np-register-balances .np-register-variance :is(dd,small) { color: var(--np-warning,var(--text)); }
+.np-register-balances .np-register-match :is(dd,small) { color: var(--np-positive,var(--lr-teal)); }
 .np-register-days { list-style: none; padding: 0; margin: 0; }
 .np-register-day { display: grid; gap: 7px; padding: 10px; }
 .np-register-day time { font-weight: 720; font-variant-numeric: tabular-nums; }
@@ -624,7 +642,6 @@
 .np-register-search .field { width: min(100%,220px); margin: 0; }
 .np-register-search input, .np-register-dialog [name=actualCash] { width: 100%; min-height: 46px; font-size: 16px; }
 :is(.np-register-workspace,.np-register-day,.np-register-dialog) .btn { min-height: 44px; }
-.np-register-overview > .btn { justify-content: center; }
 .np-register-history > .btn { justify-self: start; }
 .np-register-dialog .inline-check { min-height: 44px; }
 .np-register-dialog [data-register-reason][data-required] {
@@ -636,7 +653,6 @@
 .np-register-dialog [data-register-reason][data-required] > div { padding: 0; }
 @media (max-width: 390px) {
   .np-register-dialog .np-register-balances > div { padding-inline: 6px; }
-  .np-register-dialog .np-register-balances dd { font-size: 14px; }
 }
 .np-register-dialog .np-cash-options-body { padding-top: 6px; }
 
@@ -652,12 +668,23 @@
   .report-overview-card header, .report-tender-summary > div {
     display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 9px;
   }
-  .report-overview-card h2 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 15px; }
-  .report-overview-card h2 .icon { color: var(--np-brand); }
+  :is(.report-overview-card,.np-register-overview) h2 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 15px; }
+  :is(.report-overview-card,.np-register-overview) h2 .icon { color: var(--np-brand); }
+  :is(.report-overview-register,.np-register-overview) {
+    background: var(--np-glass);
+    background-image: linear-gradient(145deg,color-mix(in srgb,var(--np-brand-soft) 53%,transparent),transparent 54%);
+    border: 1px solid var(--np-stroke);
+    border-radius: var(--np-radius);
+    box-shadow: var(--np-shadow), inset 0 1px 0 var(--np-surface);
+    backdrop-filter: blur(14px) saturate(125%);
+  }
+  .np-register-overview { padding: 12px; }
+  :is(.report-overview-register,.np-register-overview,.np-register-dialog) .np-register-balances > div { min-height: 64px; }
   .report-overview-sales > strong { font-size: clamp(30px,6vw,42px); line-height: 1.03; letter-spacing: -.035em; overflow-wrap: anywhere; }
   .report-overview-sales > p, .report-tender-summary > div > span, .report-overview-card dt { color: var(--np-subtle); font-size: 12px; }
   .report-overview-sales > p { display: flex; flex-wrap: wrap; gap: 2px 10px; }
-  .report-tender-summary { padding-top: 7px; border-top: 1px solid var(--np-brand-line); }
+  .report-tender-summary { padding-top: 8px; border-top: 1px solid var(--np-brand-line); }
+  .report-tender-summary dl > div { min-width: 0; padding: 6px 7px; border: 1px solid var(--np-stroke); border-radius: 8px; background: var(--np-surface); }
   .report-tender-summary h3 { margin: 0; font-size: 12px; }
   .report-tender-summary dl, .report-overview-movements dl { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; margin: 5px 0 0; }
   .report-overview-card dd { font-variant-numeric: tabular-nums; }
@@ -668,15 +695,17 @@
   .report-overview-card .btn-quiet { padding-inline: 4px; }
   .report-register-actions { display: flex; align-items: end; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
   .np-register-entry { display: grid; gap: 5px; }
-  .report-register-actions .np-register-entry { flex: 1 1 150px; }
+  .report-register-actions .np-register-entry { flex: 1 1 158px; }
   .np-register-entry .btn { justify-content: center; }
   .np-register-blockers { color: var(--np-warning); font-size: 12px; }
   .report-overview-card .np-register-status, .np-register-overview header .np-register-status {
     border: 1px solid var(--np-stroke); border-radius: 999px; padding: 2px 8px; color: var(--np-subtle); background: var(--np-raised); font-size: 12px; font-weight: 650;
   }
   :is(.report-overview-card,.np-register-overview) header .np-register-status[data-closed] { color: var(--np-positive); }
-  .np-register-dialog .np-register-match dd { color: var(--np-positive); }
-  .np-register-close-dialog .modal-body { gap: 10px; align-content: start; }
+  .np-register-dialog .modal-head { flex: none; padding-inline: 13px; border-bottom: 0; }
+  .np-register-dialog .np-visit-fixed-summary { padding-block-end: 10px; }
+  .np-register-dialog .modal-body { min-height: 0; gap: 10px; align-content: start; overscroll-behavior: contain; }
+  .np-register-dialog .np-register-denomination-choice { margin-block: 0; padding: 8px; border: 1px solid var(--np-stroke); border-radius: 8px; background: var(--np-raised); }
   .np-register-cash-entry .field { margin: 0; }
   .np-register-dialog .np-register-cash-entry input { min-height: 50px; font-size: 20px; font-variant-numeric: tabular-nums; font-weight: 680; }
   .np-register-close-dialog .modal-foot > .btn { min-height: 46px; }
@@ -684,20 +713,32 @@
   @media (max-width: 420px) {
     .report-overview-card { padding: 10px; }
     .report-overview-register .np-register-balances > div { padding-inline: 6px; }
-    .report-overview-register .np-register-balances dd { font-size: 15px; }
   }
   @media (min-width: 760px) {
-    .report-overview-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
-    .report-overview-sales:has(.report-tender-summary) { grid-column: span 2; grid-row: span 2; }
-    .report-overview-sales:only-child { grid-column: 1 / -1; }
-    .report-overview-card { padding: 15px; }
+    .report-overview-grid {
+      grid-template-columns: minmax(0,1fr) minmax(0,1fr);
+      grid-template-areas: "sales register" "movements movements";
+      gap: 11px;
+    }
+    .report-overview-sales { grid-area: sales; }
+    .report-overview-sales:only-child { grid-area: auto; grid-column: 1 / -1; }
+    .report-overview-register { grid-area: register; }
+    .report-overview-movements {
+      grid-area: movements;
+      grid-template-columns: minmax(0,1fr) minmax(0,1fr);
+      align-items: center;
+      gap: 12px 22px;
+    }
+    .report-overview-movements dl { padding-inline-start: 16px; border-inline-start: 1px solid var(--np-divider); }
+    .report-overview-card, .np-register-overview { padding: 15px; }
+    .np-register-overview .np-register-balances { max-width: 700px; }
+    .np-register-overview .report-register-actions { justify-content: flex-start; }
+    .np-register-overview .report-register-actions .np-register-entry { flex: 0 1 auto; }
   }
-  @media (min-width: 1180px) {
-    .report-overview-grid { grid-template-columns: 1.22fr 1.1fr .85fr; }
-    .report-overview-sales:has(.report-tender-summary) { grid-column: auto; grid-row: auto; }
+  @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+    :is(.report-overview-register,.np-register-overview) { background: var(--np-surface); backdrop-filter: none; }
   }
 }
 @media (min-width: 680px) {
-  .np-register-overview > .btn, .np-register-overview .np-register-entry { justify-self: start; }
   .np-register-days { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
