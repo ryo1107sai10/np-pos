@@ -5,6 +5,7 @@ import {renderProductImageEditor} from './menu-image-ui.mjs';
 import {isProductImage} from './product-image.mjs';
 import { defaultItemTaxRateBps } from './calculation-settings.mjs';
 import { barcodeScannerAvailable } from './barcode-scanner.mjs';
+import { productSearchMatches } from './order-workspace.mjs';
 
 const tabs = [
   { id: 'menu', label: 'メニュー', glyph: 'store' },
@@ -15,6 +16,7 @@ const tabs = [
 const orderCategories = ['ドリンク', 'ボトル', 'フード', '指名'];
 const surchargeId = 'nominationExtra';
 const priceMax = 100_000_000;
+const taxLabels = { exclusive: '・税抜', inclusive: '・税込' };
 const nameLimits = { menu: 60, cast: 24, stock: 60 };
 const stockUnitLimit = 16;
 const stockMinimumMax = 1_000_000;
@@ -63,20 +65,53 @@ function rowSummary(item, { escape, yen }) {
   return Object.keys(item.commissionOverride ?? {}).length ? '個別歩合' : '商品設定に準拠';
 }
 
-function itemRow(item, selected, api) {
+function productVisibilityLabel(hidden) {
+  return hidden ? '再表示する' : '非表示にする';
+}
+
+function itemRow(item, selected, api, { product = false, draft = false, filtered = false } = {}) {
   const { escape, icon } = api;
-  const status = item.hidden === true || item.enabled === false ? '非表示' : '';
-  return `<li><button class="store-editor-row" type="button" data-action="store-editor-select" data-id="${escape(item.id)}" aria-pressed="${item === selected}">
-    <span><strong>${escape(item.name || '新規商品（入力中）')}</strong><small>${rowSummary(item, api)}</small></span>
-    ${status ? `<span class="store-editor-off">${status}</span>` : ''}${icon('chevron-right', 14)}</button></li>`;
+  const id = escape(item.id);
+  const name = escape(item.name || '新規商品（入力中）');
+  const hidden = item.hidden === true || item.enabled === false;
+  const priceLabel = `価格（円${taxLabels[api.priceMode] ?? ''}）`;
+  const quickActions = product && !draft ? `<div class="store-product-actions">
+    <label class="field"><span>${priceLabel}</span><input type="number" data-store-product-price value="${item.price}" min="0" max="${priceMax}" step="1" inputmode="numeric" required aria-label="${name}の${priceLabel}"></label>
+    <button type="button" class="btn btn-secondary" data-action="store-editor-product-visibility" data-id="${id}" aria-label="${name}を${productVisibilityLabel(hidden)}">${productVisibilityLabel(hidden)}</button>
+    </div>` : '';
+  return `<li${product ? ` class="store-product-row" data-store-product-id="${id}"` : ''}${filtered ? ' hidden' : ''}>
+    <button class="store-editor-row" type="button" data-action="store-editor-select" data-id="${id}" aria-pressed="${item === selected}">
+      <span><strong>${name}</strong><small>${product ? escape(item.category) : rowSummary(item, api)}</small></span>
+      ${product || hidden ? `<span class="store-editor-off" data-store-product-hidden${hidden ? '' : ' hidden'}>非表示</span>` : ''}${icon('chevron-right', 14)}</button>${quickActions}</li>`;
 }
 
 function addButton(kind, label, icon) {
   return `<button class="btn ${kind === 'menu' ? 'btn-primary' : 'btn-secondary'}" type="button" data-action="store-editor-add" data-id="${kind}">${icon('plus', 14)}${label}</button>`;
 }
 
+function matchingProductIds(editor, items) {
+  const matches = productSearchMatches(editor.productQuery ?? '');
+  return new Set(items.filter(item=>editor.additions?.has(item.id)
+    || ((!editor.productCategory || item.category === editor.productCategory) && matches(item))).map(({id})=>id));
+}
+
+function productFilters(editor, items, { escape, icon }) {
+  const categories = [...new Set(items.map(({category})=>category))];
+  return `<div class="store-product-filters">
+    <label class="field store-product-search"><span class="sr-only">商品名・カテゴリで検索</span>${icon('search',16)}
+      <input name="store-product-query" type="search" maxlength="120" autocomplete="off" enterkeyhint="search" placeholder="商品名・カテゴリで検索" value="${escape(editor.productQuery ?? '')}"></label>
+    <label class="field"><span class="sr-only">商品カテゴリで絞り込み</span><select name="store-product-category">
+      <option value="">すべてのカテゴリ</option>${categories.map(category=>`<option value="${escape(category)}"${category === editor.productCategory ? ' selected' : ''}>${escape(category)}</option>`).join('')}
+    </select></label>
+  </div>`;
+}
+
 function itemList(editor, items, selected, api) {
   const heading = { menu: '商品', plans: '料金プラン', cast: 'キャスト', stock: '在庫品目' }[editor.tab];
+  const products = editor.tab === 'menu';
+  if (products && editor.productCategory && !items.some(item=>item.category === editor.productCategory)) editor.productCategory = '';
+  const matched = products ? matchingProductIds(editor, items) : null;
+  const count = matched?.size ?? items.length;
   let additions;
   switch (editor.tab) {
     case 'plans':
@@ -99,11 +134,13 @@ function itemList(editor, items, selected, api) {
       if (!group.length) return '';
       return `<div class="store-editor-list-group"><h4>${category}</h4><ul>${group.map((item) => itemRow(item, selected, api)).join('')}</ul></div>`;
     }).join('')
-    : `<ul>${items.map((item) => itemRow(item, selected, api)).join('')}</ul>`;
-  return `<section class="store-editor-catalog" aria-labelledby="store-catalog-heading">
-    <div class="store-editor-catalog-head"><h3 id="store-catalog-heading">${heading}<small>${items.length}件</small></h3>
+    : `<ul>${items.map(item=>itemRow(item, selected, api, { product:products, draft:editor.additions?.has(item.id), filtered:matched && !matched.has(item.id) })).join('')}</ul>`;
+  return `<section class="store-editor-catalog" ${products ? 'aria-label="商品一覧"' : 'aria-labelledby="store-catalog-heading"'}>
+    <div class="store-editor-catalog-head"><h3 id="store-catalog-heading">${heading}<small${products ? ' data-store-product-count aria-live="polite"' : ''}>${count}件</small></h3>
     <div class="store-editor-add">${additions}</div></div>
-    ${items.length ? `<div class="store-editor-list">${list}</div>` : `<p class="store-editor-empty">${heading}が登録されていません。</p>`}
+    ${products ? productFilters(editor, items, api) : ''}
+    ${items.length ? `<div class="store-editor-list"${products ? ' data-store-product-list' : ''}${count ? '' : ' hidden'}>${list}</div>` : ''}
+    ${products || !items.length ? `<p class="store-editor-empty"${products ? ' data-store-product-empty' : ''}${count ? ' hidden' : ''}>${items.length ? '該当する商品がありません。' : `${heading}が登録されていません。`}</p>` : ''}
   </section>`;
 }
 
@@ -222,7 +259,7 @@ function menuInspector(item, editor, api) {
     <input name="store-category" maxlength="24" list="store-category-list" value="${api.escape(item.category)}" required>
     <datalist id="store-category-list">${categories.map((name) => `<option value="${api.escape(name)}"></option>`).join('')}</datalist>
     <small>新しい名前を入力すると店舗のカテゴリに追加します。</small></label>` : '';
-  const taxMode = { exclusive: '・税抜', inclusive: '・税込' }[api.priceMode] ?? '';
+  const taxMode = taxLabels[api.priceMode] ?? '';
   const priceLabel = ordinary ? `価格（円${taxMode}）` : `料金（円 / ${surcharge ? '指名' : '人'}${taxMode}）`;
   const visibility = ordinary ? '注文メニューに表示する' : surcharge ? '延長時に指名料を追加する' : '料金の選択肢に表示する';
   const printName = textInput('帳票に印字する名前（任意）',item.printName ?? '',nameLimits.menu,api.escape,'print-name',false);
@@ -260,8 +297,10 @@ export function renderStoreSettingsEditor(editor, api) {
     return `<div class="store-editor"><section class="store-editor-inspector" aria-labelledby="store-inspector-heading">${inspector}</section></div>`;
   }
   const pendingCount = Object.values(removalKeys).reduce((sum, key) => sum + (editor[key]?.size ?? 0), 0);
-  const note = editor.tab === 'stock' ? '品目を追加したら、メニューの「在庫連動」で1点あたりの使用量を指定できます。'
-    : '料金と歩合は、保存後の新しい注文明細に適用されます。';
+  const note = {
+    menu: '一覧の変更は「店舗設定を保存」で反映します。変更後の価格は新しい注文から適用されます。',
+    stock: '品目を追加したら、メニューの「在庫連動」で1点あたりの使用量を指定できます。',
+  }[editor.tab] ?? '料金と歩合は、保存後の新しい注文明細に適用されます。';
   const discard = selected && editor.additions?.has(selected.id) ? `<button type="button" class="btn btn-quiet store-editor-discard"
     data-action="store-editor-discard-new" data-id="${api.escape(selected.id)}">${api.icon('x', 15)}追加を取り消す</button>` : '';
   const linked = discard && editor.tab === 'stock'
@@ -273,10 +312,88 @@ export function renderStoreSettingsEditor(editor, api) {
     ${pendingCount ? `<p class="field-help store-editor-removal-note" role="status">削除予定 ${pendingCount}件。店舗設定を保存すると反映されます。</p>` : ''}
     <div class="store-editor-main">
       ${itemList(editor, items, selected, api)}
-      ${inspector ? `<section class="store-editor-inspector" aria-labelledby="store-inspector-heading">${inspector}${removalPanel(selected, editor, api)}${discard}
+      ${inspector ? `<section class="store-editor-inspector" data-store-inspector-id="${api.escape(selected.id)}" aria-labelledby="store-inspector-heading">${inspector}${removalPanel(selected, editor, api)}${discard}
         ${linked ? '<p class="field-help">追加を取り消すと、この品目とのメニュー連動も取り消します。</p>' : ''}</section>` : ''}
     </div>
   </div>`;
+}
+
+function refreshProductFilters(dialog, editor) {
+  const matches = matchingProductIds(editor, visibleItems(editor));
+  for (const row of dialog.querySelectorAll('[data-store-product-id]')) {
+    row.hidden = !matches.has(row.dataset.storeProductId);
+  }
+  dialog.querySelector('[data-store-product-count]').textContent = `${matches.size}件`;
+  dialog.querySelector('[data-store-product-empty]').hidden = matches.size > 0;
+  const list = dialog.querySelector('[data-store-product-list]');
+  if (list) {
+    list.hidden = matches.size === 0;
+    list.scrollTop = 0;
+  }
+}
+
+function setProductVisibility(dialog, editor, row, hidden) {
+  const item = editor.settings.menu.find(({id})=>id === row.dataset.storeProductId);
+  if (hidden) item.enabled = false;
+  else delete item.enabled;
+  row.querySelector('[data-store-product-hidden]').hidden = !hidden;
+  const button = row.querySelector('[data-action="store-editor-product-visibility"]');
+  button.textContent = productVisibilityLabel(hidden);
+  button.setAttribute('aria-label', `${item.name}を${button.textContent}`);
+  const inspector = dialog.querySelector('[data-store-inspector-id]');
+  if (inspector?.dataset.storeInspectorId === item.id) inspector.querySelector('[name="store-enabled"]').checked = !hidden;
+}
+
+export function updateStoreProductControl(dialog, editor, {target, isComposing}) {
+  if (editor.tab !== 'menu' || editor.directProduct || isComposing) return;
+  const filter = { 'store-product-query': 'productQuery', 'store-product-category': 'productCategory' }[target.name];
+  if (filter) {
+    if (editor[filter] === target.value) return;
+    editor[filter] = target.value;
+    refreshProductFilters(dialog, editor);
+    return;
+  }
+  const inspector = dialog.querySelector('[data-store-inspector-id]');
+  if (!inspector) return;
+  const id = inspector.dataset.storeInspectorId;
+  if (target.hasAttribute('data-store-product-price') && target.closest('[data-store-product-id]').dataset.storeProductId === id) {
+    inspector.querySelector('[name="store-price"]').value = target.value;
+  }
+  if (target.name !== 'store-price' && target.name !== 'store-enabled') return;
+  const row = dialog.querySelector(`[data-store-product-id="${CSS.escape(id)}"]`);
+  const price = row?.querySelector('[data-store-product-price]');
+  if (!price) return; // A newly added item is edited only in the inspector.
+  if (target.name === 'store-price') price.value = target.value;
+  else setProductVisibility(dialog, editor, row, !target.checked);
+}
+
+function commitProductPrices(dialog, editor) {
+  const fields = dialog.querySelectorAll('[data-store-product-price]');
+  if (!fields.length) return true;
+  const products = new Map(editor.settings.menu.map(item=>[item.id,item]));
+  const changes = [];
+  for (const field of fields) {
+    const row = field.closest('[data-store-product-id]');
+    if (!field.validity.valid) {
+      if (row.hidden) {
+        dialog.querySelector('[name="store-product-query"]').value = editor.productQuery = '';
+        dialog.querySelector('[name="store-product-category"]').value = editor.productCategory = '';
+        refreshProductFilters(dialog, editor);
+      }
+      const error = dialog.querySelector('.form-error');
+      error.textContent = '価格は0〜100,000,000円の整数で入力してください。';
+      error.hidden = false;
+      field.reportValidity();
+      return false;
+    }
+    const item = products.get(row.dataset.storeProductId);
+    if (item.price !== field.valueAsNumber) changes.push([item,field.valueAsNumber]);
+  }
+  for (const [item,price] of changes) {
+    item.price = price;
+    if (price !== 0) delete item.hideReceiptLine;
+  }
+  return true;
 }
 
 function parseCommission(dialog) {
@@ -340,6 +457,7 @@ function commitMenuFields(dialog, entry, read, editor) {
 }
 
 export function commitStoreSettingsEditor(dialog, editor) {
+  if (!commitProductPrices(dialog, editor)) return false;
   const entry = selectedItem(editor);
   if (!entry) return true;
   const read = (field) => dialog.querySelector(`[name="store-${field}"]`);
@@ -499,6 +617,11 @@ function changeRemoval(dialog, editor, action, id, api) {
 
 export function handleStoreSettingsEditorAction(dialog, editor, target, api = {}) {
   const { action, id } = target.dataset;
+  if (action === 'store-editor-product-visibility') {
+    const row = target.closest('[data-store-product-id]');
+    setProductVisibility(dialog, editor, row, row.querySelector('[data-store-product-hidden]').hidden);
+    return false;
+  }
   if (action === 'store-editor-stock-ratio') {
     const row = target.closest('[data-recipe-stock]');
     const volume = Number(row.querySelector('[data-recipe-volume]').value);
@@ -513,7 +636,8 @@ export function handleStoreSettingsEditorAction(dialog, editor, target, api = {}
     result.textContent = `使用割合 ${quantity} を反映しました。`;
     return false;
   }
-  if (action !== 'store-editor-discard-new' && !commitStoreSettingsEditor(dialog, editor)) return false;
+  const committed = action === 'store-editor-discard-new' ? commitProductPrices(dialog, editor) : commitStoreSettingsEditor(dialog, editor);
+  if (!committed) return false;
   const listTop = dialog.querySelector('.store-editor-list')?.scrollTop ?? 0;
   if (action.startsWith('store-editor-option-')) {
     const item=selectedItem(editor);

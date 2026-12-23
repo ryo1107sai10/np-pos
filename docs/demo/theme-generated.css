@@ -502,6 +502,7 @@
   :where(html[data-theme="dark"]) .store-editor-catalog-head { border-bottom-color: #405e87; background: linear-gradient(135deg, #202b40, #1e304a); }
   :where(html[data-theme="dark"]) .store-editor-catalog-head h3, :where(html[data-theme="dark"]) .store-editor-inspector h3 { color: #eef3ff; }
   :where(html[data-theme="dark"]) .store-editor-catalog-head h3 small { color: #b5d4ff; }
+  :where(html[data-theme="dark"]) .store-product-search > .icon { color: var(--muted); }
   :where(html[data-theme="dark"]) .store-editor-list-group h4 { color: #b5d4ff; }
   :where(html[data-theme="dark"]) .store-editor-row { border-color: transparent; color: #b5d4ff; background: transparent; }
   :where(html[data-theme="dark"]) .store-editor-row:hover { background: #29243d; }
