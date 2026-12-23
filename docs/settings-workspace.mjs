@@ -9,7 +9,7 @@ export function storeSettingEntries({hasTables,cloud},permittedAction) {
   return [
     {group:'frequent',title:'新規商品を登録',glyph:'plus',action:'store-settings',id:'new-product',description:'商品名・カテゴリ・価格を入力',aliases:'商品追加 商品登録 新商品 メニュー追加 メニュー登録 商品マスター ドリンク フード ボトル'},
     {group:'frequent',title:'卓レイアウト',glyph:'table',action:'edit-layout',description:'卓・定員・フロアの配置',aliases:'卓とフロアの配置 席配置 レイアウト編集 店内配置'},
-    {group:'frequent',title:'メニュー設定',glyph:'store',action:'store-settings',id:'menu',description:'登録済みの商品・価格・オプション',aliases:'商品 ドリンク フード 原価'},
+    {group:'frequent',title:'メニュー設定',glyph:'store',action:'store-settings',id:'menu',description:'商品を探す・価格や表示を変更',aliases:'商品 ドリンク フード 原価 非表示 商品一覧 オプション'},
     {group:'frequent',title:'セット・延長料金',glyph:'clock',action:'store-settings',id:'plans',description:'初回セット・延長プラン',aliases:'セット料金 延長料金 時間料金'},
     {group:'billing',title:'セット料金・フリータイム',glyph:'calendar',action:'set-schedule',aliases:'エリア別料金 時間帯別料金'},
     {group:'billing',title:'自動延長設定',glyph:'clock',action:'billing-settings',id:'auto',aliases:'延長 自動延長 店舗全体'},

@@ -1,13 +1,20 @@
 const searchKey=value=>value.normalize('NFKC').toLocaleLowerCase('ja')
   .replace(/[ァ-ヶ]/gu,char=>String.fromCharCode(char.charCodeAt(0)-0x60));
 
-export function findOrderProducts(menu,category,query){
+export function productSearchMatches(query){
   const words=searchKey(query).trim().split(/\s+/u).filter(Boolean);
+  return ({name,category})=>{
+    const searchable=searchKey(`${name} ${category}`);
+    return words.every(word=>searchable.includes(word));
+  };
+}
+
+export function findOrderProducts(menu,category,query){
+  const matches=productSearchMatches(query);
   return menu.filter(item=>{
     if(item.enabled===false||['セット','延長'].includes(item.category))return false;
     if(category==='よく使う'?!item.popular:category&&item.category!==category)return false;
-    const searchable=searchKey(`${item.name} ${item.category}`);
-    return words.every(word=>searchable.includes(word));
+    return matches(item);
   });
 }
 

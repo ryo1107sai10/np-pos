@@ -81,7 +81,7 @@ import { catalogDeletionBlocker, getOrderCategories, getStoreSettings, stockDele
 import {menuPriceBook,effectiveMenuPriceVersions,pendingMenuPriceVersions,menuPriceVersionAt} from './menu-price-history.mjs';
 import {castRateBook,pendingCastRateVersions,castRateVersionAt} from './cast-rate-history.mjs';
 import {castRateFields,castRateLabel,renderCastRateSettings} from './cast-rate-ui.mjs';
-import { commitStoreSettingsEditor, createStoreSettingsEditor, handleStoreSettingsEditorAction, renderStoreSettingsEditor } from './store-settings-editor.mjs';
+import { commitStoreSettingsEditor, createStoreSettingsEditor, handleStoreSettingsEditorAction, renderStoreSettingsEditor, updateStoreProductControl } from './store-settings-editor.mjs';
 import { openBarcodeScanner } from './barcode-scanner.mjs';
 import { cloudConfig } from './cloud-config.mjs';
 import { createCloudClient } from './cloud-client.mjs';
@@ -9163,6 +9163,7 @@ dialog.addEventListener('invalid', (event) => {
   if (adjustments) adjustments.open = true;
 }, true);
 dialog.addEventListener('change', (event) => {
+  if (modal?.type === 'store-settings' && event.target.name === 'store-product-category') updateStoreProductControl(dialog, modal.editor, event);
   if(event.target.name==='roleMemberFilter'&&updateRoleMemberSearch(event))return;
   if(event.target.name==='roleMemberChoice'&&activeRoleMembers(modal)){
     const preview=dialog.querySelector('[data-role-preview]');
@@ -9442,7 +9443,9 @@ function refreshPaymentCorrection() {
 }
 
 dialog.addEventListener('keydown',(event) => {
-  if(modal?.type==='order'&&event.key==='Enter'&&!event.isComposing&&event.target.id==='menu-search'){
+  const searchField = modal?.type === 'order' && event.target.id === 'menu-search'
+    || modal?.type === 'store-settings' && event.target.name === 'store-product-query';
+  if(searchField&&event.key==='Enter'&&!event.isComposing){
     event.preventDefault();return;
   }
   if (event.key !== 'Enter' || event.target.name !== 'customerQuery' || event.isComposing) return;
@@ -9483,6 +9486,7 @@ function updateBottleCustomerSearch(event) {
 }
 
 dialog.addEventListener('compositionend',(event)=> {
+  if (modal?.type === 'store-settings') updateStoreProductControl(dialog, modal.editor, event);
   if(event.target.name==='roleMemberSearch'&&updateRoleMemberSearch(event))return;
   updateOrderSearch(event);
   if(modal?.type==='order')persistOrderDraft();
@@ -9501,6 +9505,7 @@ dialog.addEventListener('click',(event)=>{
   for (const panel of dialog.querySelectorAll('[data-customer-panel]')) panel.hidden=panel.dataset.customerPanel!==modal.customerView;
 });
 dialog.addEventListener('input',(event)=> {
+  if (modal?.type === 'store-settings') updateStoreProductControl(dialog, modal.editor, event);
   if(event.target.name==='roleMemberSearch'&&updateRoleMemberSearch(event))return;
   if(event.target.name==='archivedCashSearch'){updateArchivedCashFilters(event);return;}
   if(event.target.name==='bottleCustomerSearch'){updateBottleCustomerSearch(event);return;}
