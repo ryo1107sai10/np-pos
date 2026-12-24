@@ -7829,7 +7829,7 @@ function clickAction(target) {
       toast('予約と来店待ちのサンプルを読み込みました。');
     } else {
       dialog.close();
-      toast(bottleSample?'ボトルキープのサンプルを読み込みました。':rotationSample?'付け回しのサンプルを読み込みました。':carrySample?'前月の返金と給与繰越調整のサンプルを読み込みました。':customerInsightsSample?'顧客分析・ランクのサンプルを読み込みました。':helpSample?'ヘルプ接客30分の承認待ちサンプルを読み込みました。':alertSample?'営業確認のサンプルを読み込みました。':analyticsSample ? '滞在・指名分析のサンプルを読み込みました。' : customerNoticeSample ? '顧客のお知らせのサンプルを読み込みました。' : laborSample ? '役職別の勤怠と人件費のサンプルを読み込みました。' : shiftSample ? '確定シフトと勤務希望のサンプルを読み込みました。' : dutySample ? 'A-01の注文では、勤務中の美月を担当に選べます。' : payrollSample ? '給与と日払いのサンプルを読み込みました。' : billingSample ? 'A-01は約30秒後に自動延長。A-02の自動延長はオフです。'
+      toast(bottleSample?'ボトルキープのサンプルを読み込みました。':rotationSample?'付け回しのサンプルを読み込みました。A-01ではお客様側・キャスト側のNG対象が候補から除外されます。':carrySample?'前月の返金と給与繰越調整のサンプルを読み込みました。':customerInsightsSample?'顧客分析・ランクのサンプルを読み込みました。':helpSample?'ヘルプ接客30分の承認待ちサンプルを読み込みました。':alertSample?'営業確認のサンプルを読み込みました。':analyticsSample ? '滞在・指名分析のサンプルを読み込みました。' : customerNoticeSample ? '顧客のお知らせのサンプルを読み込みました。' : laborSample ? '役職別の勤怠と人件費のサンプルを読み込みました。' : shiftSample ? '確定シフトと勤務希望のサンプルを読み込みました。' : dutySample ? 'A-01の注文では、勤務中の美月を担当に選べます。' : payrollSample ? '給与と日払いのサンプルを読み込みました。' : billingSample ? 'A-01は約30秒後に自動延長。A-02の自動延長はオフです。'
         : commissionSample ? '歩合のサンプルを読み込みました。'
         : reportSample ? '期間集計のサンプルを読み込みました。'
         : attentionSample ? '30卓の営業サンプルを読み込みました。'

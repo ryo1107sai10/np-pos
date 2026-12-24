@@ -2766,7 +2766,7 @@ export function createDemo(mode = 'live', now = Date.now()) {
     tickets: [], menu: structuredClone(menu), cast: structuredClone(cast),
     stock: stockSeed.map(([id, name, category, unit, quantity, minimum, unitCost]) => ({ id, name, category, unit, quantity,
       minimum, unitCost, value: quantity * unitCost, defaultUnitCost: unitCost })),
-    movements: [], closedDays: [], nextId: 1, nextTicket: 101,
+    movements: [], closedDays: [], rotationNgs: [], nextId: 1, nextTicket: 101,
   };
   if (mode === 'closed') return state;
   const step = (action, time) => { state = apply(state, action, time); };

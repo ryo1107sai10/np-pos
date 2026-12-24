@@ -190,6 +190,14 @@
 .np-directory-checks { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .np-directory-checks label { display: flex; align-items: center; gap: 6px; min-height: 44px; font-size: 12px; cursor: pointer; }
 .np-directory-checks input { margin: 0; accent-color: #5b42ba; }
+.np-customer-ng { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 10px; border: 1px solid #d9e0eb; border-radius: 12px; }
+.np-customer-ng > legend, .np-customer-ng-group > legend { padding-inline: 4px; font-size: 13px; font-weight: 720; }
+.np-customer-ng-group { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 9px; border: 1px solid #e0e5f0; border-radius: 10px; }
+.np-customer-ng-group .field-help { margin: 0; }
+.np-customer-ng-list { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,180px),1fr)); gap: 4px 8px; }
+.np-customer-ng-list label { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 8px; border-radius: 8px; background: color-mix(in srgb,#7888a5 8%,transparent); cursor: pointer; }
+.np-customer-ng-list input { flex: 0 0 auto; width: 18px; height: 18px; accent-color: #5b42ba; }
+.np-customer-ng-list span { overflow-wrap: anywhere; font-size: 13px; font-weight: 580; }
 .np-directory-bottle { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 8px 10px 11px; border: 1px solid #e0e5f0; border-radius: 11px; }
 .np-directory-bottle legend { padding: 0 4px; font-size: 12px; font-weight: 680; }
 .np-directory-bottle .np-anniversary-row { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 6px; margin-block-end: 8px; }

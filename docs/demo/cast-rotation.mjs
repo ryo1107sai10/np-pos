@@ -1,4 +1,5 @@
 import { getAssignableCast } from './cast-duty.mjs';
+import { rotationNgReason } from './rotation-ng.mjs';
 
 export const castRotationLimit = 200;
 export const castRotationEndLabels = Object.freeze({finished:'終了',removed:'待機取消',swapped:'交代',
@@ -81,6 +82,8 @@ export function applyCastRotation(state, action, at, actor, allocateId) {
     check(action.mode === 'enqueue' || entry && live(entry) && !assigned(entry), '訂正できるのは待機中の割当です。');
     const cast = state.cast.find(({id:castId,enabled}) => castId === action.castId && enabled !== false);
     check(cast,'在籍キャストを選択してください。');
+    const ngReason = rotationNgReason(state,ticket,cast.id);
+    check(!ngReason,ngReason);
     check(!rows.some((row) => row !== entry && row.castId === cast.id && live(row)), 'このキャストは同じ伝票で待機または接客中です。');
     if (entry) {
       check(entry.castId !== cast.id || (entry.assignmentKind ?? 'main') !== action.assignmentKind, '変更するキャストまたは担当区分を選択してください。');
@@ -111,6 +114,8 @@ export function applyCastRotation(state, action, at, actor, allocateId) {
     '待機順や接客中のキャストが変更されました。最新の内容を確認してください。');
   const eligible = getRotationAssignableCast(state,at).some(({id:castId}) => castId === next.castId);
   check(eligible,'勤務条件を満たすキャストを選択してください。');
+  const ngReason = rotationNgReason(state,ticket,next.castId);
+  check(!ngReason,ngReason);
   const source = activeCastAssignments(state).get(next.castId);
   if (action.mode === 'start') {
     check(source?.entry.id === action.sourceId, source ? 'このキャストは別の伝票で接客中です。移動元を確認してください。'

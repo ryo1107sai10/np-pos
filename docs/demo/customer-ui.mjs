@@ -1,5 +1,6 @@
 import { customerAnniversaryLimit, customerPhotoMax, customerWeekdays, findCustomer, getCustomerDetail, getCustomerDirectory, getCustomerNotices,
   getReturningCustomerCastSuggestions, isCustomerPhoto, listUnlinkedVisits, searchCustomers } from './customers.mjs';
+import { rotationNgIdsForCustomer } from './rotation-ng.mjs';
 
 const appointment = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Tokyo' });
 const canView = (api) => ['admin', 'manager'].includes(api.role);
@@ -167,6 +168,9 @@ export function renderCustomerDetail(state, id, api) {
   if (!canViewCustomer(findCustomer(state, id), api)) return denied(api);
   const {escape, yen} = api;
   const profile=findCustomer(state,id);
+  const casts=new Map([...(state.cast??[]),...(state.archivedCast??[])].map(row=>[row.id,row.name]));
+  const customerNg=rotationNgIdsForCustomer(state,id,'customer').map(castId=>casts.get(castId)).filter(Boolean);
+  const castNg=rotationNgIdsForCustomer(state,id,'cast').map(castId=>casts.get(castId)).filter(Boolean);
   const {customer,visits,nominations,totalSales,preferredCast}=api.liveOnly
     ?{customer:profile,visits:[],nominations:[],totalSales:null,preferredCast:[...(state.cast??[]),...(state.archivedCast??[])].find(row=>row.id===profile.castId)}
     :getCustomerDetail(state,id);
@@ -184,6 +188,8 @@ export function renderCustomerDetail(state, id, api) {
     ${customer.email ? `<div><dt>メールアドレス</dt><dd>${escape(customer.email)}</dd></div>` : ''}
     ${customer.receiptRecipient ? `<div><dt>領収書宛名</dt><dd>${escape(customer.receiptRecipient)}</dd></div>` : ''}
     ${customer.daysOff?.length ? `<div><dt>お休み</dt><dd>${escape(customer.daysOff.join('・'))}曜日</dd></div>` : ''}
+    ${customerNg.length ? `<div><dt>お客様からの付け回しNG</dt><dd>${customerNg.map(escape).join('・')}</dd></div>` : ''}
+    ${castNg.length ? `<div><dt>キャストからの付け回しNG</dt><dd>${castNg.map(escape).join('・')}</dd></div>` : ''}
     ${customer.tags?.length ? `<div><dt>タグ</dt><dd>${customer.tags.map((tag) => escape(`#${tag}`)).join(' ')}</dd></div>` : ''}
     ${customer.memo ? `<div class="np-directory-note"><dt>メモ</dt><dd>${escape(customer.memo)}</dd></div>` : ''}</dl>
     ${anniversaries ? panel('記念日', compactHistory(anniversaries)) : ''}
@@ -219,6 +225,13 @@ export function renderCustomerForm(state, id, api) {
   const value = (key) => escape(customer[key] ?? '');
   const castOptions = state.cast.filter((person) => person.enabled !== false || person.id === customer.castId).map((person) =>
     `<option value="${escape(person.id)}"${person.id === customer.castId ? ' selected' : ''}>${escape(person.name)}</option>`).join('');
+  const castChoices=[...(state.cast??[]),...(state.archivedCast??[]).filter(person=>!(state.cast??[]).some(row=>row.id===person.id))];
+  const makeNgChoices=(side,label,helpText)=>{
+    const selected=new Set(rotationNgIdsForCustomer(state,id,side));
+    const name=side==='customer'?'customerNgCastIds':'castNgCustomerIds';
+    return `<fieldset class="np-customer-ng-group"><legend>${label}</legend><p class="field-help">${helpText}</p>
+      ${castChoices.length?`<div class="np-customer-ng-list">${castChoices.map(person=>`<label><input type="checkbox" name="${name}" value="${escape(person.id)}"${selected.has(person.id)?' checked':''}><span>${escape(person.name)}${person.enabled===false?'（退籍）':''}</span></label>`).join('')}</div>`:'<p class="field-help">キャストが登録されていません。</p>'}</fieldset>`;
+  };
   return `<div class="np-directory-detail"><div class="form-grid">
     ${field('表示名', `<input name="name" required maxlength="60" value="${value('name')}" autocomplete="off">`)}
     ${field('ふりがな（任意）', `<input name="kana" maxlength="60" value="${value('kana')}" autocomplete="off">`)}
@@ -230,6 +243,9 @@ export function renderCustomerForm(state, id, api) {
     ${field('タグ（任意）', `<input name="tags" maxlength="420" value="${escape((customer.tags ?? []).join('、'))}" placeholder="ウイスキー、日本酒">`,'「、」で区切って入力します。')}
     </div><fieldset class="np-directory-days"><legend>お休みの曜日（任意）</legend><div class="np-directory-checks">${customerWeekdays.map((day) =>
       `<label><input name="daysOff" type="checkbox" value="${day}"${customer.daysOff?.includes(day) ? ' checked' : ''}>${day}</label>`).join('')}</div></fieldset>
+    <fieldset class="np-customer-ng"><legend>付け回しNG</legend><p class="field-help">どちらか一方でもNGを登録すると、このお客様と対象キャストの待機・接客開始・交代を止めます。</p>
+      ${makeNgChoices('customer','お客様からのNG','このお客様が避けたいキャストを選びます。')}
+      ${makeNgChoices('cast','キャストからのNG','このお客様との接客を避けたいキャストを選びます。')}</fieldset>
     ${photoInput('写真・名刺（任意）','profilePhoto',customer.photo,escape)}
     <div class="np-directory-checks"><label><input name="flagged" type="checkbox" value="1"${customer.flagged ? ' checked' : ''}>要注意として表示</label>
     </div>${field('メモ（任意）', `<textarea name="memo" rows="3" maxlength="400">${value('memo')}</textarea>`)}
@@ -279,6 +295,8 @@ export function readCustomerForm(form, data) {
   const customer = Object.fromEntries(['name','kana','phone','email','receiptRecipient','birthday','castId','memo'].map((key) => [key,data.get(key) ?? '']));
   customer.flagged = data.has('flagged');
   customer.daysOff = data.getAll('daysOff');
+  customer.customerNgCastIds = data.getAll('customerNgCastIds');
+  customer.castNgCustomerIds = data.getAll('castNgCustomerIds');
   customer.tags = String(data.get('tags') ?? '').split(/[,、，]/u).map((tag) => tag.trim()).filter(Boolean);
   const months = data.getAll('anniversaryMonth');
   const days = data.getAll('anniversaryDay');
