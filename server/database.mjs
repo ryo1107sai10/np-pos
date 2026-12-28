@@ -520,7 +520,9 @@ export async function readSettlementFacts(db,actor,storeId,{start,end}={}) {
   // Keep older, small stores readable until they have a relational closed
   // ledger. New/indexed stores always take the bounded path below.
   if(current.historyRevision===undefined){
-    const legacy=adminRequired(await snapshot(db,actor,storeId));
+    // V1/V2 history already lives in the inline snapshot. Only an omitted
+    // ledger requires a second compatibility read.
+    const legacy=current.storage?.historyOmitted?adminRequired(await snapshot(db,actor,storeId)):current;
     try { return buildSettlementFacts(legacy.state,{start,end,role:legacy.role,storeId,revision:legacy.revision}); }
     catch(error){ throw new ApiError(422,'settlement-facts-incomplete',error.message); }
   }
@@ -569,7 +571,9 @@ export async function readSettlementFacts(db,actor,storeId,{start,end}={}) {
     liveTickets.push(...archived);
     requireCondition(new Set(liveTickets.map(ticket=>ticket.id)).size===liveTickets.length,503,'settlement-facts-incomplete','営業中の伝票IDが重複しています。');
   }
-  const {closedDays,cancellations:cancelledSettlements}=await readSettlementClosedHistory(db,actor,storeId,current,{start,end,dates});
+  const {closedDays,cancellations:cancelledSettlements}=dates.length
+    ?await readSettlementClosedHistory(db,actor,storeId,current,{start,end,dates})
+    :{closedDays:[],cancellations:[]};
   // Historical cancellations are read from the same date-scoped ledger;
   // retain only the active day's entries from the live workspace.
   const liveCancellations=dates.includes(liveDate)?[]:(current.state.cancelledSettlements??[]).filter(row=>row.date===liveDate);
