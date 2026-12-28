@@ -576,7 +576,8 @@ export async function readSettlementFacts(db,actor,storeId,{start,end}={}) {
   const fence=await resultRow(db,`SELECT s.revision,l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version,l.omitted_days,
       a.source_revision AS archive_source_revision,a.archive_revision,a.unindexed_days
     FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role='admin'
-    LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id LEFT JOIN np_archive_projection a ON a.store_id=s.id WHERE s.id=?`,actor.uid,storeId);
+    LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid
+    LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id LEFT JOIN np_archive_projection a ON a.store_id=s.id WHERE s.id=? AND p.profile_id IS NULL`,actor.uid,storeId);
   requireCondition(fence?.revision===current.revision&&fence.ledger_source_revision===fence.revision&&fence.ledger_revision===current.historyRevision&&
     fence.format_version===1&&fence.omitted_days===0&&fence.archive_source_revision===fence.revision&&fence.archive_revision===meta.archive_revision&&fence.unindexed_days===0,
     409,'settlement-facts-scope','取得中に営業データまたは履歴索引が更新されました。再取得してください。');

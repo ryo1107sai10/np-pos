@@ -2783,7 +2783,7 @@ test('V20 receipt child keyset pages verify selected-parent ordinal coverage and
 });
 
 test('scoped settlement facts include completed and paid visits in an open targeted workspace',async t=>{
- const {db}=memoryDatabase(t),id=(await createStore(db,owner,'営業中実績の合成検証')).store.id;
+ const {sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'営業中実績の合成検証')).store.id;
  let fixture=targetedDenseFixture(12,8);
  const first=fixture.tickets[0].id,second=fixture.tickets[1].id,third=fixture.tickets[2].id,now=Date.now();
  // Preserve the large legacy data while producing both paid and departed visits.
@@ -2802,4 +2802,6 @@ test('scoped settlement facts include completed and paid visits in an open targe
  const actual=await readSettlementFacts(db,owner,id,{start:date,end:date});
  const expected=buildSettlementFacts(fixture,{start:date,end:date,role:'admin',storeId:id,revision:snapshot.revision});
  assert.deepEqual(actual,expected);
+ sqlite.prepare('DELETE FROM np_open_archive_lines WHERE store_id=? AND record_ordinal=0 AND ordinal=0').run(id);
+ await assert.rejects(readSettlementFacts(db,owner,id,{start:date,end:date}),{code:'active-archive-incomplete'});
 });
