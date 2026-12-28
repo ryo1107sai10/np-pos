@@ -1,7 +1,7 @@
 // A compact, read-only view of the selected canonical records. The public
 // demo uses the same query contract over its isolated browser data.
 export const operationRecordKinds=Object.freeze({
- ticket:'本営業日の伝票','completed-ticket':'本日完了伝票一覧',line:'注文明細',payment:'決済明細',deposit:'前受金','partial-refund':'部分返金履歴',
+ ticket:'本営業日の伝票','completed-ticket':'本日完了伝票一覧',line:'注文明細',payment:'決済明細',deposit:'前受金','partial-refund':'部分返金履歴','settlement-cancellation':'会計取消履歴',
  'cast-attendance':'キャスト勤怠','cast-daily-attendance':'キャスト日別勤務集計',shift:'キャストシフト','staffLabor:attendance':'従業員勤怠',
  'payroll:records':'キャスト給与','staffPayroll:records':'従業員給与'
 });
@@ -9,6 +9,7 @@ const personKinds=new Set(['cast-attendance','cast-daily-attendance','shift','st
 const attendanceKinds=new Set(['cast-attendance','staffLabor:attendance']);
 const payrollKinds=new Set(['payroll:records','staffPayroll:records']);
 const ticketKinds=new Set(['ticket','line','payment','deposit']);
+const correctionKinds=new Set(['partial-refund','settlement-cancellation']);
 const kindName=kind=>operationRecordKinds[kind]??'業務記録';
 const iso=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v))&&new Date(Date.parse(v)).toISOString().slice(0,10)===v;
 const staffKind=kind=>kind.startsWith('staff');
@@ -18,10 +19,10 @@ export function operationalLookupQuery({kind,target,recordId='',start,end,revisi
  if(typeof recordId!=='string'||recordId.length>256||/[\u0000-\u001f]/.test(recordId))throw new Error('明細IDを確認してください。');
  target=target.trim();recordId=recordId.trim();
  if(kind==='completed-ticket')return {kind,revision,after};
- if(kind==='partial-refund'){
+ if(correctionKinds.has(kind)){
   const hasRange=Boolean(start||end);
-  if(hasRange&&(!iso(start)||!iso(end)||start>end||Date.parse(end)-Date.parse(start)>366*86400000))throw new Error('返金日の範囲を366日以内で指定してください。');
-  if(!target&&!recordId&&!hasRange)throw new Error('伝票ID、返金ID、返金日のいずれかを指定してください。');
+  if(hasRange&&(!iso(start)||!iso(end)||start>end||Date.parse(end)-Date.parse(start)>366*86400000))throw new Error('期間を366日以内で指定してください。');
+  if(!target&&!recordId&&!hasRange)throw new Error('伝票ID、記録ID、対象期間のいずれかを指定してください。');
   return {kind,revision,after,...(target&&{parent:target}),...(recordId&&{id:recordId}),...(hasRange&&{start,end})};
  }
  if(kind==='ticket'&&!target||ticketKinds.has(kind)&&kind!=='ticket'&&!target&&!recordId)throw new Error('本営業日の伝票IDを選択してください。');
@@ -30,7 +31,8 @@ export function operationalLookupQuery({kind,target,recordId='',start,end,revisi
 }
 function demoKindRows(state,kind,target){
  if(kind==='completed-ticket')return (state.tickets??[]).filter(row=>['departed','void','cancelled'].includes(row.status)).map(({id,number,status,guests,settlement})=>({id,number,status,guests,settlement:settlement?{total:settlement.total}:null}));
- if(kind==='partial-refund')return (state.partialRefunds??[]).slice().reverse().filter(row=>!target||row.ticketId===target);
+ if(correctionKinds.has(kind))return (kind==='settlement-cancellation'?state.cancelledSettlements??[]:state.partialRefunds??[])
+  .slice().reverse().filter(row=>!target||row.ticketId===target);
  if(kind==='ticket')return (state.tickets??[]).filter(row=>row.id===target);
  if(['line','payment','deposit'].includes(kind)){const key={line:'lines',payment:'payments',deposit:'deposits'}[kind];return (state.tickets??[]).filter(row=>!target||row.id===target).flatMap(row=>row[key]??[]);}
  if(kind==='cast-attendance')return state.castAttendance??[];
@@ -43,9 +45,17 @@ function demoKindRows(state,kind,target){
 const dateOf=row=>row.date??row.businessDate??row.effectiveDate??(row.month?row.month+'-01':null);
 const personOf=row=>row.castId??row.personId??null;
 export function demoOperationalLookup(state,query){
- const target=(query.kind==='ticket'?query.id:ticketKinds.has(query.kind)||query.kind==='partial-refund'?query.parent:query.person)??'',rows=demoKindRows(state,query.kind,target).filter(row=>(!query.id||row.id===query.id)&&(!personKinds.has(query.kind)||
-   (!target||personOf(row)===target)&&dateOf(row)>=query.start&&dateOf(row)<=query.end)
-   &&(query.kind!=='partial-refund'||!query.start||row.refundDate>=query.start&&row.refundDate<=query.end));
+ const {kind,id,parent,person,start,end}=query;
+ const target=(kind==='ticket'?id:ticketKinds.has(kind)||correctionKinds.has(kind)?parent:person)??'';
+ const rows=demoKindRows(state,kind,target).filter(row=>{
+   if(id&&row.id!==id)return false;
+   if(personKinds.has(kind))return (!target||personOf(row)===target)&&dateOf(row)>=start&&dateOf(row)<=end;
+   if(correctionKinds.has(kind)&&start){
+     const date=kind==='settlement-cancellation'?row.date:row.refundDate;
+     return date>=start&&date<=end;
+   }
+   return true;
+ });
  const offset=(query.after??-1)+1,page=rows.slice(offset,offset+20);
  return {kind:query.kind,revision:query.revision,rows:page.map((value,i)=>({cursor:offset+i,value})),next:page.length&&offset+page.length<rows.length?offset+page.length-1:null};
 }
@@ -57,9 +67,12 @@ export function operationalLookupResponse(result,query){
   if(!natural(cursor)||cursor<=prior||!Array.isArray(record)||record.length!==13||record[2]!==(query.kind==='cast-daily-attendance'?'cast-attendance':query.kind==='completed-ticket'?'ticket':query.kind)||typeof record.at(-1)!=='string')throw new Error('業務レコードの項目が一致しません。');
   prior=cursor;
   const raw=record.at(-1),parsed=JSON.parse(raw.startsWith('!')?raw.slice(1):raw),value=raw.startsWith('!')?parsed[0]:parsed;
-  const refund=query.kind==='partial-refund',date=refund?value?.refundDate:dateOf(value??{});
+  const refund=query.kind==='partial-refund',cancellation=query.kind==='settlement-cancellation';
+  const date=refund?value?.refundDate:dateOf(value??{});
   if(refund&&(!iso(date)||record[5]!==date||!natural(record[8])||record[8]===0||value.original?.settlement?.total-value.result?.settlement?.total!==record[8]))throw new Error('返金記録の金額または営業日が一致しません。');
-  if(!value||typeof value!=='object'||Array.isArray(value)||query.kind==='completed-ticket'&&(typeof value.id!=='string'||!value.id||!natural(value.number)||!['departed','void','cancelled'].includes(value.status)||value.guests!==null&&!natural(value.guests)||value.settlement!==null&&!natural(value.settlement?.total))||query.id&&value.id!==query.id||query.parent&&(refund?value.ticketId:record[4])!==query.parent||query.person&&personOf(value)!==query.person||query.start&&(!iso(date)||date<query.start||date>query.end))throw new Error('対象レコードが一致しません。');
+  if(cancellation&&(!iso(date)||record[5]!==date||record[3]!==value.id||value.receipt?.id!==value.ticketId||
+    value.receipt?.settlement?.total!==record[8]))throw new Error('会計取消記録の伝票と金額を確認してください。');
+  if(!value||typeof value!=='object'||Array.isArray(value)||query.kind==='completed-ticket'&&(typeof value.id!=='string'||!value.id||!natural(value.number)||!['departed','void','cancelled'].includes(value.status)||value.guests!==null&&!natural(value.guests)||value.settlement!==null&&!natural(value.settlement?.total))||query.id&&value.id!==query.id||query.parent&&(refund||cancellation?value.ticketId:record[4])!==query.parent||query.person&&personOf(value)!==query.person||query.start&&(!iso(date)||date<query.start||date>query.end))throw new Error('対象レコードが一致しません。');
   return {cursor,value};
  });
  if(result.next!==null&&(!rows.length||result.next!==prior))throw new Error('次の表示位置を確認してください。');
@@ -74,6 +87,13 @@ export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=fal
  const renderMoney=amount=>Number.isSafeInteger(amount)?yen(amount):'—';
  const shiftTime=value=>Number.isInteger(value)?String(Math.floor(value/60)).padStart(2,'0')+':'+String(value%60).padStart(2,'0'):'—';
  const rows=(model.result?.rows??[]).map(({value})=>{
+  if(kind==='settlement-cancellation'){
+   const label=value.mode==='actualRefund'?'実返金':'会計訂正';
+   const when=Number.isSafeInteger(value.at)?new Date(value.at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}):'—';
+   return `<article class="panel"><dl class="lr-money-list"><div><dt>伝票 ${escape(value.ticketNumber??'—')}<br><small>${escape(value.date??'')}</small></dt><dd>${escape(renderMoney(value.receipt?.settlement?.total))}</dd></div></dl>
+    <p>${escape(label)} ／ ${escape(when)}${value.reopenedAt?' ／ 再オープン済み':''}</p>
+    <p>${escape(value.reason??'')}</p><p class="form-hint">取消ID ${escape(value.id)}<br>伝票ID ${escape(value.ticketId)}</p></article>`;
+  }
   if(kind==='partial-refund'){
    const amount=value.original?.settlement?.total-value.result?.settlement?.total;
    const tenders=[['cash','現金'],['card','カード'],['qr','QR']].filter(([key])=>value.refundPayments?.[key]>0)
@@ -131,9 +151,9 @@ export function renderOperationalLookup(modal,state,{escape,yen,button,cloud=fal
  <h3>業務台帳の個別閲覧</h3><p class="form-hint">${cloud?'対象ID・期間だけを取得します。V8以降の保存方式の店舗管理者用です。':'デモの保存済み営業データから同じ条件で検索できます。'}</p>
  <div class="form-grid"><label class="field"><span>記録の種類</span><select name="operationalKind">${Object.entries(operationRecordKinds).map(([key,label])=>`<option value="${escape(key)}"${key===kind?' selected':''}>${escape(label)}</option>`).join('')}</select></label>
  <label class="field"><span>伝票ID・従業員ID（返金・勤怠・給与は任意）</span><input name="operationalTarget" list="operationalCandidates" maxlength="256" value="${escape(target)}" placeholder="IDで検索"><datalist id="operationalCandidates">${options.map(row=>`<option value="${escape(row.id)}">${escape(row.label??'')}</option>`).join('')}</datalist></label>
- <label class="field"><span>明細ID・返金ID（任意）</span><input name="operationalRecordId" maxlength="256" value="${escape(model.recordId??'')}" placeholder="明細IDで直接検索"></label>
- <label class="field"><span>開始日（返金・勤怠・給与）</span><input type="date" name="operationalStart" value="${escape(start??'')}" /></label>
- <label class="field"><span>終了日（返金・勤怠・給与）</span><input type="date" name="operationalEnd" value="${escape(end??'')}" /></label></div>
+ <label class="field"><span>明細ID・取消ID・返金ID（任意）</span><input name="operationalRecordId" maxlength="256" value="${escape(model.recordId??'')}" placeholder="明細IDで直接検索"></label>
+ <label class="field"><span>開始日（取消・返金・勤怠・給与）</span><input type="date" name="operationalStart" value="${escape(start??'')}" /></label>
+ <label class="field"><span>終了日（取消・返金・勤怠・給与）</span><input type="date" name="operationalEnd" value="${escape(end??'')}" /></label></div>
  ${!cloud&&tickets.length?`<div class="actions">${button('最新伝票IDを選ぶ','archive-operational-example',{tone:'quiet',id:tickets.at(-1).id})}</div>`:''}
  <div class="actions">${button('業務記録を検索','archive-operational-search',{tone:'primary',disabled:modal.loading})}${model.result?.next!=null?button('次の業務記録','archive-operational-next',{tone:'quiet',disabled:modal.loading}):''}</div>
  ${model.error?`<p class="notice" role="alert">${escape(model.error)}</p>`:''}

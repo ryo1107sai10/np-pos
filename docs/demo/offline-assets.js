@@ -1,6 +1,6 @@
 // Isolated public demo assets.
 self.npPosStatic = {
-  revision: 'fdd41febc1662f02003f',
+  revision: '2c00f5c2d1d7554f7f4f',
   assets: [
     ["accessibility.css","sha256-SGLarOD/nZRjmyNE6lP1q4FsGjGo/mOJYfyvj55aAFI="],
     ["accounting-csv.mjs","sha256-2opI/96GwbkBldOwAlF2pXsFuTqYDYkgbbDkkfsS7mU="],
@@ -42,7 +42,7 @@ self.npPosStatic = {
     ["close-evidence.mjs","sha256-iSrWHx0qXjOaZJB0Y1my1BLASmxHKJYBm9rtJRPe480="],
     ["close-review.mjs","sha256-2+KrAZs1VQvJRnIU//FZEc4+KxPCs6t7y/Wy4xRF2M8="],
     ["closed-period.mjs","sha256-ugpHtRpsOcArWNyeGvBop0EUIQ9XUXuho0Z5e2pM0Mc="],
-    ["cloud-client.mjs","sha256-PzVRJIm4BoSzRx2/L3q9vBNkZ7lnpT44jz8S8jTa/x0="],
+    ["cloud-client.mjs","sha256-42RIGmG/TGmGNRHKsA/qz3eVHjYUgsyGfZ0/+9zQxSA="],
     ["cloud-config.mjs","sha256-r3NPqkHrWpHIWjVd4PG7rbpZiaTabUCD8TP3HLkgWU0="],
     ["cloud-ui.css","sha256-V/lIePV70XNAPu554HLe4CFQabqE8b3UxKTo5MsIQ7U="],
     ["cloud-ui.mjs","sha256-8bdv2u+k2gQ5/5sNtbDxNlMvK60EpnprgfZGD53J1YA="],
@@ -96,7 +96,7 @@ self.npPosStatic = {
     ["layout-transfer.mjs","sha256-FHmbA+3Tqzw6SgB7sZNUBqRCAmFXJBnX+bmENn22uhY="],
     ["line-notification-content.mjs","sha256-5ouoaT0zOGqQ/S9eTizCGTve4Tsekyqj63qHP/YhCps="],
     ["line-notification-ui.mjs","sha256-O2VxJ7/Rde2rDsrD5rdf1+id5LsFPVUcYJkZJlg9mTg="],
-    ["live-order-response.mjs","sha256-Cy78OtBtLf4laEbefewDzfk7aJPWdBkXt5BPW202Qqc="],
+    ["live-order-response.mjs","sha256-NXgXepJFM5Y6ia3/MmlFMY3ZMSi1WQ3wuqX6FuD8BBA="],
     ["live-scope.mjs","sha256-bM0ynPCUQb0vM03+ECbiLnaTWUO0qcvHh9RvZ99Hd9I="],
     ["menu-availability-ui.mjs","sha256-AGUSA2aGeOQHQDxy1S2GI3Xme7fvsF/Rs4JJkgbXJAk="],
     ["menu-availability.mjs","sha256-GTTVuWL2gG7Wyi9dFY+H5TBpa1FeokxLAMidH3ajD+I="],
@@ -117,7 +117,7 @@ self.npPosStatic = {
     ["operational-alerts-ui.mjs","sha256-R0c+tB9W6iIlzM7cNUXLydbFYSm3b1eVT+aT4/zo9wQ="],
     ["operational-alerts.mjs","sha256-CjeW3b19zL1kXwrA4fQTItH44iV4BCGT8XcAm9w2QQU="],
     ["operational-audit.mjs","sha256-Xhw8dImSv409QhP0LSl2bJIXfb7LD6bVej4/foIJh2c="],
-    ["operational-record-ui.mjs","sha256-7bLPxx3bB13qHQDB78cwI5UmxAb9TLEintGYXV4uKPE="],
+    ["operational-record-ui.mjs","sha256-xlmy6DFwEXWlMSnuRvI01csxAQ9hCBN+vCVJc0Fn0bU="],
     ["operations-ui.css","sha256-8NGrtabp6bbU1Td8ZlZXhXzduON3abWiMZFnhPF2o3M="],
     ["operations-ui.mjs","sha256-VNcHY5NWjpcoh7pUO6E7WazPHTy5AP1DW2x6o8JVEqA="],
     ["order-concurrency.mjs","sha256-W2KxqJABRyWC8HdicsNIpWcGlyIneY9rh8knyqd2iAg="],

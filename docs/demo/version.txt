@@ -1,4 +1,4 @@
 NP POS public demo
-source=cf0a4a2+rotation-ng-validation
-assets=fdd41febc1662f02003f
+source=cancellation-ledger-20261228
+assets=2c00f5c2d1d7554f7f4f
 cloud=disabled
