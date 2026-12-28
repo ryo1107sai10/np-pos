@@ -33,6 +33,7 @@ import { isCustomerAnniversaries } from './customers.mjs';
 import { isValidOrderLineDiscountSnapshot } from './order-line-discount.mjs';
 import { isValidFloorBookingsSnapshot } from './floor-queue.mjs';
 import { validCommissionCampaignsSnapshot,validLineCampaignSnapshot,validCampaignLineSources } from './commission-campaigns.mjs';
+import {validRotationNgSnapshot} from './rotation-ng.mjs';
 
 const format = 'np-pos.demo-backup';
 export const demoBackupMaxBytes = 12 * 1024 * 1024;
@@ -53,7 +54,7 @@ function validateDemoSnapshot(state) {
       state[key] === undefined || identified(state[key]))) throw new Error(invalid);
   try {
     if (new Set(state.closedDays.map(({date})=>date)).size !== state.closedDays.length) throw new Error(invalid);
-    if(!validCloseEvidenceSnapshot(state)||!validCalculationRuleHistory(state)||!validMenuPriceHistory(state))throw new Error(invalid);
+    if(!validCloseEvidenceSnapshot(state)||!validCalculationRuleHistory(state)||!validMenuPriceHistory(state)||!validRotationNgSnapshot(state))throw new Error(invalid);
     if (state.customers?.some(({anniversaries})=>!isCustomerAnniversaries(anniversaries))) throw new Error(invalid);
     parseStoreConfiguration(JSON.stringify(exportStoreConfiguration(state)));
     if (state.rolePolicy !== undefined) normalizeRolePolicy(state.rolePolicy);

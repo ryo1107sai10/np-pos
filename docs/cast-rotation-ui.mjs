@@ -1,4 +1,5 @@
 import { activeCastAssignments, castRotationAssignmentLabels, castRotationEndLabels, castRotationLimit, getRotationAssignableCast, splitCastRotation } from './cast-rotation.mjs';
+import { rotationNgIdsForCustomer, rotationNgReason } from './rotation-ng.mjs';
 
 const clock = new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const time = new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -27,7 +28,7 @@ function rotationButton(api,label,action,ticket,row,{mode,next,source,tone='seco
 
 function renderActive(api,ticket,row,first) {
   const {escape,positions,eligible} = api;
-  const canSwap = first && eligible.has(first.castId) && !positions.has(first.castId);
+  const canSwap = first && eligible.has(first.castId) && !positions.has(first.castId) && !rotationNgReason(api.state,ticket,first.castId);
   const actions = (canSwap ? rotationButton(api,'次と交代','rotation-change',ticket,row,{mode:'swap',next:first,tone:'primary'}) : '')
     + rotationButton(api,'接客終了','rotation-change',ticket,row,{mode:'finish'});
   return `<li class="rotation-person" data-rotation-row="${escape(row.id)}">
@@ -39,9 +40,10 @@ function renderActive(api,ticket,row,first) {
 function renderWaiting(api,ticket,row,first) {
   const {escape,icon,ticketLabel,positions,eligible,openOptions=new Set()} = api;
   const source = positions.get(row.castId);
-  const description = !eligible.has(row.castId) ? '現在は勤務条件の対象外'
+  const blocked = rotationNgReason(api.state,ticket,row.castId);
+  const description = blocked ? `NG設定により割当不可 · ${blocked}` : !eligible.has(row.castId) ? '現在は勤務条件の対象外'
     : source ? `${ticketLabel(source.ticket)}で接客中` : `${time.format(row.queuedAt)} から待機中`;
-  const start = !eligible.has(row.castId) ? '' : source
+  const start = blocked || !eligible.has(row.castId) ? '' : source
     ? rotationButton(api,'移動して開始','rotation-transfer',ticket,row,{source:source.entry})
     : rotationButton(api,'接客開始','rotation-change',ticket,row,{mode:'start',tone:'primary'});
   const options = rotationButton(api,'割当を訂正','rotation-edit',ticket,row)
@@ -56,7 +58,7 @@ function renderWaiting(api,ticket,row,first) {
 }
 
 function rotationApi(state,api,now) {
-  return {...api,positions:activeCastAssignments(state),eligible:new Set(getRotationAssignableCast(state,now).map(({id}) => id))};
+  return {...api,state,positions:activeCastAssignments(state),eligible:new Set(getRotationAssignableCast(state,now).map(({id}) => id))};
 }
 
 export function renderCastRotationBoard(state, api) {
@@ -110,11 +112,25 @@ export function renderCastRotationBoard(state, api) {
 export function renderRotationAssignmentFields(state,ticket,{escape},current=null) {
   const {active,waiting} = splitCastRotation(ticket);
   const pendingIds = new Set([...active,...waiting].filter(row=>row!==current).map(({castId}) => castId));
-  const candidates = state.cast.filter(({id,enabled}) => enabled !== false && !pendingIds.has(id));
+  const blocked = state.cast.filter(({id,enabled}) => enabled !== false && !pendingIds.has(id) && rotationNgReason(state,ticket,id));
+  const candidates = state.cast.filter(({id,enabled}) => enabled !== false && !pendingIds.has(id) && !rotationNgReason(state,ticket,id));
   if (!candidates.length || !current && (ticket.castRotation ?? []).length >= castRotationLimit) return '';
   return `<label class="field"><span>${current?'キャスト':'待機に追加するキャスト'}</span><select name="rotationCastId" required>
     <option value="">選択してください</option>${candidates.map(({id,name}) => `<option value="${escape(id)}"${id===current?.castId?' selected':''}>${escape(name)}</option>`).join('')}</select></label>
+    ${blocked.length?`<p class="field-help rotation-ng-hint">NG設定で候補から除外：${blocked.map(({name})=>escape(name)).join('・')}。顧客詳細の「付け回しNG」を確認してください。</p>`:''}
     <label class="field"><span>担当区分</span><select name="rotationAssignmentKind">${Object.entries(castRotationAssignmentLabels).map(([value,label])=>`<option value="${value}"${value===(current?.assignmentKind??'main')?' selected':''}>${label}</option>`).join('')}</select></label>`;
+}
+
+function rotationNgSummary(state,ticket,api) {
+  const customers=[...new Set([ticket.customerId,...(ticket.companionCustomerIds??[])].filter(Boolean))]
+    .map(id=>(state.customers??[]).find(row=>row.id===id)).filter(Boolean);
+  const casts=new Map([...(state.cast??[]),...(state.archivedCast??[])].map(row=>[row.id,row.name]));
+  const rows=[];
+  for(const customer of customers){
+    for(const castId of rotationNgIdsForCustomer(state,customer.id,'customer'))rows.push(`お客様NG：${customer.name}様 → ${casts.get(castId)??'退籍キャスト'}`);
+    for(const castId of rotationNgIdsForCustomer(state,customer.id,'cast'))rows.push(`キャストNG：${casts.get(castId)??'退籍キャスト'} → ${customer.name}様`);
+  }
+  return rows.length?`<aside class="rotation-ng-summary"><strong>この伝票のNG設定</strong><ul>${rows.map(row=>`<li>${api.escape(row)}</li>`).join('')}</ul></aside>`:'';
 }
 
 export function renderCastRotationTicket(state, ticket, api, now = Date.now()) {
@@ -125,6 +141,7 @@ export function renderCastRotationTicket(state, ticket, api, now = Date.now()) {
     <h3 id="rotation-${key}">${title}</h3>
     ${rows.length?`<ul class="rotation-people">${rows.map(row=>renderPerson(model,ticket,row,waiting[0])).join('')}</ul>`:`<p class="rotation-empty">${empty}</p>`}</section>`;
   return {body:`<div class="rotation-detail">
+    ${rotationNgSummary(state,ticket,api)}
     ${group('接客中','active',active,renderActive,'接客中のキャストはいません。')}
     ${group('待機中','waiting',waiting,renderWaiting,'待機中のキャストはいません。')}
     ${add}${renderCastRotationHistory(ticket,api)}</div>`,canAdd:Boolean(add)};

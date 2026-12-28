@@ -1,5 +1,6 @@
 import { reassignSettledTicketReceivable } from './receivables.mjs';
 import { roleAllowsAction } from './role-policy.mjs';
+import { replaceCustomerRotationNgs, rotationNgConflictForCustomer, rotationNgConflictForTicket, rotationNgIdsForCustomer } from './rotation-ng.mjs';
 
 const settled = new Set(['paid', 'departed']);
 const editors = new Set(['admin', 'manager']);
@@ -333,6 +334,15 @@ function customerInput(state, incoming, previous) {
   const tags = fields.tags ?? [];
   check(Array.isArray(tags) && tags.length <= 15, 'タグは15件以内で登録できます。');
   const cleanedTags = [...new Set(tags.map((tag) => profileText(tag, 27, 'タグ', true).replace(/^#+/, '')))].filter(Boolean);
+  const castIds = new Set([...(state.cast ?? []),...(state.archivedCast ?? [])].map(({id})=>id));
+  const ngIds = (value,label,fallback) => {
+    const entries = value ?? fallback;
+    check(Array.isArray(entries) && entries.length <= 200 && entries.every(id => typeof id === 'string' && castIds.has(id))
+      && new Set(entries).size === entries.length, `${label}のキャストを確認してください。`);
+    return [...entries];
+  };
+  const customerNgCastIds = ngIds(fields.customerNgCastIds,'お客様からのNG',previous ? rotationNgIdsForCustomer(state,previous.id,'customer') : []);
+  const castNgCustomerIds = ngIds(fields.castNgCustomerIds,'キャストからのNG',previous ? rotationNgIdsForCustomer(state,previous.id,'cast') : []);
   check(isCustomerPhoto(fields.photo), '顧客写真を確認してください。');
   check(isCustomerAnniversaries(fields.anniversaries), '記念日は日付と50字以内の名前を、重複なしで10件まで登録できます。');
   return { name: profileText(fields.name, 60, '顧客名', true), kana: profileText(fields.kana, 60, 'ふりがな'), phone,
@@ -340,15 +350,18 @@ function customerInput(state, incoming, previous) {
     flagged: fields.flagged === true, creditEnabled: fields.creditEnabled === true, creditLimit,
     bottleKeeps: bottleRecords(fields.bottleKeeps), ...(fields.anniversaries?.length && {anniversaries:fields.anniversaries.map(({monthDay,label})=>({monthDay,label}))}),
     ...(email && {email}), ...(receiptRecipient && {receiptRecipient}),
-    ...(daysOff.length && {daysOff}), ...(cleanedTags.length && {tags:cleanedTags}), ...(fields.photo && {photo:fields.photo}) };
+    ...(daysOff.length && {daysOff}), ...(cleanedTags.length && {tags:cleanedTags}), ...(fields.photo && {photo:fields.photo}),
+    customerNgCastIds,castNgCustomerIds };
 }
 
 function writeCustomer(state, customer, previous, actor, now, allocateId) {
-  const row = { ...customer, id: previous?.id ?? allocateId(), createdByUid: previous ? previous.createdByUid ?? null : actor.id ?? null,
+  const {customerNgCastIds,castNgCustomerIds,...profile} = customer;
+  const row = { ...profile, id: previous?.id ?? allocateId(), createdByUid: previous ? previous.createdByUid ?? null : actor.id ?? null,
     createdAt: previous?.createdAt ?? now, updatedAt: now, firstVisitDate: previous?.firstVisitDate ?? '' };
   state.customers ??= [];
   if (previous) state.customers[state.customers.indexOf(previous)] = row;
   else state.customers.push(row);
+  replaceCustomerRotationNgs(state,row.id,{customerNgCastIds,castNgCustomerIds},allocateId);
   return row;
 }
 
@@ -419,6 +432,8 @@ function updateTicketCompanion(state,tickets,{customerId,mode},businessDate) {
   if (mode === 'add') {
     check(!ids.includes(customer.id),'このお客様は同席者に登録済みです。');
     check(ids.length < Math.min(20,ticket.guests - 1),'参加人数に合わせて来店人数を変更してください。');
+    const ngConflict = rotationNgConflictForTicket(state,ticket,[ticket.customerId,...ids,customer.id]);
+    check(!ngConflict,ngConflict);
     for (const copy of tickets) copy.companionCustomerIds = [...ids,customer.id];
     firstVisit(customer,businessDate);
   } else {
@@ -439,6 +454,8 @@ export function setTicketCustomer(state, ticket, { customerId }, actor) {
   check(['admin', 'manager', 'staff'].includes(actor.role), '伝票の顧客を変更する権限がありません。');
   const customer = ticketCustomerTarget(state, customerId);
   if (customer && ticket.customerId === customer.id) return;
+  const ngConflict = rotationNgConflictForTicket(state,ticket,[customer?.id,...(ticket.companionCustomerIds ?? [])]);
+  check(!ngConflict,ngConflict);
   updateTicketCustomer(state, [ticket], customer, state.day.date);
 }
 
@@ -497,6 +514,8 @@ export function applyCustomerCommand(state, action, actor, now, allocateId) {
       return;
     }
     const profile = customerInput(state, action.customer, previous);
+    const ngConflict = previous && rotationNgConflictForCustomer(state,previous.id,profile);
+    check(!ngConflict,ngConflict);
     if (previous && Object.hasOwn(action.customer,'bottleKeeps')
       && !roleAllowsAction(state,actor.role,'bottle-correct',actor.profileId)) {
       const saved=bottleRecords(previous.bottleKeeps);
@@ -555,7 +574,13 @@ export function applyCustomerCommand(state, action, actor, now, allocateId) {
   const daysOff = [...new Set([...(target.daysOff ?? []), ...(source.daysOff ?? [])])];
   if (daysOff.length) target.daysOff = daysOff;
   target.updatedAt = now;
+  const customerNgCastIds = [...new Set([...rotationNgIdsForCustomer(state,target.id,'customer'),...rotationNgIdsForCustomer(state,source.id,'customer')])];
+  const castNgCustomerIds = [...new Set([...rotationNgIdsForCustomer(state,target.id,'cast'),...rotationNgIdsForCustomer(state,source.id,'cast')])];
   rewriteTicketLinks(state, source.id, target.id);
+  const ngConflict = rotationNgConflictForCustomer(state,target.id,{customerNgCastIds,castNgCustomerIds});
+  check(!ngConflict,ngConflict);
+  replaceCustomerRotationNgs(state,target.id,{customerNgCastIds,castNgCustomerIds},allocateId);
+  state.rotationNgs = (state.rotationNgs ?? []).filter(row=>row.customerId!==source.id);
   state.customers = state.customers.filter(({id}) => id !== source.id);
 }
 

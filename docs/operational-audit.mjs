@@ -12,6 +12,7 @@ import {isProcurementCommand,getProcurement,receivedQuantity} from './procuremen
 import { getAutoExtensionSettings, getTableAutoExtensionEnabled, isVisitAutoExtensionPaused } from './auto-extension.mjs';
 import { depositGrossAmount, getCardFeeSettings } from './card-fee.mjs';
 import { bottleKeepFacts, findSettledCustomerTicket } from './customers.mjs';
+import { rotationNgIdsForCustomer } from './rotation-ng.mjs';
 import { getStoreSettings } from './store-settings.mjs';
 import { getReceivableBalance, getReceivableStatus } from './receivables.mjs';
 import { cashMovementCategories, cashMovementKinds, getCashMovement } from './cash-ledger.mjs';
@@ -332,9 +333,14 @@ function auditCustomers(before, after, action) {
   }
   if (action.type === 'mergeCustomers') {
     const source = previous.find(({ id }) => id === action.sourceId);
+    const previousDestination = previous.find(({id})=>id===action.targetId);
     const destination = latest.find(({ id }) => id === action.targetId);
     return { target: target('customer', destination.id, destination.name),
-      before: { sourceId: source.id, sourceName: source.name }, after: { destinationId: destination.id },
+      before: { sourceId: source.id, sourceName: source.name,
+        customerNgCastIds:rotationNgIdsForCustomer(previous,source.id,'customer'),castNgCustomerIds:rotationNgIdsForCustomer(previous,source.id,'cast'),
+        destinationCustomerNgCastIds:rotationNgIdsForCustomer(previous,previousDestination.id,'customer'),destinationCastNgCustomerIds:rotationNgIdsForCustomer(previous,previousDestination.id,'cast') },
+      after: { destinationId: destination.id,customerNgCastIds:rotationNgIdsForCustomer(after,destination.id,'customer'),
+        castNgCustomerIds:rotationNgIdsForCustomer(after,destination.id,'cast') },
       reason: textReason(action.reason) };
   }
   if (action.type === 'linkCustomer') {
@@ -353,15 +359,20 @@ function auditCustomers(before, after, action) {
       before:{bottle:bottleKeepFacts(oldBottle)},after:{bottle:bottleKeepFacts(newBottle),bottleAction:label},
       reason:reason?textReason(reason):label};
   }
+  const oldRotationNgs={customerNgCastIds:oldCustomer?rotationNgIdsForCustomer(before,oldCustomer.id,'customer'):[],
+    castNgCustomerIds:oldCustomer?rotationNgIdsForCustomer(before,oldCustomer.id,'cast'):[]};
+  const newRotationNgs={customerNgCastIds:rotationNgIdsForCustomer(after,newCustomer.id,'customer'),
+    castNgCustomerIds:rotationNgIdsForCustomer(after,newCustomer.id,'cast')};
   const changedFields = ['name', 'kana', 'phone', 'birthday', 'castId', 'memo', 'flagged', 'creditEnabled',
-    'creditLimit', 'bottleKeeps','email','receiptRecipient','daysOff','tags','photo','anniversaries']
-    .filter((key) => !sameValue(oldCustomer?.[key], newCustomer[key]));
+    'creditLimit', 'bottleKeeps','email','receiptRecipient','daysOff','tags','photo','anniversaries','customerNgCastIds','castNgCustomerIds']
+    .filter((key) => !sameValue(oldCustomer ? oldCustomer[key] ?? oldRotationNgs[key] : undefined,
+      Object.hasOwn(newRotationNgs,key)?newRotationNgs[key]:newCustomer[key]));
   if (!changedFields.length) return null;
-  const auditFields = ['name', 'castId', 'flagged', 'creditEnabled', 'creditLimit'].filter((key) => changedFields.includes(key));
-  const auditProfile = (customer) => customer
-    ? Object.fromEntries(auditFields.map((key) => [key, customer[key] ?? null])) : { present: false };
+  const auditFields = ['name', 'castId', 'flagged', 'creditEnabled', 'creditLimit','customerNgCastIds','castNgCustomerIds'].filter((key) => changedFields.includes(key));
+  const auditProfile = (customer,rotationNgs) => customer
+    ? Object.fromEntries(auditFields.map((key) => [key, rotationNgs[key] ?? customer[key] ?? null])) : { present: false };
   return { action: 'saveCustomer', target: target('customer', newCustomer.id, newCustomer.name),
-    before: auditProfile(oldCustomer), after: { ...auditProfile(newCustomer), changedFields },
+    before: auditProfile(oldCustomer,oldRotationNgs), after: { ...auditProfile(newCustomer,newRotationNgs), changedFields },
     reason: oldCustomer ? '顧客情報を更新' : '顧客を登録' };
 }
 

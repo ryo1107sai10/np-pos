@@ -593,6 +593,7 @@
   :where(html[data-theme="dark"]) .ops-practice-steps li[aria-current="step"] { border-color: #2763af; color: #b5d4ff; }
   :where(html[data-theme="dark"]) .ops-practice-steps .is-complete { color: #a0e5cb; border-color: #3a6e60; }
   :where(html[data-theme="dark"]) .rotation-list small { color: var(--muted); }
+  :where(html[data-theme="dark"]) .rotation-ng-summary { border-color: #a66b16; background: color-mix(in srgb,var(--np-warning,#a66b16) 7%,var(--np-surface,var(--panel))); }
   :where(html[data-theme="dark"]) .rotation-heading > span, :where(html[data-theme="dark"]) .rotation-person small, :where(html[data-theme="dark"]) .rotation-empty { color: var(--np-subtle,var(--muted)); }
   :where(html[data-theme="dark"]) .rotation-card, :where(html[data-theme="dark"]) .rotation-tables { background: var(--np-surface,var(--panel)); color: var(--np-ink,var(--text)); }
   :where(html[data-theme="dark"]) .rotation-card > header .btn { color: var(--np-brand,var(--accent)); }
@@ -665,6 +666,10 @@
   :where(html[data-theme="dark"]) .np-directory-inline { background: transparent; color: var(--np-directory-accent); }
   :where(html[data-theme="dark"]) .np-directory-inline:hover { background: #29243d; }
   :where(html[data-theme="dark"]) .np-directory-checks input { accent-color: #d5c9ff; }
+  :where(html[data-theme="dark"]) .np-customer-ng { border-color: #405e87; }
+  :where(html[data-theme="dark"]) .np-customer-ng-group { border-color: #405e87; }
+  :where(html[data-theme="dark"]) .np-customer-ng-list label { background: color-mix(in srgb,#7888a5 8%,transparent); }
+  :where(html[data-theme="dark"]) .np-customer-ng-list input { accent-color: #d5c9ff; }
   :where(html[data-theme="dark"]) .np-directory-bottle { border-color: #405e87; }
   :where(html[data-theme="dark"]) .modal .field :is(textarea[name=memo], textarea[name=csv], textarea[name=creditOverrideReason], textarea[name=customerCorrectionReason]) { border-color: #405e87; color: #eef3ff; background: #1e304a; }
   :where(html[data-theme="dark"]) .np-seat-customer { border-color: #405e87; background: linear-gradient(145deg, #202b40, #29243d); }

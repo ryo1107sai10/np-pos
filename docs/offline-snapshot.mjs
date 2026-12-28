@@ -33,8 +33,12 @@ function operationalExtras(state,store,now) {
       .map(({id,name,kana})=>({id,name,kana,restricted:true}));
   }
   if (can('changeCastRotation')) {
-    extra.rotation = state.tickets.filter(({status})=>status === 'open').map(({id,castRotation})=>[id,
+    const openTickets=state.tickets.filter(({status})=>status === 'open');
+    const customerIds=new Set(openTickets.flatMap(ticket=>[ticket.customerId,...(ticket.companionCustomerIds??[])].filter(Boolean)));
+    extra.rotation = openTickets.map(({id,castRotation})=>[id,
       (castRotation ?? []).filter(({endedAt})=>endedAt === null)]);
+    extra.rotationCustomers=(state.customers??[]).filter(({id})=>customerIds.has(id)).map(({id,name})=>({id,name,restricted:true}));
+    extra.rotationNgs=(state.rotationNgs??[]).filter(row=>customerIds.has(row.customerId));
     extra.duty = state.castRotationDutyProjection ?? state.castDutyProjection ?? getCastDutyProjection(state,now);
   }
   if (can('close') && role !== 'staff' && state.day.status === 'open') {
@@ -69,6 +73,10 @@ export async function restoreOfflineExtras(record,key) {
     if (extra.rotation) {
       const rotation = new Map(extra.rotation);
       state.tickets = state.tickets.map((ticket)=>rotation.has(ticket.id) ? {...ticket,castRotation:rotation.get(ticket.id)} : ticket);
+      const customers=new Map((state.customers??[]).map(row=>[row.id,row]));
+      for(const customer of extra.rotationCustomers??[])if(!customers.has(customer.id))customers.set(customer.id,customer);
+      state.customers=[...customers.values()];
+      state.rotationNgs=extra.rotationNgs??[];
       state.offlineRotation = true;
       if (extra.duty) state.castRotationDutyProjection = extra.duty;
     }

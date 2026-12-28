@@ -115,6 +115,12 @@ export function createBottleKeepDemo(now=Date.now()) {
 
 export function createRotationDemo(now = Date.now()) {
   let state = createPhaseTwoDemo('live',now);
+  const ticket=state.tickets.find(row=>row.status==='open'&&row.tableIds.includes('a1'));
+  const customer=state.customers[1];
+  if(ticket&&customer){
+    state=apply(state,{type:'setTicketCustomer',ticketId:ticket.id,customerId:customer.id},now-14*60_000,demoAdmin);
+    state=apply(state,{type:'saveCustomer',customerId:customer.id,customer:{customerNgCastIds:['cast2'],castNgCustomerIds:['cast3']}},now-13*60_000,demoAdmin);
+  }
   const assign = (tableId,castId,minutesAgo,assignmentKind='main',start=false) => {
     const ticketId = state.tickets.find(ticket=>ticket.status==='open'&&ticket.tableIds.includes(tableId)).id;
     const at = now - minutesAgo * 60_000;
@@ -126,10 +132,9 @@ export function createRotationDemo(now = Date.now()) {
     }
   };
   assign('a1','cast1',12,'main',true);
-  assign('a2','cast4',10,'main',true);
-  assign('a1','cast2',6);
-  assign('a1','cast3',3,'help');
-  assign('b1','cast4',2);
+  assign('a2','cast2',10,'main',true);
+  assign('a1','cast4',6);
+  assign('b1','cast3',3,'help');
   return state;
 }
 
