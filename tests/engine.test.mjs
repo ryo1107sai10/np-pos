@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDemo, apply, quote, summary, getTicketForTable, tableStatus, businessDate,
+import { createDemo, apply, floorSalesTotals, quote, summary, getTicketForTable, tableStatus, businessDate,
   getLayoutTables, getLayoutAreas, getTableLabel, layoutGrid, removeLayoutArea, exportLayout, parseLayoutFile } from '../docs/engine.mjs';
 
 const now = Date.parse('2026-11-16T14:41:00Z');
@@ -15,6 +15,17 @@ function openSample() {
 function seatSample(state, tableIds = ['a1'], guests = 2) {
   return apply(state, { type: 'seat', tableIds, guests, customer: 'サンプル', setId: 'set60' }, now);
 }
+
+test('floor sales match settled activity while other tables are open', () => {
+  let state = seatSample(openSample());
+  state = seatSample(state, ['a2']);
+  const ticketId = ticketAt(state).id;
+  const amount = quote(state,ticketId).remaining;
+  state = apply(state, { type:'settle', ticketId, payments:[{method:'cash',amount}] }, now);
+  assert.deepEqual(floorSalesTotals(state), {sales:amount,tickets:1,paidTickets:1});
+  state = apply(state, { type:'depart', ticketId }, now);
+  assert.deepEqual(floorSalesTotals(state), {sales:amount,tickets:1,paidTickets:0});
+});
 
 test('open, seat, multi-table move, order, extend, split settlement, release and close', () => {
   let state = seatSample(openSample(), ['a1', 'a2'], 2);

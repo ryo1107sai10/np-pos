@@ -39,7 +39,7 @@ import { getCustomRole, isCustomRoleId,roleGroupAllowed } from '../docs/role-pol
 import { staffPayrollMemberRoles } from '../docs/staff-payroll.mjs';
 import { isConcurrentOrder, isConcurrentSettlement, orderConcurrencyWindow } from '../docs/order-concurrency.mjs';
 import { ApiError, canOperate, projectState, requireCondition, roles, validateSnapshot, verifyCommand } from './policy.mjs';
-import { emailAddress, prepared, readRows, resultRow } from './db-queries.mjs';
+import { batchSnapshotReads, emailAddress, prepared, readRows, resultRow } from './db-queries.mjs';
 import {enforceAdminMfa,enforceRouteMfa} from './mfa-policy.mjs';
 import { defaultOwnerStoreLimit } from './request-limits.mjs';
 import { securityBatch, securityRow } from './security-events.mjs';
@@ -469,16 +469,26 @@ async function parseAuthorizedSnapshot(db,actor,storeId,rows,since,pendingOperat
   const omitPrintHistory=Boolean(hydrate&&printEntry&&partial),omitBookingHistory=Boolean(hydrate&&bookingEntry&&partial);
   // All parts are read-only and tied to the same role and revision. Fetch the
   // independent ledgers together so each does not add its own round trip.
+  // A small snapshot is well within the D1 response budget. Hydrate its
+  // independent ledgers in two request-local batches instead of competing
+  // with foreground writes through separate D1 requests.
+  let snapshotBytes;
+  if(options.omitExternalHistory&&manifest?.startsWith('NP-POS-SECTIONS-VJ\n')){
+    try{snapshotBytes=JSON.parse(manifest.slice(normalizedSectionManifestPrefix.length)).totalBytes;}
+    catch{/* Snapshot validation reports a malformed manifest. */}
+  }
+  const reader=Number.isSafeInteger(snapshotBytes)&&snapshotBytes<2*1024*1024&&typeof db.batch==='function'
+    ?batchSnapshotReads(db):db;
   const [scheduleRows,ticketRows,masterRows,profileRows,configRuleRows,storeConfigRows,printRows,bookingRows]=await Promise.all([
-    hydrate&&entries&&first.schedule_omitted!==1?readScheduleSnapshotRows(db,actor,storeId,fence,entries):[],
-    readTickets&&first.tickets_omitted!==1&&first.tickets_omitted!==3?readNativeTicketRows(db,actor,storeId,fence,ticketEntry,{activeOnly:first.tickets_omitted===2}):[],
-    readCatalog?readMasterCatalogRows(db,actor,storeId,fence,catalog,{omitArchive:omitMasterArchive,omitDetails:omitMasterDetails,integrity:masterIntegrityMode}):[],
-    readProfiles?readProfileRows(db,actor,storeId,fence,profile,{omit:omitProfiles}):[],
-    readProfiles?readConfigRuleRows(db,actor,storeId,fence,ruleEntries,{omit:omitConfigRules,openDate:options.configRuleOpenDate??null,deepRelationsMode:relationMode}):[],
-    readProfiles&&masterIntegrityMode?readStoreConfigRows(db,actor,storeId,fence,storeConfigEntries,{omit:omitStoreConfig,relationMode}):[],
-    hydrate&&printEntry?readPrintRows(db,actor,storeId,fence,printEntry,{omit:omitPrintHistory}):[],
-    hydrate&&bookingEntry?readBookingRows(db,actor,storeId,fence,bookingEntry,{omit:omitBookingHistory}):[],
-    readTickets&&first.tickets_omitted===1?verifyNativeTicketCoverage(db,storeId,first.revision,ticketEntry):undefined,
+    hydrate&&entries&&first.schedule_omitted!==1?readScheduleSnapshotRows(reader,actor,storeId,fence,entries):[],
+    readTickets&&first.tickets_omitted!==1&&first.tickets_omitted!==3?readNativeTicketRows(reader,actor,storeId,fence,ticketEntry,{activeOnly:first.tickets_omitted===2}):[],
+    readCatalog?readMasterCatalogRows(reader,actor,storeId,fence,catalog,{omitArchive:omitMasterArchive,omitDetails:omitMasterDetails,integrity:masterIntegrityMode}):[],
+    readProfiles?readProfileRows(reader,actor,storeId,fence,profile,{omit:omitProfiles}):[],
+    readProfiles?readConfigRuleRows(reader,actor,storeId,fence,ruleEntries,{omit:omitConfigRules,openDate:options.configRuleOpenDate??null,deepRelationsMode:relationMode}):[],
+    readProfiles&&masterIntegrityMode?readStoreConfigRows(reader,actor,storeId,fence,storeConfigEntries,{omit:omitStoreConfig,relationMode}):[],
+    hydrate&&printEntry?readPrintRows(reader,actor,storeId,fence,printEntry,{omit:omitPrintHistory}):[],
+    hydrate&&bookingEntry?readBookingRows(reader,actor,storeId,fence,bookingEntry,{omit:omitBookingHistory}):[],
+    readTickets&&first.tickets_omitted===1?verifyNativeTicketCoverage(reader,storeId,first.revision,ticketEntry):undefined,
   ]);
   const current=parseSnapshot(rows,since,pendingOperation,{...options,printRows,omitPrintHistory,bookingRows,omitBookingHistory,scheduleRows,ticketRows,masterRows,omitMasterArchive,profileRows,omitProfiles,configRuleRows,omitConfigRules,omitMasterDetails,storeConfigRows,omitStoreConfig});
   if(current.storage?.payrollOmittedParts)await verifyOmittedPayrollParts(db,storeId,current.revision,current.storage.payrollOmittedParts);
@@ -1083,15 +1093,18 @@ async function revokePayrollMembership(db,actor,storeId,memberUid,oldRole,role,p
   return {ok:true};
 }
 
-// A successful visit operation already has the exact committed state in memory. A
-// lightweight, fresh read still fences its response against revoked access,
-// role changes and a newer store revision.
-async function confirmVisitRevision(db,actor,storeId,revision,storage){
+// Keep the locally committed response when a newer revision contains only
+// independent hot operations. Recheck current access and the history fence.
+async function confirmVisitRevision(db,actor,storeId,revision,storage,allowNewer=false){
   const row=await resultRow(db,`SELECT s.revision,m.role,p.profile_id,l.ledger_revision
     FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=?
     LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid
     LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id AND l.source_revision=s.revision AND l.format_version=1 AND l.omitted_days=0
-    WHERE s.id=? AND s.revision=?`,actor.uid,storeId,revision);
+    WHERE s.id=? AND (s.revision=? OR (?=1 AND s.revision>? AND s.revision-?<=?
+      AND l.ledger_revision IS NOT NULL AND p.profile_id IS NULL
+      AND (SELECT COUNT(*) FROM np_operations o WHERE o.store_id=s.id AND o.revision>?
+        AND o.revision<=s.revision AND (o.operation='order' OR (m.role<>'staff' AND o.operation='settle')))=s.revision-?))`,
+    actor.uid,storeId,revision,allowNewer?1:0,revision,revision,orderConcurrencyWindow,revision,revision);
   if(!row||!['admin','manager','staff'].includes(row.role))return null;
   enforceAdminMfa(actor,row.role);
   return {unchanged:true,role:row.role,revision,...profileResponse(row),
@@ -1595,9 +1608,9 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   // snapshot only if the final revision update changed no rows. The read is an
   // optimization, not authority to write: all retries repeat membership and
   // command guards with the new revision. Missing reads use the normal fallback.
-  // Small legacy snapshots are cheap to re-read on the uncommon CAS miss.
-  // Skip preparing the full retry query on every successful legacy order.
-  const captureRetry = (canRebaseOrder||canRebaseVisit) && orderRetries > 0 && storage.format===3;
+  // A local lane already serializes ordinary competing writes. Prepare the
+  // full retry query only without a lane, where a CAS miss is more likely.
+  const captureRetry = (canRebaseOrder||canRebaseVisit) && orderRetries > 0 && storage.format===3 && !releaseLane;
   if(captureRetry)statements.push(snapshotStatement(db,actor,storeId,null,pendingOperation,true,hotOptions));
   const results = await db.batch(statements);
   if (results[0]?.meta?.changes && storeStorageUsage(storage).warning && !storeStorageUsage(current.storage)?.warning) {
@@ -1681,7 +1694,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   // Reauthorize at the committed revision as before. If no other write occurred,
   // there is no reason to transfer and decode the snapshot we just encoded.
   const confirmed=((canRebaseOrder||canRebaseVisit)&&!current.profileId
-    ?await confirmVisitRevision(db,actor,storeId,revision,storage)
+    ?await confirmVisitRevision(db,actor,storeId,revision,storage,hot&&liveVisitDelta===true)
     :null)??await snapshot(db,actor,storeId,revision,null,hotOptions);
   const committed=confirmed.unchanged?{state:next,storage,revision,role:confirmed.role,historyRevision:confirmed.historyRevision,...(confirmed.profileId&&{profileId:confirmed.profileId})}:confirmed;
   if(hot){

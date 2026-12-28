@@ -422,15 +422,17 @@ export function reconstructClosedHistory(rows,dates){
   }catch(error){if(error instanceof ApiError)throw error;throw incomplete();}
 }
 
-// Cancellation JSON remains in the regular section; its closed-day copy must
-// agree with the rows used to reconstruct the authoritative closed history.
-export function closedHistoryCancellationsMatch(state,reconstructed){
+// The operational cancellation and its closed-day copy must agree. Period
+// exports may omit line extensions that are preserved in the full archive.
+export function closedHistoryCancellationsMatch(state,reconstructed,{omitLineExtensions=false}={}){
   const dates=new Set(state.closedDays.map(({date})=>date));
   const canonical=(state.cancelledSettlements??[]).filter(row=>dates.has(row.date));
   const expected=new Map(canonical.map(row=>[row.date+'\n'+row.id,row]));
   const sorted=value=>Array.isArray(value)?value.map(sorted):object(value)?Object.fromEntries(Object.keys(value).sort().map(key=>[key,sorted(value[key])])):value;
+  const comparable=row=>omitLineExtensions&&Array.isArray(row.receipt?.lines)
+    ?{...row,receipt:{...row.receipt,lines:row.receipt.lines.map(({legacyExtension,...line})=>line)}}:row;
   return expected.size===canonical.length&&reconstructed.length===canonical.length&&reconstructed.every(row=>{
-    const key=row.date+'\n'+row.id,result=expected.has(key)&&JSON.stringify(sorted(expected.get(key)))===JSON.stringify(sorted(row));expected.delete(key);return result;
+    const key=row.date+'\n'+row.id,result=expected.has(key)&&JSON.stringify(sorted(comparable(expected.get(key))))===JSON.stringify(sorted(row));expected.delete(key);return result;
   });
 }
 

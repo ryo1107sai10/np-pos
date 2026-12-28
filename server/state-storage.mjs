@@ -467,7 +467,7 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
     const omittedBytes=omittedForContainer.reduce((sum,part)=>sum+part.bytes-2,0);
     if(omittedForContainer.some(part=>{const key=part.section===objectChildSection(name,'records')?'records':'attendance';return !Array.isArray(storedValue?.[key])||storedValue[key].length;}))invalidState();
     const sectionBytes = (mediaEntry?mediaEntry.fullBytes:bytes(json))+omittedBytes;
-    const entry={name,count:0,bytes:sectionBytes,reversed,...(mediaEntry&&{storedBytes:mediaEntry.storedBytes,mediaCount:mediaEntry.mediaCount,mediaBytes:mediaEntry.mediaBytes})};
+    const entry={name,count:0,bytes:sectionBytes,reversed,...(cancellationRelations&&{cancellationFragments:1}),...(mediaEntry&&{storedBytes:mediaEntry.storedBytes,mediaCount:mediaEntry.mediaCount,mediaBytes:mediaEntry.mediaBytes})};
     totalBytes += sectionCost(entry,entries.length);
     // Bound work even when a huge input will eventually fall back to V2.
     if (totalBytes > (allowLargeHistory&&preserve?storeLimit(useEntities,useMedia,deepRelationsMode)+(useInventory?maxInventoryLedgerBytes:0)+(useTyped?maxCashLedgerBytes:0)+(useRelations?maxPayrollRecordBytes:0)+(useAttendance?maxAttendanceRecordBytes:0)+(useSchedule?maxDailyWorkBytes+maxShiftJournalBytes:0)+(useNativeTickets?maxNativeTicketBytes:0)+(targetedTicketMode?maxMasterBytes:0)+(profileRuleMode?maxProfileBytes+configRuleLimit(targetedConfigRules):0)+(masterIntegrityMode?maxStoreConfigBytes:0)+(printLedgerMode?maxPrintLedgerBytes:0)+(streamedArchiveMode?bookingMaxBytes:0):compact||previousStorage?.format===3?maxFullStateBytes:maxStoreSnapshotBytes)) throw sizeError();
@@ -524,7 +524,7 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
   }
   const refundRelations=entries.some(entry=>entry.name==='partialRefunds'&&entry.reversed);
   const cancellationRelations=entries.some(entry=>entry.name==='cancelledSettlements'&&entry.reversed);
-  const typedFields=useTyped?operationalRowsFromFields(fields,useRelations,refundRelations,cancellationRelations):null,typedCount=typedFields?[...typedFields.values()].reduce((sum,rows)=>sum+rows.length,0)+omittedParts.reduce((sum,part)=>sum+part.count,0):0;
+  const typedFields=useTyped?operationalRowsFromFields(fields,useRelations,refundRelations,cancellationRelations,cancellationRelations):null,typedCount=typedFields?[...typedFields.values()].reduce((sum,rows)=>sum+rows.length,0)+omittedParts.reduce((sum,part)=>sum+part.count,0):0;
   const payrollParts=useRelations?[...payrollPartsFromFields(typedFields),...payrollOmittedParts]:[];
   const attendanceParts=useAttendance?[...attendancePartsFromFields(typedFields),...attendanceOmittedParts]:[];
   if(useRelations&&!validPayrollParts(payrollParts))throw sizeError();
@@ -594,6 +594,8 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
       external.push(entry);
     }
     else if(entry.count<1||isStreamedArchiveManifest(manifest)&&entry.name==='floorBookings'||isPrintLedgerManifest(manifest)&&entry.name==='printDocuments'||scheduleNormalized&&scheduleSections.includes(entry.name)||nativeTickets&&entry.name==='tickets'||isTargetedTicketManifest(manifest)&&masterSections.includes(entry.name)||isProfileRuleManifest(manifest)&&configRuleSections.includes(entry.name)||isMasterIntegrityManifest(manifest)&&(entry.name==='rolePolicy'||storeConfigSections.includes(entry.name)))invalidState();
+    if(entry.cancellationFragments!==undefined&&(entry.name!=='cancelledSettlements'||entry.cancellationFragments!==1||
+      !entry.reversed||!isStreamedArchiveManifest(manifest)))invalidState();
     if(entityNormalized&&reservedSection(entry.name))invalidState();
     if(entry.rowsVersion!==undefined||entry.entityCount!==undefined){
       if(!entityNormalized||entry.external!==undefined||entry.objectRowsVersion!==undefined||entry.rowsVersion!==1||!Number.isSafeInteger(entry.entityCount)||entry.entityCount<0||entry.count<Math.max(1,entry.entityCount)||
@@ -693,9 +695,10 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
     if(cashPartial&&!partial||!cashEntry&&cashRows.length||!typedNormalized&&operationalRows.length)invalidState();
     const refundRelations=streamedArchiveMode&&entries.some(entry=>entry.name==='partialRefunds'&&entry.reversed);
     const cancellationRelations=streamedArchiveMode&&entries.some(entry=>entry.name==='cancelledSettlements'&&entry.reversed);
+    const cancellationFragments=cancellationRelations&&entries.some(entry=>entry.name==='cancelledSettlements'&&entry.cancellationFragments===1);
     if(typedNormalized){
       if(operationalRows.some(row=>row.payload.startsWith('["V8",')!==relationalNormalized))invalidState();
-      sectionRows=mergeOperationalFields(sectionRows,operationalRows,typedCount-omittedParts.reduce((sum,part)=>sum+part.count,0),relationalNormalized,refundRelations,cancellationRelations);
+      sectionRows=mergeOperationalFields(sectionRows,operationalRows,typedCount-omittedParts.reduce((sum,part)=>sum+part.count,0),relationalNormalized,refundRelations,cancellationRelations,cancellationFragments);
     }
     const mediaPartial=Boolean(mediaEntry&&omitCustomerMedia===true);
     const inventoryPartial=Boolean(inventoryEntry&&omitInventory===true);
@@ -785,7 +788,7 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
     if(nativeTickets&&(ticketEntry.businessDate!==state.day?.date||ticketEntry.dayStatus!==state.day?.status))invalidState();
     let typed=null;
     if(typedNormalized){
-      const typedFields=operationalRowsFromFields(fields,relationalNormalized,refundRelations,cancellationRelations);
+      const typedFields=operationalRowsFromFields(fields,relationalNormalized,refundRelations,cancellationRelations,cancellationFragments);
       if([...typedFields.values()].reduce((sum,rows)=>sum+rows.length,0)+omittedParts.reduce((sum,part)=>sum+part.count,0)!==typedCount)invalidState();
       typed={typedNormalized:true,...(streamedArchiveMode&&{streamedArchiveMode:true,...(bookingEntry&&{bookingEntry,bookingLoadedRows:bookingData,...(bookingPartial&&{bookingsOmitted:true})})}),...(printLedgerMode&&{printLedgerMode:true,...(printEntry&&{printEntry,printLoadedRows:printData,...(printPartial&&{printOmitted:true})})}),typedRowCount:typedCount,typedFields,...(refundRelations&&{refundRelations})};
       if(relationalNormalized){

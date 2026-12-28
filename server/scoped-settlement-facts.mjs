@@ -2,10 +2,8 @@ import {ApiError,requireCondition} from './policy.mjs';
 import {readRows} from './db-queries.mjs';
 import {closedLedgerTables,closedLedgerColumnsSql,reconstructClosedHistory,closedHistoryCancellationsMatch} from './closed-ledger.mjs';
 import {openArchiveTables} from './active-ticket-scope.mjs';
-import {archiveLinePayloadSql} from './archive-line-extensions.mjs';
 
 const pageRows=100,pageBytes=512_000;
-const resolvedCancellationLine=archiveLinePayloadSql('v');
 const incomplete=()=>new ApiError(503,'settlement-facts-incomplete','締め済み伝票の明細または取消履歴が一致しません。');
 // Each stream has a unique, indexed order within a business date. The tender
 // kind is part of the cursor because payments and deposits share ordinals.
@@ -28,12 +26,10 @@ export async function readSettlementClosedHistory(db,actor,storeId,current,{star
   const records=[];
   for(const [kind,{name}] of Object.entries(closedLedgerTables)){
     const [a,b,c]=cursors[kind];
-    // Compatibility extensions cannot affect exported amounts. Only retain
-    // them for cancellations, whose archived copies are compared exactly.
+    // Compatibility extensions cannot affect exported amounts and remain
+    // in the archive for exact reconstruction and restoration.
     const columns=kind==='lines'?closedLedgerTables.lines.columns.map(column=>column==='line_payload'?
-      `CASE WHEN EXISTS(SELECT 1 FROM np_closed_ledger_tickets t WHERE t.store_id=v.store_id AND t.business_date=v.business_date
-        AND t.ordinal=v.record_ordinal AND t.record_kind='cancellation') THEN ${resolvedCancellationLine}
-        ELSE json_remove(v.line_payload,'$.legacyExtension') || '' END`:'v.'+column).join(','):closedLedgerColumnsSql(kind,'v');
+      "(json_remove(v.line_payload,'$.legacyExtension') || '')":'v.'+column).join(','):closedLedgerColumnsSql(kind,'v');
     let cursor=['',-1,-1,-1];
     for(;;){
       const rows=await readRows(db,`WITH access AS (
@@ -65,7 +61,7 @@ export async function readSettlementClosedHistory(db,actor,storeId,current,{star
     }
   }
   const result=reconstructClosedHistory(records,dates);
-  requireCondition(closedHistoryCancellationsMatch({closedDays:result.closedDays,cancelledSettlements:current.state.cancelledSettlements},result.cancellations),
+  requireCondition(closedHistoryCancellationsMatch({closedDays:result.closedDays,cancelledSettlements:current.state.cancelledSettlements},result.cancellations,{omitLineExtensions:true}),
     503,'settlement-facts-incomplete',incomplete().message);
   return result;
 }

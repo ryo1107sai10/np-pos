@@ -19,12 +19,40 @@ const rounds=Number(process.env.NP_POS_FLOOR_ROUNDS??6);
 const latency=Number(process.env.NP_POS_FLOOR_RTT_MS??80);
 const cpuRate=Number(process.env.NP_POS_FLOOR_CPU_RATE??2);
 const p95Budget=Number(process.env.NP_POS_FLOOR_P95_BUDGET_MS??0);
+const syncBudget=Number(process.env.NP_POS_FLOOR_SYNC_BUDGET_MS??5000);
 assert.ok(Number.isInteger(rounds)&&rounds>=2&&rounds<=24);
 assert.ok(Number.isInteger(latency)&&latency>=0&&latency<=400);
 assert.ok(Number.isInteger(cpuRate)&&cpuRate>=1&&cpuRate<=6);
 const docs=new URL('../docs/',import.meta.url);
 const here=fileURLToPath(new URL('.',import.meta.url));
 const fields=path=>JSON.stringify(fileURLToPath(new URL(path,import.meta.url)));
+
+function measureDatabase(db, samples) {
+  const statements=new WeakMap();
+  const measure=async (kind,execute)=>{
+    const started=performance.now();
+    try{return await execute();}
+    finally{samples.push({kind,ms:performance.now()-started});}
+  };
+  const wrap=(statement,kind)=>{
+    const wrapped={
+      bind:(...args)=>wrap(statement.bind(...args),kind),
+      first:(...args)=>measure(kind,()=>statement.first(...args)),
+      all:(...args)=>measure(kind,()=>statement.all(...args)),
+      run:(...args)=>measure(kind,()=>statement.run(...args)),
+    };
+    statements.set(wrapped,statement);
+    return wrapped;
+  };
+  return {
+    prepare(sql){
+      const kind=sql.includes('operation_actor_uid')?'snapshot':
+        sql.includes('np_live_visit_fields')?'visit':sql.includes('np_request_limits')?'limit':'other';
+      return wrap(db.prepare(sql),kind);
+    },
+    batch:batch=>measure('batch',()=>db.batch(batch.map(statement=>statements.get(statement)))),
+  };
+}
 
 async function makeWorker(){
   // Local fixture only. Firebase sign-in is represented by two isolated synthetic
@@ -34,6 +62,7 @@ async function makeWorker(){
     import {readRevisionEvents,revisionEventQuery} from ${fields('./revision-events.mjs')};
     import {openRevisionStream,wantsRevisionStream} from ${fields('./revision-stream.mjs')};
     import {consumeRequestLimit} from ${fields('./request-limits.mjs')};
+    const measureDatabase=${measureDatabase.toString()};
     export default {async fetch(request,env){
       const url=new URL(request.url);
       const actor=JSON.parse(env.OPERATORS).find(row=>request.headers.get('Authorization')==='Bearer '+row.token);
@@ -41,7 +70,9 @@ async function makeWorker(){
       try {
         if(!actor)return Response.json({error:{code:'unauthenticated'}},{status:401});
         if(env.LATENCY)await new Promise(resolve=>setTimeout(resolve,env.LATENCY/2));
-        const db=env.DB.withSession('first-primary');
+        const queries=[];
+        const session=env.DB.withSession('first-primary');
+        const db=url.pathname.endsWith('/commands')||url.pathname.endsWith('/state')?measureDatabase(session,queries):session;
         const started = performance.now();
         await consumeRequestLimit(db,actor,method);
         const authorized = performance.now();
@@ -64,7 +95,8 @@ async function makeWorker(){
         if(env.LATENCY)await new Promise(resolve=>setTimeout(resolve,env.LATENCY/2));
         return new Response(payload,{headers:{'content-type':'application/json',
           'server-timing':'limit;dur='+(authorized-started)+', operation;dur='+(completed-authorized),
-          'x-fixture-bytes':String(new TextEncoder().encode(payload).byteLength)}});
+          'x-fixture-bytes':String(new TextEncoder().encode(payload).byteLength),
+          'x-fixture-db':JSON.stringify(queries)}});
 
       }catch(error){return Response.json({error:{code:error.code,message:error.message}},{status:error.status??500});}
     }};
@@ -176,14 +208,23 @@ async function newTerminal(browser,assetOrigin,actor,storeId,viewport){
   const page=await context.newPage();
   const cdp=await context.newCDPSession(page);
   await cdp.send('Emulation.setCPUThrottlingRate',{rate:cpuRate});
-  const traffic=[],errors=[],stateReads=[];
+  const traffic=[],errors=[],stateReads=[],events=[];
   page.on('pageerror',error=>errors.push(error.message));
+  const eventRequest=(request,outcome)=>{
+    const url=new URL(request.url());
+    if(url.pathname.endsWith('/events'))events.push({
+      outcome,after:Number(url.searchParams.get('after')),ms:Math.round(request.timing().responseEnd),
+    });
+  };
+  page.on('requestfinished',request=>eventRequest(request,'finished'));
+  page.on('requestfailed',request=>eventRequest(request,'cancelled'));
   if(process.env.NP_POS_FLOOR_DEBUG==='1')page.on('requestfailed',request=>console.error('failed',new URL(request.url()).pathname,request.failure()));
   page.on('response',response=>{
     const pathname=new URL(response.url()).pathname;
     if(pathname.startsWith('/api/')&&(process.env.NP_POS_FLOOR_DEBUG==='1'||response.status()>=400))console.error('Fixture API',pathname,response.status());
     const diagnostics=()=>({httpMs:Math.round(response.request().timing().responseEnd),
-      timing:response.headers()['server-timing'],bytes:Number(response.headers()['x-fixture-bytes'])});
+      timing:response.headers()['server-timing'],bytes:Number(response.headers()['x-fixture-bytes']),
+      db:JSON.parse(response.headers()['x-fixture-db']??'[]')});
     if(pathname.endsWith('/commands'))void response.json().then(body=>traffic.push({status:response.status(),
       operation:response.request().postDataJSON(),revision:body.revision,code:body.error?.code,...diagnostics()})).catch(()=>{});
     if(pathname.endsWith('/state'))void response.finished().then(()=>stateReads.push(diagnostics())).catch(()=>{});
@@ -223,7 +264,7 @@ async function newTerminal(browser,assetOrigin,actor,storeId,viewport){
     }
     return route.abort();
   });
-  return {page,context,traffic,errors,stateReads};
+  return {page,context,traffic,errors,stateReads,events};
 }
 
 const press=(scope,name)=>scope.getByRole('button',{name,exact:true}).click();
@@ -304,7 +345,7 @@ try {
     results.orderTap.push(...orders.map(({tap})=>tap));
     const orderSaved=performance.now();
     try{
-      await Promise.all([[phone,'烏龍茶'],[pad,'ハイボール']].map(([page,product])=>page.waitForFunction(name=>document.querySelector('.detail[data-ticket]')?.textContent.includes(name),product,{timeout:5000})));
+      await Promise.all([[phone,'烏龍茶'],[pad,'ハイボール']].map(([page,product])=>page.waitForFunction(name=>document.querySelector('.detail[data-ticket]')?.textContent.includes(name),product,{timeout:20000})));
     }catch(error){
       for(const terminal of terminals)console.error('Peer sync:',await detail(terminal.page).innerText(),terminal.traffic.map(({status,operation,revision,code})=>({status,type:operation.command.type,revision,code})));
       throw error;
@@ -323,7 +364,7 @@ try {
     results.order.push(mixedOrder.driver);
     results.orderTap.push(mixedOrder.tap);
     const checkoutSaved=performance.now();
-    await observer.waitForFunction(id=>document.querySelector(`.floor-content [data-action=table][data-id="${id}"].seat-paid`),table.id,{timeout:5000});
+    await observer.waitForFunction(id=>document.querySelector(`.floor-content [data-action=table][data-id="${id}"].seat-paid`),table.id,{timeout:20000});
     results.checkoutSync.push(elapsed(checkoutSaved));
     console.log(JSON.stringify({round:n+1,roundMs:elapsed(orderStart),orderSync:results.orderSync.at(-1),checkout:results.checkout.at(-1),checkoutSync:results.checkoutSync.at(-1)}));
     await sleep(160);
@@ -355,12 +396,13 @@ try {
     assert.ok(operators.some(({uid})=>uid===JSON.parse(row.payload).actor.id));
   }
   for(const {traffic,errors} of terminals)assert.deepEqual({failed:traffic.filter(row=>row.status!==200),errors},{failed:[],errors:[]});
-  console.log(JSON.stringify({requests:terminals.map(({traffic,stateReads},index)=>({
-    terminal:index===0?'phone':'ipad',commands:traffic.map(({operation,httpMs,timing,bytes})=>({type:operation.command.type,httpMs,timing,bytes})),
-    stateReads,
+  console.log(JSON.stringify({requests:terminals.map(({traffic,stateReads,events},index)=>({
+    terminal:index===0?'phone':'ipad',commands:traffic.map(({operation,httpMs,timing,bytes,db})=>({type:operation.command.type,httpMs,timing,bytes,db})),
+    stateReads,events,
   }))}));
   const timingsMs=Object.fromEntries(Object.entries(results).map(([name,values])=>[name,stats(values)]));
   console.log(JSON.stringify({timingsMs,orders:rounds*3,settlements:rounds,duplicates:0,syncDrift:0}));
+  assert.ok(timingsMs.orderSync.max<=syncBudget&&timingsMs.checkoutSync.max<=syncBudget,'The peer UI exceeded the synchronization budget');
   if(p95Budget>0){
     assert.ok(timingsMs.orderTap.p95<=p95Budget,'Order p95 exceeds the tap-to-paint budget');
     assert.ok(timingsMs.checkoutTap.p95<=p95Budget,'Checkout p95 exceeds the tap-to-paint budget');

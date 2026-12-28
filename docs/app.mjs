@@ -54,7 +54,7 @@ import { renderSecurityAudit } from './security-audit-ui.mjs';
 import { bookingForTable, getFloorBooking, isActiveBooking } from './floor-queue.mjs';
 import { bookingTimeLabel,renderFloorBookingClose,renderFloorBookingEditor,renderFloorQueue,renderFloorQueueResults } from './floor-queue-ui.mjs';
 import { renderCommissionCampaigns,renderCommissionCampaignEditor,renderCommissionCampaignCancel } from './commission-campaign-ui.mjs';
-import { apply, businessDate, createDemo, createFloorLookup, discountReasonCodes, exportStoreConfiguration, getItemCommission, getLayoutAreas, getLayoutTables, getManagerDiscountLimit, getOverdueExtensionCount, getTableLabel, getTicketForTable, getTicketTableLabels, maxOverdueExtensionCount, parseStoreConfiguration, quote, summary, tableStatus, yen } from './engine.mjs';
+import { apply, businessDate, createDemo, createFloorLookup, discountReasonCodes, exportStoreConfiguration, floorSalesTotals, getItemCommission, getLayoutAreas, getLayoutTables, getManagerDiscountLimit, getOverdueExtensionCount, getTableLabel, getTicketForTable, getTicketTableLabels, maxOverdueExtensionCount, parseStoreConfiguration, quote, summary, tableStatus, yen } from './engine.mjs';
 import { icon } from './icons.mjs';
 import { getCancellationRefundPayments, orderTaxOverrideRates, previewSettledContents, previewPartialRefund } from './engine.mjs';
 import { partialRefundsFor,validMixedRefundAllocation,validRowRefundRequest,validTenderRefundRequest,originalFeeRefundPolicy,originalTenderFeeRefundPolicy } from './partial-refund.mjs';
@@ -1146,7 +1146,7 @@ function renderFloorActions(isOpen) {
 }
 
 function renderMetrics(lookup) {
-  const totals = cloudState.liveScope?{paidTickets:state.tickets.filter(row=>row.status==='paid').length}:summary(state);
+  const totals = cloudState.liveScope?{paidTickets:state.tickets.filter(row=>row.status==='paid').length}:floorSalesTotals(state);
   const month = state.day.date.slice(0,7);
   const monthlySales = cloudState.liveScope ? state.floorMonthSales : state.floorMonthSales ?? getMonthlyReportSales(state,month,totals);
   const [year,monthNumber] = month.split('-').map(Number);
@@ -2013,6 +2013,7 @@ function render({ preserveFocus = false } = {}) {
   if (page === 'payroll' || page === 'staff-payroll') filterPayrollNames(app.querySelector('[data-pay-selection]'),payrollNameQueries[page] ?? '');
   const newTicket=app.querySelector('.detail[data-ticket]')?.dataset.ticket;
   for(const {selector,top,left,area:scrollArea} of scrollState){
+    if(!top&&!left)continue;
     if((selector==='.detail-inner'||selector==='.ticket-lines')&&previousTicket!==newTicket)continue;
     const el=app.querySelector(selector);
     if(el&&(selector!=='.layout-stage-scroll'||scrollArea===el.getAttribute('aria-label'))){el.scrollTop=top;el.scrollLeft=left;}

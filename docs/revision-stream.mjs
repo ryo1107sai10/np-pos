@@ -6,7 +6,7 @@ const kinds=new Set(['revisions','idle','reset','access-denied','unavailable']);
 const fail=()=>new Error('無効な同期ストリームです。');
 export const isRevisionStream=response=>String(response.headers.get('content-type')??'').split(';')[0].trim().toLowerCase()==='text/event-stream';
 
-export async function readRevisionStream(response,{signal}={}){
+export async function readRevisionStream(response,{signal,onBytes}={}){
   if(!isRevisionStream(response)||!response.body?.getReader)throw fail();
   const reader=response.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});
   let buffer='',bytes=0,event='',id=null,data=[];
@@ -52,6 +52,7 @@ export async function readRevisionStream(response,{signal}={}){
       const {value,done}=await reader.read();
       if(done){buffer+=decoder.decode();const result=consume();if(result)return result;throw fail();}
       bytes+=value.byteLength;if(bytes>maxStreamBytes)throw fail();
+      if(value.byteLength)onBytes?.();
       buffer+=decoder.decode(value,{stream:true});const result=consume();if(result)return result;
     }
   }catch{throw fail();}

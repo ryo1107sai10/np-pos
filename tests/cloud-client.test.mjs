@@ -173,6 +173,21 @@ test('authenticated fetch SSE uses incremental frames, falls back to authorized 
   await waitUntil(()=>separate.client.snapshot.store===null);assert.equal(separate.client.snapshot.state,null);assert.equal(denied.waiting.length,1);
 });
 
+test('a stalled revision stream catches up before the idle poll',async t=>{
+  let connected=false;
+  const {client,setRevision,calls}=service(t,{revisionWaitMs:8000,events:()=>new Response(
+    new ReadableStream({start(controller){
+      controller.enqueue(new TextEncoder().encode(': connected\n\n'));
+      connected=true;
+    }}),{headers:{'Content-Type':'text/event-stream'}})});
+  setRevision(1);
+  await client.start();await client.enterStore('shop');
+  await waitUntil(()=>connected);
+  setRevision(2);
+  await waitUntil(()=>client.snapshot.revision===2,4800);
+  assert.equal(calls.filter(call=>call.path.endsWith('/state')).at(-1).query.get('since'),'1');
+});
+
 test('revision stream applies an ordered notification using the role-projected snapshot and resumes from its real revision',async t=>{
   const stream=deferredEvents();
   const {client,setRevision,calls}=service(t,{events:stream.events,revisionWaitMs:1000,role:'staff',

@@ -25,6 +25,7 @@ const maxCells=12000, maxGroupBytes=900000;
 // releases contain unkeyed rule/assignment rows; retain their ordinal until
 // they have an explicit natural identity. A section is a trusted namespaced ID.
 function identity(row,entry){
+ if(row[2]==='settlement-cancellation-fragment')return 'fragment:'+JSON.stringify([entry.id,entry.part]);
  const id=row[3];
  if(text(id)&&id.length)return 'id:'+id;
  const person=entry?.castId??entry?.personId, date=entry?.date??entry?.businessDate??entry?.effectiveDate??entry?.month;
@@ -167,9 +168,11 @@ export async function readRelationalPage(db,actor,storeId,{kind,id=null,parent=n
   (!(kind==='ticket'||['line','payment','deposit'].includes(kind))||id!==null||parent!==null),400,'operational-query-invalid','対象ID、期間、保存番号を指定してください。');
  // Access is deliberately limited to the built-in administrator. The
  // relational payload includes personal and accounting fields.
- const filter=[`h.record_kind=?`],args=[kind==='cast-daily-attendance'?'cast-attendance':kind];
+ const cancellation=kind==='settlement-cancellation';
+ const filter=cancellation?["h.record_kind IN ('settlement-cancellation','settlement-cancellation-summary')"]:['h.record_kind=?'];
+ const args=cancellation?[]:[kind==='cast-daily-attendance'?'cast-attendance':kind];
  if(kind==='cast-attendance'||kind==='cast-daily-attendance'){filter.push('h.section=?');args.push(kind==='cast-attendance'?'castAttendance':'attendances');}
- const refund=kind==='partial-refund',cancellation=kind==='settlement-cancellation';
+ const refund=kind==='partial-refund';
  if(cancellation){
   requireCondition(person===null,400,'operational-query-invalid','取消ID、伝票IDまたは営業日を指定してください。');
   filter.push("h.section='cancelledSettlements'");
@@ -188,7 +191,7 @@ export async function readRelationalPage(db,actor,storeId,{kind,id=null,parent=n
    SELECT 1 FROM np_state_chunks marker JOIN json_each(substr(marker.payload,20),'$.entries') e
    WHERE marker.store_id=a.id AND marker.position=0 AND json_extract(e.value,'$.name')='cancelledSettlements'
      AND json_extract(e.value,'$.bytes')>2 AND (json_extract(e.value,'$.reversed')<>1 OR json_extract(e.value,'$.entityCount')<>
-       (SELECT COUNT(*) FROM np_operation_entities h WHERE h.store_id=a.id AND h.section='cancelledSettlements' AND h.record_kind='settlement-cancellation'))))`:refund?`NOT EXISTS (SELECT 1 FROM np_state_chunks marker JOIN json_each(substr(marker.payload,20),'$.entries') e
+       (SELECT COUNT(*) FROM np_operation_entities h WHERE h.store_id=a.id AND h.section='cancelledSettlements' AND h.record_kind IN ('settlement-cancellation','settlement-cancellation-summary')))))`:refund?`NOT EXISTS (SELECT 1 FROM np_state_chunks marker JOIN json_each(substr(marker.payload,20),'$.entries') e
    WHERE marker.store_id=a.id AND marker.position=0 AND json_extract(e.value,'$.name')='partialRefunds'
      AND json_extract(e.value,'$.bytes')>2 AND json_extract(e.value,'$.reversed')<>1)`:'1';
  if(start!==null){filter.push('h.business_date BETWEEN ? AND ?');args.push(start,end);}
@@ -213,6 +216,7 @@ export async function readRelationalPage(db,actor,storeId,{kind,id=null,parent=n
   cancellation?'一部の取消は伝票履歴で確認してください。':'返金履歴の分割保存が完了していません。日報や伝票履歴で確認してください。');
  const result=rows.filter(row=>row.kind==='record').map(row=>{
   let raw;try{const [tag,root,cells]=JSON.parse(row.payload);if(tag!=='V8')throw invalid();raw=joinOperationalRecord(root,cells);}catch(e){throw invalid();}
+  if(cancellation&&raw[2]==='settlement-cancellation-summary')raw[2]='settlement-cancellation';
   return {cursor:row.cursor,record:raw};
  });
  // A budget-limited page keeps the same revision and its last returned

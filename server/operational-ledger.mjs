@@ -68,8 +68,99 @@ export function operationalRecord(section,position,payload,relational=false,refu
    text(entry.method),integer(entry.quantity),integer(entry.minutes),payload];
  }catch(error){if(error instanceof ApiError)throw error;throw unsupported();}
 }
-// Keep oversized historical receipts readable through their original frames.
-// Every representable cancellation has stable identity and typed field rows.
+const cancellationSection='cancelledSettlements';
+const summaryKind='settlement-cancellation-summary';
+const fragmentKind='settlement-cancellation-fragment';
+
+function cancellationSummary(value){
+ const receipt=value?.receipt;
+ if(!id(value?.id)||!id(value.ticketId)||receipt?.id!==value.ticketId||!isReportDate(value.date))throw unsupported();
+ const reason=typeof value.reason==='string'&&value.reason.length>512
+  ?value.reason.slice(0,512).replace(/[\uD800-\uDBFF]$/,'')+'…':value.reason;
+ return {
+  id:value.id,ticketId:value.ticketId,ticketNumber:value.ticketNumber,date:value.date,at:value.at,
+  mode:value.mode,reason,reopenedAt:value.reopenedAt,refundDate:value.refundDate,
+  receipt:{id:receipt.id,settlementRevision:receipt.settlementRevision,settlement:{total:receipt.settlement?.total}},
+ };
+}
+
+function summaryRow(value,position,parts,frames){
+ const summary=cancellationSummary(value);
+ const payload=JSON.stringify({...summary,parts,frames});
+ const row=operationalRecord(cancellationSection,position,payload,true,false,true);
+ row[2]=summaryKind;
+ return row;
+}
+
+function fragmentRow(position,{id,part,text}){
+ return [cancellationSection,position,fragmentKind,null,null,null,null,null,null,null,null,null,JSON.stringify({id,part,text})];
+}
+
+function encodeCancellationGroup(frames,start){
+ const framed=frames[0].startsWith('~');
+ const value=JSON.parse(frames.map(frame=>framed?frame.slice(1):frame).join(''));
+ const parts=[];
+ for(const [frameIndex,frame] of frames.entries()){
+  let startAt=0;
+  while(startAt<frame.length){
+   let end=Math.min(startAt+16_000,frame.length);
+   if(end<frame.length&&/[\uD800-\uDBFF]/.test(frame[end-1]))end--;
+   parts.push(fragmentRow(start+frameIndex,{id:value.id,part:parts.length,text:frame.slice(startAt,end)}));
+   startAt=end;
+  }
+ }
+ return [summaryRow(value,start,parts.length,frames.length),...parts];
+}
+
+function cancellationRows(pieces,fragmented){
+ if(!fragmented)return pieces.map((payload,position)=>cancellationRecord(cancellationSection,position,payload)).filter(Boolean);
+ if(pieces.length===1&&pieces[0]==='[]')return [];
+ const rows=[];
+ for(let start=0;start<pieces.length;){
+  const ordinary=cancellationRecord(cancellationSection,start,pieces[start]);
+  if(ordinary){rows.push(ordinary);start++;continue;}
+  let end=start+1;
+  if(pieces[start].startsWith('~')){
+   while(end<pieces.length&&pieces[end].startsWith('~'))end++;
+   if(!pieces[end]?.startsWith('^'))throw unsupported();
+   end++;
+  }
+  rows.push(...encodeCancellationGroup(pieces.slice(start,end),start));
+  start=end;
+ }
+ return rows;
+}
+
+function unpackCancellationParts(summaries,fragments){
+ const out=[];
+ for(const [id,header] of summaries){
+  const summary=JSON.parse(header.at(-1));
+  const parts=(fragments.get(id)??[]).sort((a,b)=>a.part-b.part);
+  if(parts.length!==summary.parts||parts.some((part,index)=>part.part!==index))throw invalid();
+  fragments.delete(id);
+  const frames=Array.from({length:summary.frames},()=>[]);
+  let previousPosition=header[1];
+  for(const part of parts){
+   const frame=frames[part.position-header[1]];
+   if(!frame||part.position<previousPosition)throw invalid();
+   frame.push(part.text);
+   previousPosition=part.position;
+  }
+  if(frames.some(frame=>!frame.length))throw invalid();
+  const joined=frames.map(frame=>frame.join(''));
+  if(joined.length>1&&(joined.slice(0,-1).some(frame=>!frame.startsWith('~'))||!joined.at(-1).startsWith('^')))throw invalid();
+  const full=joined.map(frame=>joined.length>1?frame.slice(1):frame).join('');
+  if(!same(summaryRow(JSON.parse(full),header[1],parts.length,frames.length),header))throw invalid();
+  for(const [index,payload] of joined.entries())out.push({section:cancellationSection,position:header[1]+index,payload});
+ }
+ if(fragments.size)throw invalid();
+ return out;
+}
+
+// The inline representation remains readable during migration. A compact
+// record can be indexed directly and a large receipt is partitioned before
+// entering the operational ledger.
+
 function cancellationRecord(section,position,payload){
  if(payload==='[]'||!payload.startsWith('{')||bytes(payload)>payloadLimit)return null;
  try{
@@ -81,13 +172,13 @@ function cancellationRecord(section,position,payload){
   throw error;
  }
 }
-export function operationalRowsFromFields(fields,relational=false,refundRelations=false,cancellationRelations=false){
+export function operationalRowsFromFields(fields,relational=false,refundRelations=false,cancellationRelations=false,cancellationFragments=false){
  const result=new Map();
  for(const [section,pieces] of fields){
   const route=operationalType(section,relational,refundRelations,cancellationRelations);
   if(!route)continue;
   if(route.kind==='settlement-cancellation'){
-   const rows=pieces.map((payload,position)=>cancellationRecord(section,position,payload)).filter(Boolean);
+   const rows=cancellationRows(pieces,cancellationFragments);
    if(rows.length)result.set(section,rows);
    continue;
   }
@@ -98,22 +189,40 @@ export function operationalRowsFromFields(fields,relational=false,refundRelation
  }
  return result;
 }
-export function unpackOperationalRows(rows,relational=false,refundRelations=false,cancellationRelations=false){
- const result=[];
+export function unpackOperationalRows(rows,relational=false,refundRelations=false,cancellationRelations=false,cancellationFragments=false){
+ const result=[],summaries=new Map(),fragments=new Map();
  for(const row of rows){
   let data;try{data=JSON.parse(row.payload);if(data[0]==='V8')data=joinOperationalRecord(data[1],data[2]);}catch(error){if(error instanceof ApiError)throw error;throw invalid();}
   if(!Array.isArray(data)||data.length!==operationalTable.columns.length)throw invalid();
+  if(cancellationFragments&&data[0]===cancellationSection&&[summaryKind,fragmentKind].includes(data[2])){
+   try{
+    const value=JSON.parse(data.at(-1));
+    if(data[2]===summaryKind){
+     if(!natural(value.parts)||value.parts<1||value.parts>16000||
+        !natural(value.frames)||value.frames<1||value.frames>value.parts||summaries.has(value.id)||
+        !same(summaryRow(value,data[1],value.parts,value.frames),data))throw invalid();
+     summaries.set(value.id,data);
+    }else{
+     if(!id(value.id)||!natural(value.part)||!natural(data[1])||typeof value.text!=='string'||!value.text||
+        value.text.length>16000||!same(fragmentRow(data[1],value),data))throw invalid();
+     const list=fragments.get(value.id)??[];
+     list.push({...value,position:data[1]});fragments.set(value.id,list);
+    }
+   }catch{throw invalid();}
+   continue;
+  }
   let expected;try{expected=operationalRecord(data[0],data[1],data.at(-1),relational,refundRelations,cancellationRelations);}catch{throw invalid();}
   if(!same(expected,data))throw invalid();
   result.push({section:data[0],position:data[1],payload:data.at(-1)});
  }
- return result;
+ try{return [...result,...unpackCancellationParts(summaries,fragments)];}catch{throw invalid();}
 }
-export function mergeOperationalFields(sectionRows,typedRows,expectedCount,relational=false,refundRelations=false,cancellationRelations=false){
- const decoded=unpackOperationalRows(typedRows,relational,refundRelations,cancellationRelations);
- if(decoded.length!==expectedCount)throw invalid();
+export function mergeOperationalFields(sectionRows,typedRows,expectedCount,relational=false,refundRelations=false,cancellationRelations=false,cancellationFragments=false){
+ if(typedRows.length!==expectedCount)throw invalid();
+ const decoded=unpackOperationalRows(typedRows,relational,refundRelations,cancellationRelations,cancellationFragments);
  // Base rows cannot masquerade as typed records; sentinels remain in the base.
- for(const row of sectionRows){let actual;try{actual=cancellationRelations&&row.section==='cancelledSettlements'?cancellationRecord(row.section,row.position,row.payload):operationalRecord(row.section,row.position,row.payload,relational,refundRelations);}catch{throw invalid();}if(actual)throw invalid();}
+ for(const row of sectionRows){let actual;try{actual=cancellationRelations&&row.section===cancellationSection
+   ?(cancellationFragments&&row.payload!=='[]')||cancellationRecord(row.section,row.position,row.payload):operationalRecord(row.section,row.position,row.payload,relational,refundRelations);}catch{throw invalid();}if(actual)throw invalid();}
  return [...sectionRows,...decoded].sort((a,b)=>a.section.localeCompare(b.section)||a.position-b.position);
 }
 

@@ -2841,7 +2841,7 @@ test('V19 stores checkout cancellations by identity, preserves reopen evidence a
  assert.deepEqual((await readState(restored.db,owner,id)).state.cancelledSettlements,expected.state.cancelledSettlements);
 });
 
-test('V19 promotes small cancellations alongside an oversized legacy receipt without losing either',async t=>{
+test('V19 promotes small and oversized legacy cancellations to independent indexed records',async t=>{
  const {sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'旧会計取消台帳の合成検証')).store.id;
  let fixture=denseNativeTicketFixture(1);
  const date=businessDate(),at=Date.now();
@@ -2865,8 +2865,19 @@ test('V19 promotes small cancellations alongside an oversized legacy receipt wit
  assert.equal(after.revision,promoted.revision);
  assert.deepEqual(after.state.cancelledSettlements,before.state.cancelledSettlements);
  assert.deepEqual(sqlite.prepare("SELECT record_id FROM np_operation_entities WHERE store_id=? AND record_kind='settlement-cancellation'").all(id).map(row=>row.record_id),[before.state.cancelledSettlements[1].id]);
- assert.ok(sqlite.prepare("SELECT COUNT(*) n FROM np_state_sections WHERE store_id=? AND section='cancelledSettlements'").get(id).n>0);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_state_sections WHERE store_id=? AND section='cancelledSettlements'").get(id).n,0);
+ assert.ok(sqlite.prepare("SELECT COUNT(*) n FROM np_operation_entities WHERE store_id=? AND record_kind='settlement-cancellation-fragment'").get(id).n>1);
  const selected=await readOperationalRecords(db,owner,id,{kind:'settlement-cancellation',revision:after.revision,id:before.state.cancelledSettlements[1].id});
  assert.deepEqual(JSON.parse(selected.rows[0].record.at(-1)),before.state.cancelledSettlements[1]);
- await assert.rejects(readOperationalRecords(db,owner,id,{kind:'settlement-cancellation',revision:after.revision,start:date,end:date}),{code:'cancellation-ledger-unavailable'});
+ const history=await readOperationalRecords(db,owner,id,{kind:'settlement-cancellation',revision:after.revision,start:date,end:date});
+ const large=history.rows.map(row=>JSON.parse(row.record.at(-1))).find(row=>row.id===before.state.cancelledSettlements[0].id);
+ assert.equal(large.receipt.settlement.total,before.state.cancelledSettlements[0].receipt.settlement.total);
+ assert.ok(Buffer.byteLength(JSON.stringify(large))<2000);
+ const {readSettlementFacts}=await import('./database.mjs');
+ const exported=await readSettlementFacts(db,owner,id,{start:date,end:date});
+ assert.deepEqual(exported.cancellations.map(row=>row.cancellationId).sort(),before.state.cancelledSettlements.map(row=>row.id).sort());
+ const recovered=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:2000});
+ assert.deepEqual((await readState(recovered.db,owner,id)).state.cancelledSettlements,before.state.cancelledSettlements);
+ sqlite.prepare("DELETE FROM np_operation_entities WHERE store_id=? AND record_kind='settlement-cancellation-fragment' AND entity_key=(SELECT MIN(entity_key) FROM np_operation_entities WHERE store_id=? AND record_kind='settlement-cancellation-fragment')").run(id,id);
+ await assert.rejects(readState(db,owner,id),{code:'operational-ledger-incomplete'});
 });
