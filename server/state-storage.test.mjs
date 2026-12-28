@@ -2781,3 +2781,25 @@ test('V20 receipt child keyset pages verify selected-parent ordinal coverage and
  sqlite.prepare('UPDATE np_live_visit_lines SET ordinal=99 WHERE store_id=? AND ticket_id=? AND line_id=?').run(id,target.id,target.lines[1].id);
  await assert.rejects(readOperationalRecords(db,owner,id,{kind:'line',parent:target.id,revision,limit:1}),{code:'native-ticket-incomplete'});
 });
+
+test('scoped settlement facts include completed and paid visits in an open targeted workspace',async t=>{
+ const {db}=memoryDatabase(t),id=(await createStore(db,owner,'営業中実績の合成検証')).store.id;
+ let fixture=targetedDenseFixture(12,8);
+ const first=fixture.tickets[0].id,second=fixture.tickets[1].id,third=fixture.tickets[2].id,now=Date.now();
+ // Preserve the large legacy data while producing both paid and departed visits.
+ for(const ticketId of [first,second,third]){
+  fixture=apply(fixture,{type:'settle',ticketId,payments:[{method:'card',amount:quote(fixture,ticketId).remaining}]},now);
+  if(ticketId!==third)fixture=apply(fixture,{type:'depart',ticketId},now);
+ }
+ const seeded=await seedDenseV3(db,id,fixture,{media:true,entities:true,inventory:true,operational:true,relations:true,attendance:true,schedule:true,nativeTickets:true,activeTicketMode:true,targetedTicketMode:true});
+ assert.ok(storeStorageUsage(seeded).activeTicketBytes>=4*1024*1024);
+ const {readSettlementFacts}=await import('./database.mjs');
+ const {buildSettlementFacts}=await import('../docs/settlement-facts.mjs');
+ const snapshot=await readState(db,owner,id,undefined,{liveScope:true});
+ assert.ok(snapshot.liveScope.omittedFields.includes('tickets.active-details'));
+ assert.ok(snapshot.liveScope.omittedFields.includes('tickets.completed-history'));
+ const date=fixture.day.date;
+ const actual=await readSettlementFacts(db,owner,id,{start:date,end:date});
+ const expected=buildSettlementFacts(fixture,{start:date,end:date,role:'admin',storeId:id,revision:snapshot.revision});
+ assert.deepEqual(actual,expected);
+});

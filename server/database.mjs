@@ -9,7 +9,7 @@ import {profileEntryFromManifest,profileOmissionSql,customerProfileBytes,profile
 import {masterEntriesFromManifest,masterOmissionSql,masterArchivedBytes,masterOmissionThreshold,masterDetailsShouldOmit,masterDetailOmissionSql,readMasterCatalogRows,writeMasterCatalogRows,readMasterRecord} from './master-catalog.mjs';
 import {prepareTargetedVisitScope,prepareTargetedCommand,focusTargetedVisit,finalizeTargetedCommand,writeTargetedVisitRows} from './targeted-visit-scope.mjs';
 import {prepareActiveArchive,writeActiveArchiveRows,appendActiveArchiveClose} from './active-ticket-scope.mjs';
-import {nativeTicketEntryFromManifest,nativeTicketOmissionSql,closedTicketOmissionThreshold,activeTicketOmissionThreshold,targetedTicketThreshold,activeTicketBytes,nativeActiveStatus,readNativeTicketRows,verifyNativeTicketCoverage,verifyClosedTicketCache,writeNativeTicketRows,readNativeTicketPage,readCompletedTicketPage} from './live-ticket-ledger.mjs';
+import {nativeTicketEntryFromManifest,nativeTicketOmissionSql,closedTicketOmissionThreshold,activeTicketOmissionThreshold,targetedTicketThreshold,activeTicketBytes,nativeActiveStatus,readNativeTicketRows,verifyNativeTicketCoverage,verifyClosedTicketCache,writeNativeTicketRows,readNativeTicketPage,readCompletedTicketPage,readFocusedNativeTicket} from './live-ticket-ledger.mjs';
 import {scheduleEntriesFromManifest,scheduleOmissionSql,scheduleBytes,scheduleOmissionThreshold,readScheduleSnapshotRows,readSchedulePage,writeScheduleRows,verifyScheduleCoverage} from './work-schedule.mjs';
 import {prepareActiveSchedule,hydrateDailyWorkRange,hydratePayrollDailyWork,hydrateScheduleCommand,finalizeScheduleScope} from './schedule-scope.mjs';
 import {prepareActiveAttendance,attendancePersonForCommand,hydrateAttendanceForSelection,hydratePayrollAttendance,finalizeAttendanceScope,castAttendanceCommands,castAttendanceSection,staffAttendanceSection} from './attendance-scope.mjs';
@@ -20,6 +20,7 @@ import {operationalRowKind,cashRowKind,operationalEntityReadSql,cashEntityReadSq
 import {calculateScopedCastPayrollPreview,readCastPayrollMonthContext,requireCastPayrollSelection,verifyScopedCastPayrollMutation} from './scoped-cast-payroll.mjs';
 import {verifyScopedStaffPayrollMutation} from './scoped-staff-payroll.mjs';
 import {requireAccountingRange,calculateScopedAccounting} from './scoped-accounting.mjs';
+import {readSettlementClosedHistory,readSettlementOpenArchive} from './scoped-settlement-facts.mjs';
 import {archivedCashCommands} from '../docs/archived-cash.mjs';
 import {verifyScopedOrderCoverage} from './scoped-order-coverage.mjs';
 import {scopedCancellationMutation} from '../docs/scoped-settlement.mjs';
@@ -509,10 +510,79 @@ export async function readScopedCustomerProfile(db,actor,storeId,customerId,expe
 }
 
 export async function readSettlementFacts(db,actor,storeId,{start,end}={}) {
-  // A single authorized database snapshot, without synchronizing extensions or changing the ledger.
-  const current=adminRequired(await snapshot(db,actor,storeId));
+  // Only the active workspace and the selected closed dates are materialized.
+  // Older versions assembled the whole store (including every closed ticket)
+  // just to export one report period.
+  const current=adminRequired(await snapshot(db,actor,storeId,null,null,{omitExternalHistory:true,omitCustomerMedia:true,allowLiveScope:true}));
   requireCondition(current.revision>0,409,'store-uninitialized','最初に店舗データを準備してください。');
-  try { return buildSettlementFacts(current.state,{start,end,role:current.role,storeId,revision:current.revision}); }
+  requireCondition(isReportDate(start)&&isReportDate(end)&&start<=end&&(Date.parse(end)-Date.parse(start))/86_400_000<=365,
+    400,'settlement-facts-incomplete','開始日と終了日を1年以内の範囲で指定してください。');
+  // Keep older, small stores readable until they have a relational closed
+  // ledger. New/indexed stores always take the bounded path below.
+  if(current.historyRevision===undefined){
+    const legacy=adminRequired(await snapshot(db,actor,storeId));
+    try { return buildSettlementFacts(legacy.state,{start,end,role:legacy.role,storeId,revision:legacy.revision}); }
+    catch(error){ throw new ApiError(422,'settlement-facts-incomplete',error.message); }
+  }
+  requireCondition(current.state,409,'settlement-facts-scope','期間別の伝票台帳が利用できません。台帳の整合性を確認してください。');
+  const rows=await readRows(db,`WITH access AS (
+      SELECT s.id,s.revision,m.role,p.profile_id,l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version,l.omitted_days,
+        a.source_revision AS archive_source_revision,a.archive_revision,a.unindexed_days
+      FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=?
+      LEFT JOIN np_member_role_profiles p ON p.store_id=s.id AND p.uid=m.uid
+      LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id LEFT JOIN np_archive_projection a ON a.store_id=s.id WHERE s.id=?
+    ), dates AS (SELECT i.business_date FROM access x JOIN np_archive_days i ON i.store_id=x.id AND i.business_date BETWEEN ? AND ?),
+    ledger_dates AS (SELECT d.business_date FROM access x JOIN np_closed_ledger_days d ON d.store_id=x.id AND d.business_date BETWEEN ? AND ?),
+    differences AS (SELECT (SELECT COUNT(*) FROM dates d WHERE NOT EXISTS(SELECT 1 FROM ledger_dates l WHERE l.business_date=d.business_date))+
+      (SELECT COUNT(*) FROM ledger_dates l WHERE NOT EXISTS(SELECT 1 FROM dates d WHERE d.business_date=l.business_date)) AS total)
+    SELECT x.*, (SELECT COUNT(*) FROM dates) AS archive_days,(SELECT COUNT(*) FROM ledger_dates) AS ledger_days,(SELECT total FROM differences) AS date_mismatches,
+      d.business_date AS indexed_date FROM access x LEFT JOIN dates d ON 1=1 ORDER BY d.business_date`,
+    actor.uid,storeId,start,end,start,end);
+  const meta=rows[0];
+  requireCondition(meta,403,'store-access','この店舗へのアクセス権がありません。');
+  requireCondition(meta.role==='admin'&&!meta.profile_id,403,'forbidden','店舗管理者のみ確定実績を出力できます。');
+  enforceAdminMfa(actor,meta.role);
+  requireCondition(meta.revision===current.revision&&meta.ledger_source_revision===meta.revision&&meta.ledger_revision===current.historyRevision&&
+    meta.format_version===1&&meta.omitted_days===0&&meta.archive_source_revision===meta.revision&&meta.unindexed_days===0,
+    409,'settlement-facts-scope','伝票台帳または営業日索引が更新されました。最新の状態を開き直してください。');
+  requireCondition(Number.isSafeInteger(meta.archive_days)&&meta.archive_days<=366&&meta.ledger_days===meta.archive_days&&meta.date_mismatches===0,
+    503,'settlement-facts-incomplete','対象期間の営業日台帳と索引が一致しません。');
+
+  const dates=[...new Set(rows.map(row=>row.indexed_date).filter(Boolean))];
+  requireCondition(Array.isArray(current.storage?.externalEntry?.dates)&&
+    JSON.stringify([...current.storage.externalEntry.dates].filter(date=>date>=start&&date<=end).sort())===JSON.stringify(dates),
+    503,'settlement-facts-incomplete','営業日の保存記録と索引が一致しません。');
+  const liveDate=current.state.day?.date;
+  let liveTickets=current.state.tickets;
+  if(current.state.day?.status==='open'&&liveDate>=start&&liveDate<=end&&!dates.includes(liveDate)&&current.storage?.activeTicketsOmitted){
+    const archived=await readSettlementOpenArchive(db,actor,storeId,current);
+    liveTickets=[...current.state.tickets];
+    // Keep concurrent reads bounded when many paid visits await departure.
+    const paidStubs=liveTickets.filter(ticket=>ticket.npTargetStub&&ticket.status==='paid');
+    const hydrated=new Map();
+    for(let index=0;index<paidStubs.length;index+=8){
+      const rows=await Promise.all(paidStubs.slice(index,index+8).map(ticket=>
+        readFocusedNativeTicket(db,actor,storeId,current,current.storage.ticketEntry,ticket.id,{projectLegacy:true})));
+      for(const row of rows)hydrated.set(row.id,row.value);
+    }
+    liveTickets=liveTickets.map(ticket=>hydrated.get(ticket.id)??ticket);
+    liveTickets.push(...archived);
+    requireCondition(new Set(liveTickets.map(ticket=>ticket.id)).size===liveTickets.length,503,'settlement-facts-incomplete','営業中の伝票IDが重複しています。');
+  }
+  const {closedDays,cancellations:cancelledSettlements}=await readSettlementClosedHistory(db,actor,storeId,current,{start,end,dates});
+  // Historical cancellations are read from the same date-scoped ledger;
+  // retain only the active day's entries from the live workspace.
+  const liveCancellations=dates.includes(liveDate)?[]:(current.state.cancelledSettlements??[]).filter(row=>row.date===liveDate);
+  const fence=await resultRow(db,`SELECT s.revision,l.source_revision AS ledger_source_revision,l.ledger_revision,l.format_version,l.omitted_days,
+      a.source_revision AS archive_source_revision,a.archive_revision,a.unindexed_days
+    FROM np_stores s JOIN np_store_access m ON m.store_id=s.id AND m.uid=? AND m.role='admin'
+    LEFT JOIN np_closed_ledger_projection l ON l.store_id=s.id LEFT JOIN np_archive_projection a ON a.store_id=s.id WHERE s.id=?`,actor.uid,storeId);
+  requireCondition(fence?.revision===current.revision&&fence.ledger_source_revision===fence.revision&&fence.ledger_revision===current.historyRevision&&
+    fence.format_version===1&&fence.omitted_days===0&&fence.archive_source_revision===fence.revision&&fence.archive_revision===meta.archive_revision&&fence.unindexed_days===0,
+    409,'settlement-facts-scope','取得中に営業データまたは履歴索引が更新されました。再取得してください。');
+  const state={...current.state,tickets:liveTickets,closedDays,cancelledSettlements:[...cancelledSettlements,...liveCancellations]};
+  if(liveTickets!==current.state.tickets){delete state.npActiveTicketRollup;delete state.npTargetedRollup;}
+  try { return buildSettlementFacts(state,{start,end,role:current.role,storeId,revision:current.revision}); }
   catch(error){ throw new ApiError(422,'settlement-facts-incomplete',error.message); }
 }
 
