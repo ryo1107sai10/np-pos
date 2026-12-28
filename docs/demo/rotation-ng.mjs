@@ -11,7 +11,8 @@ export function rotationNgIdsForCustomer(state, customerId, side) {
 }
 
 export function rotationNgReason(state, ticket, castId, overrides = null) {
-  const customerIds = [...new Set([ticket?.customerId,...(ticket?.companionCustomerIds ?? [])].filter(Boolean))];
+  const customerIds = [...new Set([ticket?.customerId,...(ticket?.companionCustomerIds ?? []),ticket?.activeCustomerLink?.id,
+    ...(ticket?.activeCompanionLinks ?? []).map(link => link?.id)].filter(Boolean))];
   for (const customerId of customerIds) {
     const customer = (state.customers ?? []).find(row => row.id === customerId);
     if (!customer) continue;
@@ -73,15 +74,26 @@ export function replaceCustomerRotationNgs(state, customerId, lists, allocateId)
 
 export function validRotationNgSnapshot(state) {
   if (state.rotationNgs === undefined) return true;
-  if (!Array.isArray(state.rotationNgs) || state.rotationNgs.length > 100_000) return false;
+  if (!Array.isArray(state.rotationNgs) || state.rotationNgs.length > 100_000
+    || state.customers !== undefined && !Array.isArray(state.customers) || !Array.isArray(state.cast) || !Array.isArray(state.tickets)
+    || state.archivedCast !== undefined && !Array.isArray(state.archivedCast)) return false;
   const customers = new Set((state.customers ?? []).map(row => row?.id).filter(validId));
-  const casts = new Set([...(state.cast ?? []),...(state.archivedCast ?? [])].map(row => row?.id).filter(validId));
+  const casts = new Set([...state.cast,...(state.archivedCast ?? [])].map(row => row?.id).filter(validId));
   const ids = new Set(),pairs = new Set();
-  return state.rotationNgs.every(row => {
+  const relationsValid=state.rotationNgs.every(row => {
     if (!row || Array.isArray(row) || Object.keys(row).some(key => !['id','customerId','castId','side'].includes(key))
       || !validId(row.id) || ids.has(row.id) || !customers.has(row.customerId) || !casts.has(row.castId) || !sides.has(row.side)) return false;
     const pair = `${row.customerId}\u0000${row.side}\u0000${row.castId}`;
     if (pairs.has(pair)) return false;
     ids.add(row.id);pairs.add(pair);return true;
   });
+  if (!relationsValid) return false;
+  for (const ticket of state.tickets) {
+    if (ticket?.status !== 'open') continue;
+    if (ticket.castRotation !== undefined && !Array.isArray(ticket.castRotation)) return false;
+    for (const assignment of ticket.castRotation ?? []) {
+      if (assignment?.endedAt === null && rotationNgReason(state,ticket,assignment.castId)) return false;
+    }
+  }
+  return true;
 }

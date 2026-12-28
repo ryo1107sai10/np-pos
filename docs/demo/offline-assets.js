@@ -1,6 +1,6 @@
 // Isolated public demo assets.
 self.npPosStatic = {
-  revision: '0609a10bcc264e2a702d',
+  revision: 'fdd41febc1662f02003f',
   assets: [
     ["accessibility.css","sha256-SGLarOD/nZRjmyNE6lP1q4FsGjGo/mOJYfyvj55aAFI="],
     ["accounting-csv.mjs","sha256-2opI/96GwbkBldOwAlF2pXsFuTqYDYkgbbDkkfsS7mU="],
@@ -166,7 +166,7 @@ self.npPosStatic = {
     ["revision-stream.mjs","sha256-UrBQVekCo8CveYTA4i0moPrXRNc+AmZv2JZVQ/WNd60="],
     ["role-members.mjs","sha256-GruSgetAjGiUIi3DC5Wnil4tUkfi9ZGNxVTVy9atuP4="],
     ["role-policy.mjs","sha256-oYeidVfL4Mexh+h5yWH3WC1RRNwCvxVXTMmNt+dikYQ="],
-    ["rotation-ng.mjs","sha256-r3Q0OP6+YZFnKYvYIW80ASNmTvLhfJdn03AEpFROHbg="],
+    ["rotation-ng.mjs","sha256-haWikWoJGXfz2RHgaftv8i92ZghuMqYMnYUz/9JZvqU="],
     ["sales-forecast.mjs","sha256-XoT+N33/6rbhcxZ1Q3OTSin/suNI3Ke0rj6YRRkCchs="],
     ["scoped-accounting.mjs","sha256-Tw7YvGVRJVgw5eg44SUSWsMfV9XH5U+ma+ZoAr6okK4="],
     ["scoped-cast-payroll.mjs","sha256-2aPPH460LJRjLF7F6gonqQpPEES2giOEIFG34w2anXI="],
