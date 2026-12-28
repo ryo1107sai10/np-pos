@@ -46,6 +46,7 @@ import { isValidOrderLineDiscount, isValidOrderLineDiscountSnapshot } from '../d
 import { normalizeAttendanceItems } from '../docs/payroll-records.mjs';
 import { normalizeRolePolicy, roleAllowsAction, roleAllowsCommand, roleGroupAllowed } from '../docs/role-policy.mjs';
 import { isValidCastRotationCommand, isValidCastRotationSnapshot } from '../docs/cast-rotation.mjs';
+import { validRotationNgSnapshot } from '../docs/rotation-ng.mjs';
 import { isPersonalSalesAmount, isPersonalSalesDiscountMode, isValidPersonalSalesHistory } from '../docs/personal-sales.mjs';
 import { normalizeCashAccounts, validCashAccountHistory } from '../docs/cash-accounts.mjs';
 import { normalizeStaffLabor } from '../docs/labor-workspace.mjs';
@@ -447,6 +448,22 @@ function clearCommissionDetails(state) {
   delete state.commissionCampaigns;
 }
 
+function retainVisibleRotationNgs(next, role, profileId) {
+  if (!Array.isArray(next.rotationNgs)) return;
+  if (!roleAllowsAction(next,role,'rotation-board',profileId)&&!roleGroupAllowed(next,role,'customers',profileId)) {
+    delete next.rotationNgs;return;
+  }
+  const visibleCustomerIds = new Set((next.customers ?? []).filter(customer => !customer.restricted).map(customer => customer.id));
+  for (const ticket of allSnapshotTickets(next)) {
+    if (ticket.status !== 'open') continue;
+    for (const customerId of [ticket.customerId,...(ticket.companionCustomerIds ?? []),ticket.activeCustomerLink?.id,
+      ...(ticket.activeCompanionLinks ?? []).map(link => link.id)]) {
+      if (typeof customerId === 'string') visibleCustomerIds.add(customerId);
+    }
+  }
+  next.rotationNgs = next.rotationNgs.filter(row => visibleCustomerIds.has(row.customerId));
+}
+
 function restrictRoleData(next, role, profileId) {
   const allowed = (group) => roleGroupAllowed(next,role,group,profileId);
   if (!roleAllowsAction(next,role,'floor-queue',profileId)) {
@@ -495,6 +512,7 @@ function restrictRoleData(next, role, profileId) {
     }
     next.printDocuments = next.printDocuments?.map(printDocumentMetadata);
   }
+  retainVisibleRotationNgs(next,role,profileId);
   if (!allowed('inventory')) {
     next.stock = [];
     next.archivedStock = [];
@@ -999,6 +1017,7 @@ export function validateSnapshot(state) {
   const customers = state.customers ?? [];
   const receivables = state.receivables ?? [];
   requireCondition(isValidCastRotationSnapshot(state,allSnapshotTickets(state)),400,'invalid-snapshot','付け回しの履歴を確認してください。');
+  requireCondition(validRotationNgSnapshot(state),400,'invalid-snapshot','付け回しNGの登録内容を確認してください。');
   requireCondition(isValidFloorBookingsSnapshot(state,allSnapshotTickets(state)),400,'invalid-snapshot','予約・待機の履歴を確認してください。');
   requireCondition(validCommissionCampaignsSnapshot(state)&&validCampaignLineSources(state,allSnapshotTickets(state)),400,'invalid-snapshot','歩合キャンペーンの履歴を確認してください。');
   requireCondition(uniqueRecords(customers) && customers.every(validCustomer) && uniqueRecords(receivables),
