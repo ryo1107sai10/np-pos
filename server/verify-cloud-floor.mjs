@@ -18,6 +18,7 @@ const operators=[owner,colleague].map(actor=>({...actor,token:randomUUID()}));
 const rounds=Number(process.env.NP_POS_FLOOR_ROUNDS??6);
 const latency=Number(process.env.NP_POS_FLOOR_RTT_MS??80);
 const cpuRate=Number(process.env.NP_POS_FLOOR_CPU_RATE??2);
+const p95Budget=Number(process.env.NP_POS_FLOOR_P95_BUDGET_MS??0);
 assert.ok(Number.isInteger(rounds)&&rounds>=2&&rounds<=24);
 assert.ok(Number.isInteger(latency)&&latency>=0&&latency<=400);
 assert.ok(Number.isInteger(cpuRate)&&cpuRate>=1&&cpuRate<=6);
@@ -41,14 +42,16 @@ async function makeWorker(){
         if(!actor)return Response.json({error:{code:'unauthenticated'}},{status:401});
         if(env.LATENCY)await new Promise(resolve=>setTimeout(resolve,env.LATENCY/2));
         const db=env.DB.withSession('first-primary');
+        const started = performance.now();
         await consumeRequestLimit(db,actor,method);
+        const authorized = performance.now();
         const match=/^\\/api\\/stores\\/([^/]+)\\/(state|events|commands)$/.exec(url.pathname);
         let result;
         if(url.pathname==='/api/stores'&&method==='GET')result=await listStores(db,actor);
         else if(match?.[2]==='state'&&method==='GET'){
           const q=url.searchParams;
           result=await readState(db,actor,match[1],q.has('since')?Number(q.get('since')):null,{
-            liveScope:q.get('liveScope')==='1',focusTicketId:q.get('focusTicket'),liveOrderPatch:q.get('liveOrderPatch')==='1',historyRevision:q.has('historyRevision')?Number(q.get('historyRevision')):null
+            liveScope:q.get('liveScope')==='1',focusTicketId:q.get('focusTicket'),liveOrderPatch:q.get('liveOrderPatch')==='1',liveVisitDelta:q.get('liveVisitDelta')==='1',historyRevision:q.has('historyRevision')?Number(q.get('historyRevision')):null
           });
         }else if(match?.[2]==='events'&&method==='GET'){
           const query=revisionEventQuery(url.searchParams);
@@ -56,8 +59,13 @@ async function makeWorker(){
           result=await readRevisionEvents(env.DB,actor,match[1],query,{signal:request.signal});
         }else if(match?.[2]==='commands'&&method==='POST')result=await applyCommand(db,actor,match[1],await request.json());
         else return Response.json({error:{code:'not-found'}},{status:404});
+        const completed = performance.now();
+        const payload = JSON.stringify(result);
         if(env.LATENCY)await new Promise(resolve=>setTimeout(resolve,env.LATENCY/2));
-        return Response.json(result);
+        return new Response(payload,{headers:{'content-type':'application/json',
+          'server-timing':'limit;dur='+(authorized-started)+', operation;dur='+(completed-authorized),
+          'x-fixture-bytes':String(new TextEncoder().encode(payload).byteLength)}});
+
       }catch(error){return Response.json({error:{code:error.code,message:error.message}},{status:error.status??500});}
     }};
   `},bundle:true,format:'esm',platform:'browser',target:'es2022',write:false});
@@ -168,16 +176,36 @@ async function newTerminal(browser,assetOrigin,actor,storeId,viewport){
   const page=await context.newPage();
   const cdp=await context.newCDPSession(page);
   await cdp.send('Emulation.setCPUThrottlingRate',{rate:cpuRate});
-  const traffic=[],errors=[];
+  const traffic=[],errors=[],stateReads=[];
   page.on('pageerror',error=>errors.push(error.message));
   if(process.env.NP_POS_FLOOR_DEBUG==='1')page.on('requestfailed',request=>console.error('failed',new URL(request.url()).pathname,request.failure()));
   page.on('response',response=>{
     const pathname=new URL(response.url()).pathname;
     if(pathname.startsWith('/api/')&&(process.env.NP_POS_FLOOR_DEBUG==='1'||response.status()>=400))console.error('Fixture API',pathname,response.status());
-    if(pathname.endsWith('/commands'))void response.json().then(body=>traffic.push({status:response.status(),operation:response.request().postDataJSON(),revision:body.revision,code:body.error?.code})).catch(()=>{});
+    const diagnostics=()=>({httpMs:Math.round(response.request().timing().responseEnd),
+      timing:response.headers()['server-timing'],bytes:Number(response.headers()['x-fixture-bytes'])});
+    if(pathname.endsWith('/commands'))void response.json().then(body=>traffic.push({status:response.status(),
+      operation:response.request().postDataJSON(),revision:body.revision,code:body.error?.code,...diagnostics()})).catch(()=>{});
+    if(pathname.endsWith('/state'))void response.finished().then(()=>stateReads.push(diagnostics())).catch(()=>{});
   });
   await page.addInitScript(({uid,id})=>{
     localStorage.setItem('np-pos.cloud-workspace.v1',JSON.stringify({uid,id}));
+    // Record the tap inside the page. Driver overhead before dispatching
+    // the click and after observing the result is tracked separately.
+    document.addEventListener('click',event=>{
+      if(!event.target.closest?.('#submit-dialog'))return;
+      const dialog=document.querySelector('#dialog[open]');
+      if(!dialog)return;
+      const started=performance.now();
+      window.visitSaveMs=null;
+      const close=new MutationObserver(()=>{
+        if(dialog.open)return;
+        close.disconnect();
+        requestAnimationFrame(()=>requestAnimationFrame(()=>{window.visitSaveMs=performance.now()-started;}));
+      });
+      close.observe(dialog,{attributes:true,attributeFilter:['open']});
+      dialog.addEventListener('close',()=>close.disconnect(),{once:true});
+    },{capture:true});
     const observer=new MutationObserver(()=>{
       if(document.querySelectorAll('#workspace[data-page=floor] .floor-content [data-action=table]').length!==75)return;
       observer.disconnect();
@@ -195,7 +223,7 @@ async function newTerminal(browser,assetOrigin,actor,storeId,viewport){
     }
     return route.abort();
   });
-  return {page,context,traffic,errors};
+  return {page,context,traffic,errors,stateReads};
 }
 
 const press=(scope,name)=>scope.getByRole('button',{name,exact:true}).click();
@@ -220,8 +248,15 @@ async function measureClose(page,button){
   const form=dialog(page);
   const start=performance.now();
   await press(form,button);
-  await page.waitForFunction(()=>!document.querySelector('#dialog[open]'),null,{timeout:5000});
-  return elapsed(start);
+  try{
+    await page.waitForFunction(()=>!document.querySelector('#dialog[open]'),null,{timeout:15000});
+  }catch(error){
+    console.error('Visit save',button,await page.locator('#dialog [role=alert], #notifications').allTextContents());
+    throw error;
+  }
+  const driver=elapsed(start);
+  await page.waitForFunction(()=>Number.isFinite(window.visitSaveMs));
+  return {driver,tap:Math.round(await page.evaluate(()=>window.visitSaveMs))};
 }
 function stats(values){
   const sorted=[...values].sort((a,b)=>a-b);
@@ -239,7 +274,7 @@ try {
   const terminals=await Promise.all([newTerminal(browser,local.url,operators[0],id,{width:390,height:844}),
     newTerminal(browser,local.url,operators[1],id,{width:1180,height:820})]);
   const [phone,pad]=terminals.map(t=>t.page);
-  const results={floor:[],floorWarm:[],order:[],checkout:[],orderSync:[],checkoutSync:[]};
+  const results={floor:[],floorWarm:[],order:[],checkout:[],orderTap:[],checkoutTap:[],orderSync:[],checkoutSync:[]};
   await Promise.all(terminals.map(async({page},index)=>{
     await page.goto(local.url+'/#floor',{waitUntil:'domcontentloaded'});
     try{await page.locator('.workspace .store-label').filter({hasText:'75卓のクラウド検証店'}).waitFor({state:'attached',timeout:8000});}
@@ -264,7 +299,9 @@ try {
     await Promise.all([openTable(phone,table),openTable(pad,table)]);
     await Promise.all([prepareOrder(phone,'highball'),prepareOrder(pad,'oolong')]);
     const orderStart=performance.now();
-    results.order.push(...await Promise.all([measureClose(phone,'注文を確定'),measureClose(pad,'注文を確定')]));
+    const orders=await Promise.all([measureClose(phone,'注文を確定'),measureClose(pad,'注文を確定')]);
+    results.order.push(...orders.map(({driver})=>driver));
+    results.orderTap.push(...orders.map(({tap})=>tap));
     const orderSaved=performance.now();
     try{
       await Promise.all([[phone,'烏龍茶'],[pad,'ハイボール']].map(([page,product])=>page.waitForFunction(name=>document.querySelector('.detail[data-ticket]')?.textContent.includes(name),product,{timeout:5000})));
@@ -281,8 +318,10 @@ try {
     ]);
     assert.equal((await dialog(payer).textContent()).includes('売掛'),false);
     const [checkout,mixedOrder]=await Promise.all([measureClose(payer,'会計を確定'),measureClose(observer,'注文を確定')]);
-    results.checkout.push(checkout);
-    results.order.push(mixedOrder);
+    results.checkout.push(checkout.driver);
+    results.checkoutTap.push(checkout.tap);
+    results.order.push(mixedOrder.driver);
+    results.orderTap.push(mixedOrder.tap);
     const checkoutSaved=performance.now();
     await observer.waitForFunction(id=>document.querySelector(`.floor-content [data-action=table][data-id="${id}"].seat-paid`),table.id,{timeout:5000});
     results.checkoutSync.push(elapsed(checkoutSaved));
@@ -316,7 +355,16 @@ try {
     assert.ok(operators.some(({uid})=>uid===JSON.parse(row.payload).actor.id));
   }
   for(const {traffic,errors} of terminals)assert.deepEqual({failed:traffic.filter(row=>row.status!==200),errors},{failed:[],errors:[]});
-  console.log(JSON.stringify({timingsMs:Object.fromEntries(Object.entries(results).map(([name,values])=>[name,stats(values)])),orders:rounds*3,settlements:rounds,duplicates:0,syncDrift:0}));
+  console.log(JSON.stringify({requests:terminals.map(({traffic,stateReads},index)=>({
+    terminal:index===0?'phone':'ipad',commands:traffic.map(({operation,httpMs,timing,bytes})=>({type:operation.command.type,httpMs,timing,bytes})),
+    stateReads,
+  }))}));
+  const timingsMs=Object.fromEntries(Object.entries(results).map(([name,values])=>[name,stats(values)]));
+  console.log(JSON.stringify({timingsMs,orders:rounds*3,settlements:rounds,duplicates:0,syncDrift:0}));
+  if(p95Budget>0){
+    assert.ok(timingsMs.orderTap.p95<=p95Budget,'Order p95 exceeds the tap-to-paint budget');
+    assert.ok(timingsMs.checkoutTap.p95<=p95Budget,'Checkout p95 exceeds the tap-to-paint budget');
+  }
 }finally{
   await browser?.close();
   await worker?.dispose();

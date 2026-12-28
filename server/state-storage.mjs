@@ -456,7 +456,8 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
         catch(error){if(!(error instanceof ApiError)||!['operational-compaction-unavailable','operational-relations-unavailable'].includes(error.code))throw error;return false;}
       })
     );
-    const reversed = (newestFirst.has(name)||refundRelations) && Array.isArray(value);
+    const cancellationRelations=streamedArchiveMode&&name==='cancelledSettlements'&&Array.isArray(value);
+    const reversed = (newestFirst.has(name)||refundRelations||cancellationRelations) && Array.isArray(value);
     if(useMedia&&name==='customers')media=keepMedia?preserveMedia(value,previousStorage,{editCustomerId:editCustomerMediaId,maxBytes:mediaLimit(useEntities)}):splitCustomerMedia(value,{maxBytes:mediaLimit(useEntities)});
     const mediaEntry=useMedia&&name==='customers'?media:null;
     const storedValue=mediaEntry?mediaEntry.customers:reversed?[...value].reverse():value;
@@ -471,7 +472,7 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
     // Bound work even when a huge input will eventually fall back to V2.
     if (totalBytes > (allowLargeHistory&&preserve?storeLimit(useEntities,useMedia,deepRelationsMode)+(useInventory?maxInventoryLedgerBytes:0)+(useTyped?maxCashLedgerBytes:0)+(useRelations?maxPayrollRecordBytes:0)+(useAttendance?maxAttendanceRecordBytes:0)+(useSchedule?maxDailyWorkBytes+maxShiftJournalBytes:0)+(useNativeTickets?maxNativeTicketBytes:0)+(targetedTicketMode?maxMasterBytes:0)+(profileRuleMode?maxProfileBytes+configRuleLimit(targetedConfigRules):0)+(masterIntegrityMode?maxStoreConfigBytes:0)+(printLedgerMode?maxPrintLedgerBytes:0)+(streamedArchiveMode?bookingMaxBytes:0):compact||previousStorage?.format===3?maxFullStateBytes:maxStoreSnapshotBytes)) throw sizeError();
     const virtual=chunks(json);
-    compareFields.set(name,virtual);
+    compareFields.set(name,cancellationRelations?chunks(JSON.stringify(value)):virtual);
     if(useEntities&&name!=='closedDays'&&Array.isArray(storedValue)){
       let pieces;
       if(name==='tickets'){
@@ -522,7 +523,8 @@ export function encodeStoreSections(state,{previousStorage,compact=false,preserv
     }
   }
   const refundRelations=entries.some(entry=>entry.name==='partialRefunds'&&entry.reversed);
-  const typedFields=useTyped?operationalRowsFromFields(fields,useRelations,refundRelations):null,typedCount=typedFields?[...typedFields.values()].reduce((sum,rows)=>sum+rows.length,0)+omittedParts.reduce((sum,part)=>sum+part.count,0):0;
+  const cancellationRelations=entries.some(entry=>entry.name==='cancelledSettlements'&&entry.reversed);
+  const typedFields=useTyped?operationalRowsFromFields(fields,useRelations,refundRelations,cancellationRelations):null,typedCount=typedFields?[...typedFields.values()].reduce((sum,rows)=>sum+rows.length,0)+omittedParts.reduce((sum,part)=>sum+part.count,0):0;
   const payrollParts=useRelations?[...payrollPartsFromFields(typedFields),...payrollOmittedParts]:[];
   const attendanceParts=useAttendance?[...attendancePartsFromFields(typedFields),...attendanceOmittedParts]:[];
   if(useRelations&&!validPayrollParts(payrollParts))throw sizeError();
@@ -575,7 +577,7 @@ function parseManifest(manifest,{revision,ledgerSourceRevision,ledgerFormat,ledg
   const names=new Set();let measured=2;const external=[];let mediaEntry;
   for(const [index,entry] of entries.entries()){
     if(!entry||typeof entry.name!=='string'||names.has(entry.name)||!Number.isSafeInteger(entry.bytes)||entry.bytes<1||
-      !Number.isSafeInteger(entry.count)||typeof entry.reversed!=='boolean'||(entry.reversed&&!newestFirst.has(entry.name)&&!(entry.name==='partialRefunds'&&isStreamedArchiveManifest(manifest)&&entry.rowsVersion===1&&entry.external===undefined)))invalidState();
+      !Number.isSafeInteger(entry.count)||typeof entry.reversed!=='boolean'||(entry.reversed&&!newestFirst.has(entry.name)&&!(['partialRefunds','cancelledSettlements'].includes(entry.name)&&isStreamedArchiveManifest(manifest)&&entry.rowsVersion===1&&entry.external===undefined)))invalidState();
     if(entry.external!==undefined){
       if(entry.name==='closedDays'){if(!validExternalEntry(entry))invalidState();}
       else if(entry.name==='movements'){if(!validInventoryEntry(entry))invalidState();}
@@ -690,9 +692,10 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
     const cashPartial=Boolean(cashEntry&&omitCashHistory===true);
     if(cashPartial&&!partial||!cashEntry&&cashRows.length||!typedNormalized&&operationalRows.length)invalidState();
     const refundRelations=streamedArchiveMode&&entries.some(entry=>entry.name==='partialRefunds'&&entry.reversed);
+    const cancellationRelations=streamedArchiveMode&&entries.some(entry=>entry.name==='cancelledSettlements'&&entry.reversed);
     if(typedNormalized){
       if(operationalRows.some(row=>row.payload.startsWith('["V8",')!==relationalNormalized))invalidState();
-      sectionRows=mergeOperationalFields(sectionRows,operationalRows,typedCount-omittedParts.reduce((sum,part)=>sum+part.count,0),relationalNormalized,refundRelations);
+      sectionRows=mergeOperationalFields(sectionRows,operationalRows,typedCount-omittedParts.reduce((sum,part)=>sum+part.count,0),relationalNormalized,refundRelations,cancellationRelations);
     }
     const mediaPartial=Boolean(mediaEntry&&omitCustomerMedia===true);
     const inventoryPartial=Boolean(inventoryEntry&&omitInventory===true);
@@ -773,7 +776,8 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
         if(media.fullBytes!==entry.bytes||media.storedBytes!==entry.storedBytes||media.mediaCount!==entry.mediaCount||media.mediaBytes!==entry.mediaBytes)invalidState();
         values.push([entry.name,media.projected]);
       }else values.push([entry.name,entry.reversed ? parsed.reverse() : parsed]);
-      fields.set(entry.name,pieces);compareFields.set(entry.name,decoded?chunks(json):pieces);
+      fields.set(entry.name,pieces);
+      compareFields.set(entry.name,cancellationRelations&&entry.name==='cancelledSettlements'?chunks(JSON.stringify(parsed)):decoded?chunks(json):pieces);
     }
     if(consumed.size!==grouped.size)invalidState();
     const state = Object.fromEntries(values);
@@ -781,7 +785,7 @@ export function decodeStoreSections(legacyRows,sectionRows,revision,{historyRows
     if(nativeTickets&&(ticketEntry.businessDate!==state.day?.date||ticketEntry.dayStatus!==state.day?.status))invalidState();
     let typed=null;
     if(typedNormalized){
-      const typedFields=operationalRowsFromFields(fields,relationalNormalized,refundRelations);
+      const typedFields=operationalRowsFromFields(fields,relationalNormalized,refundRelations,cancellationRelations);
       if([...typedFields.values()].reduce((sum,rows)=>sum+rows.length,0)+omittedParts.reduce((sum,part)=>sum+part.count,0)!==typedCount)invalidState();
       typed={typedNormalized:true,...(streamedArchiveMode&&{streamedArchiveMode:true,...(bookingEntry&&{bookingEntry,bookingLoadedRows:bookingData,...(bookingPartial&&{bookingsOmitted:true})})}),...(printLedgerMode&&{printLedgerMode:true,...(printEntry&&{printEntry,printLoadedRows:printData,...(printPartial&&{printOmitted:true})})}),typedRowCount:typedCount,typedFields,...(refundRelations&&{refundRelations})};
       if(relationalNormalized){

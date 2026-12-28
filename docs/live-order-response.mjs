@@ -64,11 +64,32 @@ export function mergeLiveOrderResponse(current,result,basis){
     ||!natural(result.revision)||result.revision<=basis.revision||result.revision-basis.revision>65||patch.baseRevision!==basis.revision
     ||!Array.isArray(patch.omittedFields)||patch.omittedFields.length!==1||patch.omittedFields[0]!==basis.omitted
     ||!object(patch.state)||Object.hasOwn(patch.state,basis.omitted))return null;
-  // Ordinary order-only revisions cannot change the trading day or close it.
+  // Ordinary order and checkout revisions cannot change the trading day or close it.
   // All non-omitted fields are replacements, not a shallow merge with the old
   // live state; this also discards any fields removed by the current policy.
   const next=patch.state;
   if(!object(next.day)||next.day.date!==basis.state.day.date||next.day.status!==basis.state.day.status
-    ||!['tables','tickets','stock','menu','cast'].every(key=>Array.isArray(next[key])))return null;
-  return {...next,[basis.omitted]:basis.state[basis.omitted]};
+    ||!['tables','stock','menu','cast'].every(key=>Array.isArray(next[key])))return null;
+  let tickets=next.tickets;
+  if(Object.hasOwn(patch,'ticketChanges')){
+    const changes=patch.ticketChanges;
+    const expected=basis.state.tickets;
+    if(!object(changes)||Object.hasOwn(next,'tickets')||changes.count!==expected.length||!Array.isArray(changes.updates)||
+      changes.updates.length===0||changes.updates.length>result.revision-basis.revision)return null;
+    const updates=new Map();
+    for(const ticket of changes.updates){
+      if(!object(ticket)||typeof ticket.id!=='string'||!ticket.id||updates.has(ticket.id)||!Array.isArray(ticket.lines)||
+        !Array.isArray(ticket.payments)||!Array.isArray(ticket.deposits)||!Array.isArray(ticket.tableIds))return null;
+      updates.set(ticket.id,ticket);
+    }
+    tickets=expected.map(ticket=>{
+      const updated=updates.get(ticket.id);
+      if(!updated)return ticket;
+      updates.delete(ticket.id);
+      return updated;
+    });
+    if(updates.size)return null;
+  }
+  if(!Array.isArray(tickets))return null;
+  return {...next,tickets,[basis.omitted]:basis.state[basis.omitted]};
 }

@@ -119,6 +119,6 @@ test('large closed receipt exports in bounded pages without exposing legacy exte
   const facts=await readSettlementFacts(db,owner,id,{start:date,end:date});
   assert.equal(facts.days[0].tickets[0].lineItems.length,state.closedDays[0].ticketSnapshots[0].lines.filter(line=>line.cancelledAt===null).length);
   assert.equal(facts.totals.salesYen,quote({...state,tickets:state.closedDays[0].ticketSnapshots},ticketId).total);
-  assert.ok(queries.filter(s=>s.includes('candidates AS (')).length>12);
+  assert.equal(queries.filter(s=>s.includes('candidates AS (')).length,8,'legacy payload is filtered before applying the page byte budget');
   assert.ok(!JSON.stringify(facts).includes('legacyExtension'));
 });

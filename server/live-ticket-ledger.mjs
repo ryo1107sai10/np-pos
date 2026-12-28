@@ -267,14 +267,23 @@ export function decodeNativeTickets(entry,raw,{omitted=false,singleTicketId=null
   const ordered=[...parents.values()].sort((a,b)=>a.header.ordinal-b.header.ordinal),sortedOrdinals=ordered.map(row=>row.header.ordinal);
   const rows=ordered.map(({header,children},i)=>{
    if(singleTicketId?header.ticketId!==singleTicketId:activeOnly?header.ordinal>=entry.ticketCount||i>0&&header.ordinal<=sortedOrdinals[i-1]:header.ordinal!==i)throw fail();
+   const orderedChildren=[];
    for(const [field,kind,key] of [['lines','line','line_count'],['payments','payment','payment_count'],['deposits','deposit','deposit_count']]){
     const selected=children.filter(row=>row.kind===kind).sort((a,b)=>a.ordinal-b.ordinal);
     if(selected.length!==header.raw[key]||selected.some((row,index)=>row.ordinal!==index)||(!Object.hasOwn(header.value,field)&&selected.length))throw fail();
     if(Object.hasOwn(header.value,field))header.value[field]=selected.map(row=>row.value);
+    orderedChildren.push(...selected);
    }
-   const row=encodeTicket(JSON.parse(JSON.stringify(header.value)),header.ordinal),expected=[header,...children];const actual=new Map(expected.map(record=>[record.kind+':'+record.key,record]));
-   if(actual.size!==expected.length||row.records.length!==expected.length||row.records.some(record=>{const before=actual.get(record.kind+':'+record.key);return !before||!same(record.tuple,before.tuple)||!same(record.cells,before.cells);}))throw fail();
-   return row;
+   // The children already passed decodeRecord's exact tuple and tree checks.
+   // Re-encode the header once with the reconstructed children to verify its
+   // counts and logical byte size without encoding every child a second time.
+   const value=JSON.parse(JSON.stringify(header.value));
+   const encodedHeader=encodeRecord('ticket',header.ticketId,value,header.ordinal);
+   if(!same(encodedHeader.tuple,header.tuple)||!same(encodedHeader.cells,header.cells))throw fail();
+   const identities=new Set(children.map(child=>child.kind+':'+child.key));
+   if(identities.size!==children.length)throw fail();
+   const records=[encodedHeader,...orderedChildren];
+   return {id:header.ticketId,ordinal:header.ordinal,value,records,logicalBytes:encodedHeader.tuple.at(-1)};
   });
   if(singleTicketId?rows.length!==1:activeOnly?!entry.active||rows.some(row=>!nativeActiveStatus(row.value))||!same(nativeTicketStats(rows),entry.active):!same(makeEntry(rows,{date:entry.businessDate,status:entry.dayStatus},Boolean(entry.active),Boolean(entry.targeted)),entry))throw fail();
   return rows;
@@ -292,29 +301,39 @@ const kindFilter=(kind,alias='h')=>kind==='payment'||kind==='deposit'?` AND ${al
 export function nativeTicketSqliteRows(sqlite,storeId){
  return kinds.flatMap(kind=>sqlite.prepare(`SELECT '${kind}' kind,${payloadSql(kind)} payload FROM ${tableFor(kind).name} h WHERE h.store_id=?${kindFilter(kind)}`).all(storeId));
 }
+const coverageColumns=[
+ ['ticketCount','(SELECT COUNT(*) FROM np_live_visits h WHERE h.store_id=s.id)'],
+ ['recordBytes','(SELECT COALESCE(SUM(logical_bytes),0) FROM np_live_visits h WHERE h.store_id=s.id)'],
+ ['lineCount','(SELECT COUNT(*) FROM np_live_visit_lines h WHERE h.store_id=s.id)'],
+ ['paymentCount',"(SELECT COUNT(*) FROM np_live_visit_tenders h WHERE h.store_id=s.id AND tender_kind='payment')"],
+ ['depositCount',"(SELECT COUNT(*) FROM np_live_visit_tenders h WHERE h.store_id=s.id AND tender_kind='deposit')"],
+ ['fieldCount','(SELECT COUNT(*) FROM np_live_visit_fields h WHERE h.store_id=s.id)'],
+ ['keyCount','(SELECT COUNT(*) FROM np_operational_ticket_keys h WHERE h.store_id=s.id)'],
+ ['missingKeys','(SELECT COUNT(*) FROM np_live_visits h WHERE h.store_id=s.id AND NOT EXISTS(SELECT 1 FROM np_operational_ticket_keys k WHERE k.store_id=s.id AND k.ticket_id=h.ticket_id))'],
+];
+function checkNativeTicketCoverage(counts,entry){
+ const [tickets,recordBytes,lines,payments,deposits,fields,keys,missing]=counts;
+ if(tickets!==entry.ticketCount||recordBytes!==entry.recordBytes||lines!==entry.lineCount||payments!==entry.paymentCount||
+    deposits!==entry.depositCount||fields!==entry.fieldCount||keys!==entry.ticketCount||missing!==0)throw fail();
+}
 export async function verifyNativeTicketCoverage(db,storeId,revision,entry){
- const row=await resultRow(db,`SELECT
- (SELECT COUNT(*) FROM np_live_visits h WHERE h.store_id=s.id) ticketCount,
- (SELECT COALESCE(SUM(logical_bytes),0) FROM np_live_visits h WHERE h.store_id=s.id) recordBytes,
- (SELECT COUNT(*) FROM np_live_visit_lines h WHERE h.store_id=s.id) lineCount,
- (SELECT COUNT(*) FROM np_live_visit_tenders h WHERE h.store_id=s.id AND tender_kind='payment') paymentCount,
- (SELECT COUNT(*) FROM np_live_visit_tenders h WHERE h.store_id=s.id AND tender_kind='deposit') depositCount,
- (SELECT COUNT(*) FROM np_live_visit_fields h WHERE h.store_id=s.id) fieldCount,
- (SELECT COUNT(*) FROM np_operational_ticket_keys h WHERE h.store_id=s.id) keyCount,
- (SELECT COUNT(*) FROM np_live_visits h WHERE h.store_id=s.id AND NOT EXISTS(SELECT 1 FROM np_operational_ticket_keys k WHERE k.store_id=s.id AND k.ticket_id=h.ticket_id)) missingKeys
+ const row=await resultRow(db,`SELECT ${coverageColumns.map(([key,sql])=>sql+' AS '+key).join(',')}
  FROM np_stores s WHERE s.id=? AND s.revision=?`,storeId,revision);
  requireCondition(row,409,'native-ticket-stale','営業伝票の保存版が更新されました。');
- if(['ticketCount','recordBytes','lineCount','paymentCount','depositCount','fieldCount'].some(k=>row[k]!==entry[k])||row.keyCount!==entry.ticketCount||row.missingKeys!==0)throw fail();
+ checkNativeTicketCoverage(coverageColumns.map(([key])=>row[key]),entry);
 }
 export async function readNativeTicketRows(db,actor,storeId,current,entry,{activeOnly=false}={}){
- await verifyNativeTicketCoverage(db,storeId,current.revision,entry);
  if(entry.dayStatus==='open'&&(activeOnly?activeTicketBytes(entry):entry.bytes)>maxActiveTicketBytes)throw new ApiError(413,'native-ticket-workspace-size','営業中の伝票が営業画面の取得上限を超えています。');
  const args=accessArgs(actor,storeId,current);
  const streams=kinds.map(kind=>activeOnly?
   `SELECT '${kind}' kind,${payloadSql(kind)} payload FROM target a CROSS JOIN ${tableFor(kind).name} h WHERE h.store_id=a.id AND h.ticket_id=a.ticket_id${kindFilter(kind)}`:
   `SELECT '${kind}' kind,${payloadSql(kind)} payload FROM access a CROSS JOIN ${tableFor(kind).name} h WHERE h.store_id=a.id${kindFilter(kind)}`);
- const rows=await readRows(db,`WITH access AS (${accessSql(actor,current)})${activeOnly?", target AS (SELECT a.id,h.ticket_id FROM access a JOIN np_live_visits h ON h.store_id=a.id AND h.status IN ('open','paid'))":''} SELECT 'meta' kind,NULL payload FROM access a WHERE ${marker('a')} UNION ALL ${streams.join(' UNION ALL ')}`,...args);
- requireCondition(rows.some(row=>row.kind==='meta'),409,'native-ticket-stale','営業伝票の保存版または権限が更新されました。');
+ const rows=await readRows(db,`WITH access AS (${accessSql(actor,current)})${activeOnly?", target AS (SELECT a.id,h.ticket_id FROM access a JOIN np_live_visits h ON h.store_id=a.id AND h.status IN ('open','paid'))":""}
+   SELECT 'meta' kind,json_array(${coverageColumns.map(([,sql])=>sql).join(',')}) payload FROM access s WHERE ${marker('s')}
+   UNION ALL ${streams.join(' UNION ALL ')}`,...args);
+ const meta=rows.find(row=>row.kind==='meta');
+ requireCondition(meta,409,'native-ticket-stale','営業伝票の保存版または権限が更新されました。');
+ checkNativeTicketCoverage(JSON.parse(meta.payload),entry);
  return rows.filter(row=>row.kind!=='meta');
 }
 // Verify that every omitted native ticket already exists in the independently

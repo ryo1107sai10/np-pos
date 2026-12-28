@@ -1,4 +1,4 @@
-import {isRelationalManifest,relationalManifestPrefix,joinOperationalRecord,writeRelationalRecords} from './operational-relations.mjs';
+import {isRelationalManifest,relationalManifestPrefix,joinOperationalRecord,splitOperationalRecord,writeRelationalRecords} from './operational-relations.mjs';
 import {ApiError,requireCondition} from './policy.mjs';
 import {prepared,readRows} from './db-queries.mjs';
 import {isReportDate} from '../docs/report-period.mjs';
@@ -28,7 +28,8 @@ const nestedSection=(section,prefix)=>{
  try{const parts=JSON.parse(section.slice(prefix.length));return Array.isArray(parts)&&parts.length===2&&parts.every(id)?parts:null;}catch{return null;}
 };
 
-function operationalType(section,relational,refundRelations){
+function operationalType(section,relational,refundRelations,cancellationRelations){
+ if(cancellationRelations&&relational&&section==='cancelledSettlements')return {kind:'settlement-cancellation',parent:null};
  if(refundRelations&&section==='partialRefunds')return {kind:'partial-refund',parent:null};
  if(section==='tickets')return {kind:'ticket',parent:null};
  const child=nestedSection(section,'@np-v5/ticket/');
@@ -44,8 +45,8 @@ function operationalType(section,relational,refundRelations){
 // Route actual records, not the empty-array sentinel. The V5 header envelope
 // retains exact field order/descriptors while child lines/tenders have their
 // own row and an indexed parent ticket identity.
-export function operationalRecord(section,position,payload,relational=false,refundRelations=false){
- const route=operationalType(section,relational,refundRelations);
+export function operationalRecord(section,position,payload,relational=false,refundRelations=false,cancellationRelations=false){
+ const route=operationalType(section,relational,refundRelations,cancellationRelations);
  if(!route||payload==='[]')return null;
  try{
   if(!natural(position)||typeof payload!=='string'||bytes(payload)>payloadLimit)throw unsupported();
@@ -57,16 +58,39 @@ export function operationalRecord(section,position,payload,relational=false,refu
   if(!object(entry))return [section,position,route.kind,text(entry),route.parent,null,null,null,null,null,null,null,payload];
   if(route.kind==='partial-refund')return [section,position,route.kind,entry.id,null,entry.refundDate,null,null,
    entry.original.settlement.total-entry.result.settlement.total,text(entry.method),integer(entry.quantityChange?.refundQuantity),null,payload];
+  if(route.kind==='settlement-cancellation'){
+   if(!id(entry.id)||!id(entry.ticketId)||entry.receipt?.id!==entry.ticketId||!isReportDate(entry.date))throw unsupported();
+   return [section,position,route.kind,entry.id,null,entry.date,null,text(entry.mode),integer(entry.receipt.settlement?.total),null,null,null,payload];
+  }
   const recordId=text(entry.id)??(route.kind.endsWith(':records')&&id(entry.castId??entry.personId)&&typeof entry.month==='string'?(entry.castId??entry.personId)+':'+entry.month:null);
   return [section,position,route.kind,recordId,route.parent,date(entry.date??entry.businessDate??entry.effectiveDate??entry.paidDate??(typeof entry.month==='string'?entry.month+'-01':null)),
    text(entry.castId??entry.personId),text(entry.status),integer(route.kind==='line'?entry.price:entry.amount??entry.settlement?.total??entry.snapshot?.net),
    text(entry.method),integer(entry.quantity),integer(entry.minutes),payload];
  }catch(error){if(error instanceof ApiError)throw error;throw unsupported();}
 }
-export function operationalRowsFromFields(fields,relational=false,refundRelations=false){
+// Keep oversized historical receipts readable through their original frames.
+// Every representable cancellation has stable identity and typed field rows.
+function cancellationRecord(section,position,payload){
+ if(payload==='[]'||!payload.startsWith('{')||bytes(payload)>payloadLimit)return null;
+ try{
+  const record=operationalRecord(section,position,payload,true,false,true);
+  splitOperationalRecord(record);
+  return record;
+ }catch(error){
+  if(['operational-compaction-unavailable','operational-relations-unavailable'].includes(error.code))return null;
+  throw error;
+ }
+}
+export function operationalRowsFromFields(fields,relational=false,refundRelations=false,cancellationRelations=false){
  const result=new Map();
  for(const [section,pieces] of fields){
-  if(!operationalType(section,relational,refundRelations))continue;
+  const route=operationalType(section,relational,refundRelations,cancellationRelations);
+  if(!route)continue;
+  if(route.kind==='settlement-cancellation'){
+   const rows=pieces.map((payload,position)=>cancellationRecord(section,position,payload)).filter(Boolean);
+   if(rows.length)result.set(section,rows);
+   continue;
+  }
   const rows=pieces.map((payload,position)=>operationalRecord(section,position,payload,relational,refundRelations));
   if(rows.every(row=>row===null))continue;
   if(rows.some(row=>row===null))throw unsupported();
@@ -74,22 +98,22 @@ export function operationalRowsFromFields(fields,relational=false,refundRelation
  }
  return result;
 }
-export function unpackOperationalRows(rows,relational=false,refundRelations=false){
+export function unpackOperationalRows(rows,relational=false,refundRelations=false,cancellationRelations=false){
  const result=[];
  for(const row of rows){
   let data;try{data=JSON.parse(row.payload);if(data[0]==='V8')data=joinOperationalRecord(data[1],data[2]);}catch(error){if(error instanceof ApiError)throw error;throw invalid();}
   if(!Array.isArray(data)||data.length!==operationalTable.columns.length)throw invalid();
-  let expected;try{expected=operationalRecord(data[0],data[1],data.at(-1),relational,refundRelations);}catch{throw invalid();}
+  let expected;try{expected=operationalRecord(data[0],data[1],data.at(-1),relational,refundRelations,cancellationRelations);}catch{throw invalid();}
   if(!same(expected,data))throw invalid();
   result.push({section:data[0],position:data[1],payload:data.at(-1)});
  }
  return result;
 }
-export function mergeOperationalFields(sectionRows,typedRows,expectedCount,relational=false,refundRelations=false){
- const decoded=unpackOperationalRows(typedRows,relational,refundRelations);
+export function mergeOperationalFields(sectionRows,typedRows,expectedCount,relational=false,refundRelations=false,cancellationRelations=false){
+ const decoded=unpackOperationalRows(typedRows,relational,refundRelations,cancellationRelations);
  if(decoded.length!==expectedCount)throw invalid();
  // Base rows cannot masquerade as typed records; sentinels remain in the base.
- for(const row of sectionRows){let actual;try{actual=operationalRecord(row.section,row.position,row.payload,relational,refundRelations);}catch{throw invalid();}if(actual)throw invalid();}
+ for(const row of sectionRows){let actual;try{actual=cancellationRelations&&row.section==='cancelledSettlements'?cancellationRecord(row.section,row.position,row.payload):operationalRecord(row.section,row.position,row.payload,relational,refundRelations);}catch{throw invalid();}if(actual)throw invalid();}
  return [...sectionRows,...decoded].sort((a,b)=>a.section.localeCompare(b.section)||a.position-b.position);
 }
 

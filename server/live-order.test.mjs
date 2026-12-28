@@ -107,3 +107,46 @@ test('ordinary checkout can only rebase across complete audited operations on ot
  await assert.rejects(command(db,manager,id,base.revision,settle,{allowIndependentVisit:true}),{code:'revision-conflict'});
  assert.equal((await readState(db,owner,id)).revision,changed.revision);
 });
+
+test('a concurrent checkout and subsequent catch-up reuse closed history for managers',async t=>{
+ const {db,id,current,order,queries}=await fixture(t);
+ const ownerState=await command(db,owner,id,current.revision,{type:'seat',tableIds:['a2'],guests:1,setId:'set60'});
+ const base=await readState(db,manager,id),staffBase=await readState(db,staff,id);
+ const ticket=ownerState.state.tickets.find(row=>row.tableIds.includes('a2'));
+ const checkout={type:'settle',ticketId:ticket.id,payments:[{method:'cash',amount:quote(ownerState.state,ticket.id).remaining}]};
+ await command(db,owner,id,base.revision,order,{allowConcurrentOrder:true});
+ queries.length=0;
+ const paid=await command(db,manager,id,base.revision,checkout,{allowIndependentVisit:true,liveOrderPatch:true,historyRevision:base.historyRevision});
+ assert.equal(queries.some(historyRead),false);
+ const mergedCheckout=merged(paid,base);
+ assert.deepEqual(mergedCheckout,(await readState(db,manager,id)).state);
+ queries.length=0;
+ const catchUp=await readState(db,manager,id,base.revision,{liveOrderPatch:true,historyRevision:base.historyRevision});
+ assert.equal(queries.some(historyRead),false);
+ assert.deepEqual(merged(catchUp,base),mergedCheckout);
+ const staffCatchUp=await readState(db,staff,id,staffBase.revision,{liveOrderPatch:true,historyRevision:staffBase.historyRevision});
+ assert.equal(staffCatchUp.liveOrderPatch,undefined);
+ assert.ok(staffCatchUp.state.floorMonthSales>staffBase.state.floorMonthSales);
+});
+
+test('negotiated visit responses send only audited changed tickets and preserve the normal projection',async t=>{
+ const {db,id,current,order}=await fixture(t);
+ const base=await command(db,owner,id,current.revision,{type:'seat',tableIds:['a2'],guests:1,setId:'set60'});
+ const isolated=base.state.tickets.find(ticket=>ticket.id!==order.ticketId);
+ const {liveOrderBasis,mergeLiveOrderResponse}=await import('../docs/live-order-response.mjs');
+ const client={store:{id,role:'admin'},user:{uid:owner.uid},state:base.state,revision:base.revision,historyRevision:base.historyRevision};
+ const basis=liveOrderBasis(client);
+ const ordered=await command(db,owner,id,base.revision,order,{...patchFlags(base),allowIndependentVisit:true,liveVisitDelta:true});
+ assert.deepEqual(ordered.liveOrderPatch.ticketChanges.updates.map(row=>row.id),[order.ticketId]);
+ assert.equal(ordered.liveOrderPatch.state.tickets,undefined);
+ assert.deepEqual(mergeLiveOrderResponse(client,ordered,basis),(await readState(db,owner,id)).state);
+ const damaged=structuredClone(ordered);
+ damaged.liveOrderPatch.ticketChanges.updates[0].id='unknown-ticket';
+ assert.equal(mergeLiveOrderResponse(client,damaged,basis),null);
+ const payment={type:'settle',ticketId:isolated.id,payments:[{method:'cash',amount:quote(base.state,isolated.id).remaining}]};
+ const checkout=await command(db,owner,id,base.revision,payment,{allowIndependentVisit:true,
+   liveOrderPatch:true,liveVisitDelta:true,historyRevision:base.historyRevision});
+ assert.deepEqual(new Set(checkout.liveOrderPatch.ticketChanges.updates.map(row=>row.id)),new Set([order.ticketId,isolated.id]));
+ const caughtUp=await readState(db,owner,id,base.revision,{liveOrderPatch:true,liveVisitDelta:true,historyRevision:base.historyRevision});
+ assert.deepEqual(mergeLiveOrderResponse(client,caughtUp,basis),(await readState(db,owner,id)).state);
+});

@@ -668,13 +668,37 @@ function visibleSnapshot(result, actorUid) {
 }
 
 // Full live projection, never a partial historical snapshot masquerading as a full state.
-function hotResult(result,actorUid,baseRevision) {
+function hotResult(result,actorUid,baseRevision,changedTickets=null) {
   const state={...projectState(result.state,result.role,actorUid,result.profileId)};
   const omittedFields=result.role==='staff'?['floorMonthSales']:['closedDays'];
   for(const field of omittedFields)delete state[field];
-  return {revision:result.revision,role:result.role,historyRevision:result.historyRevision,liveOrderPatch:{baseRevision,omittedFields,state},
+  let ticketChanges;
+  if(changedTickets){
+    const ids=new Set(changedTickets);
+    const updates=state.tickets.filter(ticket=>ids.has(ticket.id));
+    if(updates.length===ids.size){
+      ticketChanges={count:state.tickets.length,updates};
+      delete state.tickets;
+    }
+  }
+  return {revision:result.revision,role:result.role,historyRevision:result.historyRevision,
+    liveOrderPatch:{baseRevision,omittedFields,state,...(ticketChanges&&{ticketChanges})},
     ...(result.role==='admin'&&{storage:storeStorageUsage(result.storage)})};
 }
+
+async function changedVisitIds(db,storeId,baseRevision,revision,includeSettlements){
+  const distance=revision-baseRevision;
+  if(distance<=0||distance>orderConcurrencyWindow)return null;
+  const rows=await readRows(db,`SELECT o.revision,json_extract(a.payload,'$.target.id') AS id
+    FROM np_operations o JOIN np_audit_events a ON a.store_id=o.store_id AND a.operation_id=o.operation_id AND a.revision=o.revision
+    WHERE o.store_id=? AND o.revision>? AND o.revision<=?
+      AND (o.operation='order' OR (?=1 AND o.operation='settle'))
+      AND json_valid(a.payload) AND json_extract(a.payload,'$.action')=o.operation
+      AND json_extract(a.payload,'$.target.kind')='ticket' ORDER BY o.revision`,storeId,baseRevision,revision,includeSettlements?1:0);
+  if(rows.length!==distance||rows.some((row,index)=>row.revision!==baseRevision+index+1||typeof row.id!=='string'||!row.id))return null;
+  return rows.map(row=>row.id);
+}
+
 function canHotOrder(result,historyRevision) {
   const {state,storage,revision,role,profileId}=result;
   return storage?.historyOmitted===true&&!storage.mediaOmitted&&!storage.configRulesOmitted&&!storage.masterDetailsOmitted&&!storage.storeConfigOmitted&&storage.format===3&&!profileId&&['admin','manager','staff'].includes(role)&&
@@ -799,7 +823,7 @@ async function prefersOperationalScope(db,actor,storeId){
  return Number.isSafeInteger(row?.total)&&(row.total>=(row.deep_relations===1?16777216:liveScopeThreshold)||row.payroll_omitted===1||row.attendance_omitted===1||row.schedule_omitted===1||row.tickets_omitted>0||row.masters_omitted===1||row.profiles_omitted===1||row.config_rules_omitted===1||row.master_details_omitted===1||row.settings_omitted===1||row.print_bytes>=printOmissionThreshold||row.booking_bytes>=bookingOmissionThreshold);
 }
 
-export async function readState(db, actor, storeId, since,{liveOrderPatch,historyRevision,liveScope,focusTicketId=null}={}) {
+export async function readState(db, actor, storeId, since,{liveOrderPatch,liveVisitDelta,historyRevision,liveScope,focusTicketId=null}={}) {
   requireCondition(focusTicketId===null||typeof focusTicketId==='string'&&focusTicketId.length>0&&focusTicketId.length<=256&&liveScope===true,400,'native-ticket-focus','利用中の伝票を選択してください。');
   const wantsPatch=liveOrderPatch===true&&Number.isSafeInteger(since)&&since>0&&Number.isSafeInteger(historyRevision)&&historyRevision>=0;
   // For V7 large stores select the date-indexed cash query directly; a
@@ -813,7 +837,10 @@ export async function readState(db, actor, storeId, since,{liveOrderPatch,histor
       if(focusTicketId)await focusTargetedVisit(db,actor,storeId,current,focusTicketId);
       return scopedVisible(db,actor,storeId,current);
     }
-    if(wantsPatch&&canHotOrder(current,historyRevision)&&!autoExtensionDue(current.state,now)&&await hasOnlyInterveningOrders(db,storeId,since,current.revision))return hotResult(current,actor.uid,since);
+    if(wantsPatch&&canHotOrder(current,historyRevision)&&!autoExtensionDue(current.state,now)){
+      const changed=liveVisitDelta===true?await changedVisitIds(db,storeId,since,current.revision,current.role!=='staff'):null;
+      if(changed||await hasOnlyInterveningOrders(db,storeId,since,current.revision,current.role!=='staff'))return hotResult(current,actor.uid,since,changed);
+    }
     current=await snapshot(db,actor,storeId,since,null,{allowHistoryReadOnly:true});
   }
 
@@ -889,9 +916,12 @@ const currentOperation = `EXISTS (SELECT 1 FROM np_operations o JOIN np_stores s
 
 function writeSnapshot(db, storeId, state, storage, previousStorage, revision, conditionArgs,previousState) {
   const statements = [...writePrintRows(db,storeId,storage,currentOperation,conditionArgs),...writeBookingRows(db,storeId,storage,currentOperation,conditionArgs),...(storage.normalizeStreamedArchive?normalizeArchiveExtensions(db,storeId,closedLineExtensions,currentOperation,conditionArgs):[])];
-  const baseFields=source=>new Map([...(source?.fields??new Map())].filter(([name])=>!source?.typedFields?.has(name)));
+  const baseFields=source=>new Map([...(source?.fields??new Map())].filter(([name])=>name==='cancelledSettlements'||!source?.typedFields?.has(name)));
   const previous = [2,3].includes(previousStorage?.format) ? baseFields(previousStorage) : new Map();
   const nextFields=baseFields(storage);
+  const cancellationPositions=source=>new Set((source?.typedFields?.get('cancelledSettlements')??[]).map(row=>row[1]));
+  const oldCancellationPositions=cancellationPositions(previousStorage);
+  const nextCancellationPositions=cancellationPositions(storage);
   // Keep D1 statements bounded by both its parameter count and payload size.
   // Multiple small sections normally change together (orders, stock, movement,
   // settlements). One guarded upsert for that group avoids per-section overhead.
@@ -915,12 +945,23 @@ function writeSnapshot(db, storeId, state, storage, previousStorage, revision, c
   };
   for (const [section,pieces] of nextFields) {
     const before = previous.get(section) ?? [];
+    const mixedCancellation=section==='cancelledSettlements';
+    const movedToLedger=[];
     for (const [position,payload] of pieces.entries()) {
-      if (payload === before[position]) continue;
+      const previouslyTyped=mixedCancellation&&oldCancellationPositions.has(position);
+      if(mixedCancellation&&nextCancellationPositions.has(position)){
+        if(!previouslyTyped&&before[position]!==undefined)movedToLedger.push(position);
+        continue;
+      }
+      if (!previouslyTyped&&payload === before[position]) continue;
       // The conservative UTF-8 upper bound avoids repeatedly encoding chunks.
       const bytes = (section.length + payload.length) * 3 + 32;
       if (changed.length >= (storage.entityNormalized?600:28) || changedBytes + bytes > 750_000) flush();
       changed.push([section,position,payload]);changedBytes+=bytes;
+    }
+    for(let i=0;i<movedToLedger.length;i+=400){
+      statements.push(prepared(db,`DELETE FROM np_state_sections WHERE store_id=? AND section=?
+        AND position IN (SELECT value FROM json_each(?)) AND ${currentOperation}`,storeId,section,JSON.stringify(movedToLedger.slice(i,i+400)),...conditionArgs));
     }
     if (pieces.length < before.length) statements.push(prepared(db,`DELETE FROM np_state_sections
       WHERE store_id = ? AND section = ? AND position >= ? AND ${currentOperation}`,storeId,section,pieces.length,...conditionArgs));
@@ -1053,12 +1094,12 @@ async function confirmVisitRevision(db,actor,storeId,revision,storage){
     ...(storage.format===3&&Number.isSafeInteger(row.ledger_revision)&&{historyRevision:row.ledger_revision})};
 }
 
-async function hasOnlyInterveningOrders(db, storeId, expectedRevision, latestRevision) {
+async function hasOnlyInterveningOrders(db, storeId, expectedRevision, latestRevision, includeSettlements = false) {
   const distance = latestRevision - expectedRevision;
   if (distance <= 0 || distance > orderConcurrencyWindow) return false;
-  // The log has one unique row per store revision. A gap or any non-order mutation prevents a rebase.
+  // The log has one row per revision. Missing or unrelated operations prevent reuse.
   const { count } = await resultRow(db, `SELECT COUNT(*) AS count FROM np_operations
-    WHERE store_id = ? AND revision > ? AND revision <= ? AND operation = 'order'`, storeId, expectedRevision, latestRevision);
+    WHERE store_id = ? AND revision > ? AND revision <= ? AND (operation = 'order' OR (? = 1 AND operation = 'settle'))`, storeId, expectedRevision, latestRevision,includeSettlements?1:0);
   return count === distance;
 }
 
@@ -1078,7 +1119,7 @@ async function hasIndependentVisitChanges(db,storeId,expectedRevision,revision,t
 }
 
 async function saveOperation(db, actor, storeId, command, observed, observedAt, orderRetries = maxOrderWriteRetries, releaseLane) {
-  const { operationId, operation, value, expectedRevision = 0, allowConcurrentOrder, allowIndependentVisit, liveOrderPatch,historyRevision,liveScope } = command;
+  const { operationId, operation, value, expectedRevision = 0, allowConcurrentOrder, allowIndependentVisit, liveOrderPatch,liveVisitDelta,historyRevision,liveScope } = command;
   requireCondition(typeof operationId === 'string' && /^[a-zA-Z0-9_-]{16,100}$/.test(operationId),
     400, 'invalid-operation-id', '操作番号が無効です。');
   requireCondition(Number.isSafeInteger(expectedRevision) && expectedRevision >= 0,
@@ -1089,7 +1130,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
   const canRebaseOrder = operation === 'command' && allowConcurrentOrder === true && expectedRevision > 0 && isConcurrentOrder(value);
   const canRebaseVisit=operation==='command'&&allowIndependentVisit===true&&expectedRevision>0&&
     typeof value?.ticketId==='string'&&value.ticketId.length>0&&(canRebaseOrder||isConcurrentSettlement(value));
-  const wantsPatch=canRebaseOrder&&liveOrderPatch===true&&Number.isSafeInteger(historyRevision)&&historyRevision>=0;
+  const wantsPatch=(canRebaseOrder||canRebaseVisit&&value.type==='settle')&&liveOrderPatch===true&&Number.isSafeInteger(historyRevision)&&historyRevision>=0;
   const wantsScope=operation==='command'&&liveScope===true;
   const compactingMedia=operation==='compact-media',compactingEntities=operation==='compact-entities',compactingInventory=operation==='compact-inventory',compactingOperational=operation==='compact-operational',compactingRelations=operation==='compact-relations',compactingAttendance=operation==='compact-attendance',compactingSchedule=operation==='compact-schedule',compactingTickets=operation==='compact-tickets',compactingActiveTickets=operation==='compact-active-tickets',compactingTargetedTickets=operation==='compact-targeted-tickets',compactingProfileRules=operation==='compact-profile-rules',compactingConfigRuleScope=operation==='compact-config-rule-scope',compactingMasterIntegrity=operation==='compact-master-integrity',compactingDeepRelations=operation==='compact-deep-relations',compactingPrintLedger=operation==='compact-print-ledger',compactingStreamedArchive=operation==='compact-streamed-archive',compactingScoped=compactingStreamedArchive||compactingPrintLedger||compactingDeepRelations||compactingMasterIntegrity||compactingConfigRuleScope||compactingProfileRules||compactingTargetedTickets||compactingActiveTickets||compactingTickets||compactingSchedule||compactingMedia||compactingEntities||compactingInventory||compactingOperational||compactingRelations||compactingAttendance;
   const configRuleOpenDate=operation==='command'&&value.type==='open'&&isReportDate(value.date)?value.date:null;
@@ -1110,7 +1151,7 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     },{waitMs:1200,leaseMs:1600});
   }
   let current=observed??await snapshot(db,actor,storeId,null,pendingOperation,patchOptions);
-  if(!wantsScope&&!compactingScoped&&current.storage?.historyOmitted&&(!canHotOrder(current,historyRevision)||autoExtensionDue(current.state,observedAt??Date.now())))current=await snapshot(db,actor,storeId,null,pendingOperation);
+  if(!wantsScope&&!compactingScoped&&current.storage?.historyOmitted&&(!canHotOrder(current,historyRevision)||value.type==='settle'&&current.role==='staff'||autoExtensionDue(current.state,observedAt??Date.now())))current=await snapshot(db,actor,storeId,null,pendingOperation);
   const scoped=(wantsScope||compactingScoped)&&current.storage?.historyOmitted===true;
   const hot=!scoped&&current.storage?.historyOmitted===true;
   const partial=hot||scoped;
@@ -1640,21 +1681,27 @@ async function saveOperation(db, actor, storeId, command, observed, observedAt, 
     :null)??await snapshot(db,actor,storeId,revision,null,hotOptions);
   const committed=confirmed.unchanged?{state:next,storage,revision,role:confirmed.role,historyRevision:confirmed.historyRevision,...(confirmed.profileId&&{profileId:confirmed.profileId})}:confirmed;
   if(hot){
-    if(rebasedIndependentVisit)return readVisibleState(db,actor,storeId);
+    if(rebasedIndependentVisit&&current.role==='staff')return readVisibleState(db,actor,storeId);
     // A successful CAS is not proof that response privileges or archive revision
     // remained unchanged. Do not return partial or stale projection after role
-    // changes, subsequent non-order updates, or archive edits.
-    if(confirmed.unchanged&&confirmed.role===current.role&&confirmed.profileId===current.profileId&&confirmed.historyRevision===historyRevision)return hotResult(committed,actor.uid,expectedRevision);
-    if(canHotOrder(confirmed,historyRevision)&&confirmed.role===current.role&&confirmed.profileId===current.profileId&&
-      await hasOnlyInterveningOrders(db,storeId,expectedRevision,confirmed.revision))return hotResult(confirmed,actor.uid,expectedRevision);
+    // changes, subsequent unrelated updates, or archive edits.
+    if(confirmed.unchanged&&confirmed.role===current.role&&confirmed.profileId===current.profileId&&confirmed.historyRevision===historyRevision){
+      const changed=liveVisitDelta!==true?null:current.revision===expectedRevision?[value.ticketId]:
+        await changedVisitIds(db,storeId,expectedRevision,revision,current.role!=='staff');
+      return hotResult(committed,actor.uid,expectedRevision,changed);
+    }
+    if(canHotOrder(confirmed,historyRevision)&&confirmed.role===current.role&&confirmed.profileId===current.profileId){
+      const changed=liveVisitDelta===true?await changedVisitIds(db,storeId,expectedRevision,confirmed.revision,current.role!=='staff'):null;
+      if(changed||await hasOnlyInterveningOrders(db,storeId,expectedRevision,confirmed.revision,current.role!=='staff'))return hotResult(confirmed,actor.uid,expectedRevision,changed);
+    }
     return readVisibleState(db,actor,storeId);
   }
   return visibleSnapshot(committed,actor.uid);
 }
 
-export function applyCommand(db, actor, storeId, { operationId, command, expectedRevision, allowConcurrentOrder,allowIndependentVisit,liveOrderPatch,historyRevision,liveScope }) {
+export function applyCommand(db, actor, storeId, { operationId, command, expectedRevision, allowConcurrentOrder,allowIndependentVisit,liveOrderPatch,liveVisitDelta,historyRevision,liveScope }) {
   requireCondition(expectedRevision !== undefined, 400, 'invalid-revision', '保存番号が無効です。');
-  return saveOperation(db, actor, storeId, { operationId, operation: 'command', value: command, expectedRevision, allowConcurrentOrder,allowIndependentVisit,liveOrderPatch,historyRevision,liveScope });
+  return saveOperation(db, actor, storeId, { operationId, operation: 'command', value: command, expectedRevision, allowConcurrentOrder,allowIndependentVisit,liveOrderPatch,liveVisitDelta,historyRevision,liveScope });
 }
 
 export function migrateState(db, actor, storeId, { operationId, snapshot: value }) {
@@ -1937,7 +1984,7 @@ export async function readOperationalRecords(db,actor,storeId,query){
     }
   }
   const page=await readRelationalPage(db,actor,storeId,query);
-  for(const item of page.rows)requireCondition(JSON.stringify(operationalRecord(item.record[0],item.record[1],item.record.at(-1),true,query.kind==='partial-refund'))===JSON.stringify(item.record),503,'operational-relations-incomplete','業務レコードの関連情報が一致しません。');
+  for(const item of page.rows)requireCondition(JSON.stringify(operationalRecord(item.record[0],item.record[1],item.record.at(-1),true,query.kind==='partial-refund',query.kind==='settlement-cancellation'))===JSON.stringify(item.record),503,'operational-relations-incomplete','業務レコードの関連情報が一致しません。');
   return page;
 }
 

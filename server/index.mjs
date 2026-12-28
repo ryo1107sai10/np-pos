@@ -326,7 +326,7 @@ async function route(request, env, url) {
     return wantsRevisionStream(request)?openRevisionStream(env.DB,actor,storeId,query,{signal:request.signal})
       :readRevisionEvents(env.DB,actor,storeId,query,{signal:request.signal});
   }
-  if (section === 'state' && method === 'GET' && !id) return readState(db, actor, storeId, sinceRevision(url.searchParams),{liveScope:url.searchParams.get('liveScope')==='1',focusTicketId:url.searchParams.get('focusTicket'),liveOrderPatch:url.searchParams.get('liveOrderPatch')==='1',historyRevision:sinceRevision(new URLSearchParams({since:url.searchParams.get('historyRevision')??''}))});
+  if (section === 'state' && method === 'GET' && !id) return readState(db, actor, storeId, sinceRevision(url.searchParams),{liveScope:url.searchParams.get('liveScope')==='1',focusTicketId:url.searchParams.get('focusTicket'),liveOrderPatch:url.searchParams.get('liveOrderPatch')==='1',liveVisitDelta:url.searchParams.get('liveVisitDelta')==='1',historyRevision:sinceRevision(new URLSearchParams({since:url.searchParams.get('historyRevision')??''}))});
   if (section === 'security-audit' && method === 'GET' && !id) return listSecurityEvents(db,actor,'store',storeId,securityPage(url.searchParams),securityVault);
   if (section === 'audit' && method === 'GET' && !id) return listAudit(db, actor, storeId, auditPage(url.searchParams),{
     binding:env.NP_POS_BACKUP_VAULT,secret:env.NP_POS_AUDIT_KEY ?? env.NP_POS_BACKUP_KEY,

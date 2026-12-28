@@ -2,8 +2,10 @@ import {ApiError,requireCondition} from './policy.mjs';
 import {readRows} from './db-queries.mjs';
 import {closedLedgerTables,closedLedgerColumnsSql,reconstructClosedHistory,closedHistoryCancellationsMatch} from './closed-ledger.mjs';
 import {openArchiveTables} from './active-ticket-scope.mjs';
+import {archiveLinePayloadSql} from './archive-line-extensions.mjs';
 
 const pageRows=100,pageBytes=512_000;
+const resolvedCancellationLine=archiveLinePayloadSql('v');
 const incomplete=()=>new ApiError(503,'settlement-facts-incomplete','締め済み伝票の明細または取消履歴が一致しません。');
 // Each stream has a unique, indexed order within a business date. The tender
 // kind is part of the cursor because payments and deposits share ordinals.
@@ -26,6 +28,12 @@ export async function readSettlementClosedHistory(db,actor,storeId,current,{star
   const records=[];
   for(const [kind,{name}] of Object.entries(closedLedgerTables)){
     const [a,b,c]=cursors[kind];
+    // Compatibility extensions cannot affect exported amounts. Only retain
+    // them for cancellations, whose archived copies are compared exactly.
+    const columns=kind==='lines'?closedLedgerTables.lines.columns.map(column=>column==='line_payload'?
+      `CASE WHEN EXISTS(SELECT 1 FROM np_closed_ledger_tickets t WHERE t.store_id=v.store_id AND t.business_date=v.business_date
+        AND t.ordinal=v.record_ordinal AND t.record_kind='cancellation') THEN ${resolvedCancellationLine}
+        ELSE json_remove(v.line_payload,'$.legacyExtension') || '' END`:'v.'+column).join(','):closedLedgerColumnsSql(kind,'v');
     let cursor=['',-1,-1,-1];
     for(;;){
       const rows=await readRows(db,`WITH access AS (
@@ -39,7 +47,7 @@ export async function readSettlementClosedHistory(db,actor,storeId,current,{star
         WHERE v.business_date BETWEEN ? AND ? AND (v.business_date,${a},${b},${c})>(?,?,?,?)
         ORDER BY v.business_date,ca,cb,cc LIMIT ${pageRows}
       ), payloads AS (
-        SELECT v.business_date AS date,v.ca,v.cb,v.cc,json_array(${closedLedgerColumnsSql(kind,'v')}) AS payload FROM candidates v
+        SELECT v.business_date AS date,v.ca,v.cb,v.cc,json_array(${columns}) AS payload FROM candidates v
       ), bounded AS (
         SELECT *,SUM(length(CAST(payload AS BLOB))) OVER(ORDER BY date,ca,cb,cc) AS running_bytes,
           ROW_NUMBER() OVER(ORDER BY date,ca,cb,cc) AS row_number FROM payloads

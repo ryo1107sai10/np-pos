@@ -407,7 +407,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     setPending(scope,rows);
   }
 
-  function acceptState(scope, result, serial, basis = null) {
+  function acceptState(scope, result, serial, basis = null, acknowledging = false) {
     assertScope(scope);
     if (serial < scope.roleSerial) return false;
     const patchResponse = result!=null && Object.hasOwn(result,'liveOrderPatch');
@@ -472,7 +472,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       storage: role !== 'admin' || restricted ? null : result.unchanged ? current.storage : storageUsageModel(result.storage),
       historyRevision: restricted || historyReadOnly ? null : result.unchanged ? current.historyRevision : verifiedHistoryRevision(result),
       historyReadOnly,liveScope,restricted,conflict,
-      status: conflict ? 'conflict' : scope.queue.length ? 'offline' : 'synced',
+      status: conflict ? 'conflict' : scope.queue.length && !acknowledging ? 'offline' : 'synced',
       error: '',
       ...(cold && {coldOffline:false,offlineSavedAt:null,offlineExpiresAt:null}),
     });
@@ -575,7 +575,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     const query=new URLSearchParams();if(since!==null)query.set('since',String(since));
     if(['admin','manager','staff'].includes(current.store?.role)&&current.store.profileId==null)query.set('liveScope','1');
     const focus=scope.focusTicketId??null;if(focus&&query.has('liveScope'))query.set('focusTicket',focus);
-    if(basis){query.set('liveOrderPatch','1');query.set('historyRevision',String(basis.historyRevision));}
+    if(basis){query.set('liveOrderPatch','1');query.set('liveVisitDelta','1');query.set('historyRevision',String(basis.historyRevision));}
     const result = await request(`${storePath(scope)}/state${query.size?`?${query}`:''}`,{signal});
     if(signal?.aborted||focus!==(scope.focusTicketId??null))return currentStoreResult();
     assertWorkspaceUnlocked();
@@ -853,13 +853,15 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       const allowConcurrentOrder=immediateOnline&&isConcurrentOrder(operatorCommand);
       const allowIndependentVisit=immediateOnline&&(allowConcurrentOrder||isConcurrentSettlement(operatorCommand))&&
         !(operatorCommand.type==='settle'&&current.state?.terminalPaymentControl?.enabled);
-      const basis=allowConcurrentOrder&&!current.liveScope&&operation.body.expectedRevision===current.revision?liveOrderBasis(current):null;
+      const isConcurrentVisit=allowConcurrentOrder||allowIndependentVisit&&operatorCommand.type==='settle';
+      const canPatch=allowConcurrentOrder||isConcurrentVisit&&current.store.role!=='staff';
+      const basis=canPatch&&!current.liveScope&&operation.body.expectedRevision===current.revision?liveOrderBasis(current):null;
       const body={...operation.body,...(allowConcurrentOrder&&{allowConcurrentOrder:true}),
-        ...(allowIndependentVisit&&{allowIndependentVisit:true}),...(basis&&{liveOrderPatch:true,historyRevision:basis.historyRevision})};
+        ...(allowIndependentVisit&&{allowIndependentVisit:true}),...(basis&&{liveOrderPatch:true,liveVisitDelta:true,historyRevision:basis.historyRevision})};
       const serial = ++scope.sequence;
       const result = await request(`${storePath(scope)}/${operation.route}`, { method: 'POST', body });
       assertScope(scope);assertWorkspaceUnlocked();
-      if(acceptState(scope,result,serial,basis)){
+      if(acceptState(scope,result,serial,basis,immediateOnline&&isConcurrentVisit)){
         try{await refreshStore(scope,{force:true,allowPatch:false});}
         catch(error){
           if(scope!==activeScope)throw error;
@@ -875,7 +877,8 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       await removePending(scope,operation);
       const conflict=current.historyReadOnly&&scope.queue.length?historyReadOnlyMessage:current.liveScope&&scope.queue.some(entry=>entry.body.liveScope!==true)?scopeQueueMessage:'';
       patch({ status: conflict?'conflict':scope.queue.length ? 'offline' : 'synced', conflict, error: '' });
-      await saveOfflineSnapshot();
+      if(immediateOnline&&isConcurrentVisit)void saveOfflineSnapshot();
+      else await saveOfflineSnapshot();
       return currentStoreResult();
     } catch (error) {
       if (scope !== activeScope) throw error;

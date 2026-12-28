@@ -527,7 +527,7 @@ function denseCapacityFixture(dayCount=250,{castPay=false}={}){
 // were executed over HTTP. The marker is assembled by the actual scoped
 // encoder; each entity is produced by the canonical normalizer. No production
 // data or deployed endpoint participates in this optional stress test.
-async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false,nativeTickets=false,activeTicketMode=false,targetedTicketMode=false,profileRuleMode=false,targetedConfigRules=false,masterIntegrityMode=false,deepRelationsMode=false,printLedgerMode=false,streamedArchiveMode=false}={}){
+async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventory=false,operational=false,relations=false,attendance=false,schedule=false,nativeTickets=false,activeTicketMode=false,targetedTicketMode=false,profileRuleMode=false,targetedConfigRules=false,masterIntegrityMode=false,deepRelationsMode=false,printLedgerMode=false,streamedArchiveMode=false,includeCancellations=false}={}){
   const chronological=[...state.closedDays].reverse();
   const beforeCatalog=targetedTicketMode?{...state,...(profileRuleMode&&{customers:[]}),...Object.fromEntries(['archivedCast','archivedStock','archivedTables'].filter(key=>Object.hasOwn(state,key)).map(key=>[key,[]]))}:state;
   if(targetedConfigRules)for(const k of ['menuPriceHistory','castRateHistory','calculationRuleHistory','calculationSettings','commissionCampaigns'])delete beforeCatalog[k];
@@ -560,7 +560,7 @@ async function seedDenseV3(db,storeId,state,{media=false,entities=false,inventor
   const index=buildArchiveProjection(state);assert.equal(index.unindexedDays,0);
   for(const [i,day] of chronological.entries()){
     if(i)previous=encodeStoreSections({...seed,day:{...seed.day,date:day.date},closedDays:[day]},{previousStorage:previous,preserveExternalHistory:true,appendExternalDay:true,allowLargeHistory:true});
-    const normalized=normalizeClosedLedgerDay({day,cancellations:[]});assert.ok(normalized);
+    const normalized=normalizeClosedLedgerDay({day,cancellations:includeCancellations?(state.cancelledSettlements??[]).filter(row=>row.date===day.date):[]});assert.ok(normalized);
     for(const [key,{name,columns}] of Object.entries(closedLedgerTables))insertTuples(name,columns,normalized[key]);
     const entry=index.entries.get(day.date);
     insertTuples('np_archive_days',['business_date','summary'],[[day.date,JSON.stringify(entry.day)]]);
@@ -2804,4 +2804,69 @@ test('scoped settlement facts include completed and paid visits in an open targe
  assert.deepEqual(actual,expected);
  sqlite.prepare('DELETE FROM np_open_archive_lines WHERE store_id=? AND record_ordinal=0 AND ordinal=0').run(id);
  await assert.rejects(readSettlementFacts(db,owner,id,{start:date,end:date}),{code:'active-archive-incomplete'});
+});
+
+test('V19 stores checkout cancellations by identity, preserves reopen evidence and restores independently',async t=>{
+ const {sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'会計取消台帳の合成検証')).store.id;
+ const fixture=denseNativeTicketFixture(1);
+ await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true,masterIntegrityMode:true,deepRelationsMode:true,printLedgerMode:true,streamedArchiveMode:true});
+ let current=await readState(db,owner,id,undefined,{liveScope:true});
+ const send=async command=>{
+  current=await applyCommand(db,owner,id,{command,operationId:crypto.randomUUID(),expectedRevision:current.revision,
+    ...(current.liveScope&&{liveScope:true,historyRevision:current.historyRevision})});
+ };
+ const date=businessDate();
+ await send({type:'open',date,openingCash:20000});
+ await send({type:'seat',tableIds:['a1'],guests:1,setId:'set60'});
+ const ticketId=current.state.tickets.at(-1).id;
+ await send({type:'settle',ticketId,payments:[{method:'cash',amount:quote(current.state,ticketId).remaining}]});
+ await send({type:'cancelSettlement',ticketId,mode:'accountingCorrection',reason:'合成取消'});
+ const original=current.state.cancelledSettlements[0];
+ const lookup=()=>readOperationalRecords(db,owner,id,{kind:'settlement-cancellation',revision:current.revision,id:original.id,parent:ticketId,start:date,end:date});
+ const normalized=await lookup();
+ const {operationalLookupResponse}=await import('../docs/operational-record-ui.mjs');
+ assert.deepEqual(operationalLookupResponse(normalized,{kind:'settlement-cancellation',revision:current.revision,
+   id:original.id,parent:ticketId,start:date,end:date}).rows[0].value,original);
+
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_state_sections WHERE store_id=? AND section='cancelledSettlements'").get(id).n,0);
+ await send({type:'reopenTicket',ticketId,cancellationId:original.id,tableIds:['a1'],reason:'合成再オープン'});
+ await send({type:'settle',ticketId,payments:[{method:'card',amount:quote(current.state,ticketId).remaining}]});
+ await send({type:'cancelSettlement',ticketId,mode:'actualRefund',reason:'合成実返金'});
+ const page=await lookup();
+ assert.equal(page.rows[0].record[1],0);
+ assert.ok(JSON.parse(page.rows[0].record.at(-1)).reopenedAt);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM np_operation_entities WHERE store_id=? AND record_kind='settlement-cancellation'").get(id).n,2);
+ const restored=await restoreFixture(t,db,id,{withSqlite:true,maxTicks:2000});
+ const expected=await readState(db,owner,id);
+ assert.deepEqual((await readState(restored.db,owner,id)).state.cancelledSettlements,expected.state.cancelledSettlements);
+});
+
+test('V19 promotes small cancellations alongside an oversized legacy receipt without losing either',async t=>{
+ const {sqlite,db}=memoryDatabase(t),id=(await createStore(db,owner,'旧会計取消台帳の合成検証')).store.id;
+ let fixture=denseNativeTicketFixture(1);
+ const date=businessDate(),at=Date.now();
+ fixture=apply(fixture,{type:'open',date,openingCash:20000},at);
+ for(const size of ['small','large']){
+  fixture=apply(fixture,{type:'seat',tableIds:['a1'],guests:1,setId:'set60'},at);
+  const ticketId=fixture.tickets.at(-1).id;
+  if(size==='large'){
+   fixture=apply(fixture,{type:'order',ticketId,items:Array.from({length:4},()=>({menuId:'nomination',quantity:1,castIds:['cast1']}))},at);
+   for(const line of fixture.tickets.at(-1).lines)line.legacyExtension='旧'.repeat(19_000);
+  }
+  fixture=apply(fixture,{type:'settle',ticketId,payments:[{method:'card',amount:quote(fixture,ticketId).remaining}]},at);
+  fixture=apply(fixture,{type:'cancelSettlement',ticketId,mode:'actualRefund',reason:'合成取消'},at);
+ }
+ fixture=apply(fixture,{type:'close',actualCash:summary(fixture).expectedCash},at);
+ await seedDenseV3(db,id,fixture,{...v15SeedModes,targetedConfigRules:true,masterIntegrityMode:true,deepRelationsMode:true,printLedgerMode:true,includeCancellations:true});
+ const before=await readState(db,owner,id);
+ assert.ok(Buffer.byteLength(JSON.stringify(before.state.cancelledSettlements[0]))>160000);
+ const promoted=await compactStreamedArchive(db,owner,id,{operationId:crypto.randomUUID(),expectedRevision:before.revision,reason:'混在記録を移行'});
+ const after=await readState(db,owner,id);
+ assert.equal(after.revision,promoted.revision);
+ assert.deepEqual(after.state.cancelledSettlements,before.state.cancelledSettlements);
+ assert.deepEqual(sqlite.prepare("SELECT record_id FROM np_operation_entities WHERE store_id=? AND record_kind='settlement-cancellation'").all(id).map(row=>row.record_id),[before.state.cancelledSettlements[1].id]);
+ assert.ok(sqlite.prepare("SELECT COUNT(*) n FROM np_state_sections WHERE store_id=? AND section='cancelledSettlements'").get(id).n>0);
+ const selected=await readOperationalRecords(db,owner,id,{kind:'settlement-cancellation',revision:after.revision,id:before.state.cancelledSettlements[1].id});
+ assert.deepEqual(JSON.parse(selected.rows[0].record.at(-1)),before.state.cancelledSettlements[1]);
+ await assert.rejects(readOperationalRecords(db,owner,id,{kind:'settlement-cancellation',revision:after.revision,start:date,end:date}),{code:'cancellation-ledger-unavailable'});
 });
