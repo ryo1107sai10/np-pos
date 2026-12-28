@@ -1,13 +1,13 @@
 // Isolated public demo assets.
 self.npPosStatic = {
-  revision: '2c00f5c2d1d7554f7f4f',
+  revision: '6f04aa248863fb43e893',
   assets: [
     ["accessibility.css","sha256-SGLarOD/nZRjmyNE6lP1q4FsGjGo/mOJYfyvj55aAFI="],
     ["accounting-csv.mjs","sha256-2opI/96GwbkBldOwAlF2pXsFuTqYDYkgbbDkkfsS7mU="],
     ["active-line-view.mjs","sha256-QtIijKRtgQV0N+cJRVljy2OANxc5U9g8Q3mvAInGBPs="],
     ["advanced-analytics.mjs","sha256-+VU2uZjZp3uUkLFjHLF6x6DJvrqRu1trqWUOVj3G/o8="],
     ["analytics.mjs","sha256-51XmgU+ejkxfL/HO3LFxfciZlVkBi0o1Hs4hN/O0aiM="],
-    ["app.mjs","sha256-JClxe3sneotE7GyDrxNTEW7m531DXGJyJTAoj9nczt0="],
+    ["app.mjs","sha256-6jWuKnOTK6pLSdlyQg4hQnUWPsm/2R5vSILB/+cKpFc="],
     ["archive-history-ui.mjs","sha256-wZt+wgxoa/BOVMqsceyHSn+6xc9ge5q+w2QKKWLTcx0="],
     ["archive-history.mjs","sha256-Qti+s05ql9NObPdzbF+barhkcwyV/G09saJzEdhqxcM="],
     ["archived-cash-ui.mjs","sha256-JIJU4gtlZa8/LMeMM8zWOJgpTnteN4vYDuIO8XYjRKg="],
@@ -42,7 +42,7 @@ self.npPosStatic = {
     ["close-evidence.mjs","sha256-iSrWHx0qXjOaZJB0Y1my1BLASmxHKJYBm9rtJRPe480="],
     ["close-review.mjs","sha256-2+KrAZs1VQvJRnIU//FZEc4+KxPCs6t7y/Wy4xRF2M8="],
     ["closed-period.mjs","sha256-ugpHtRpsOcArWNyeGvBop0EUIQ9XUXuho0Z5e2pM0Mc="],
-    ["cloud-client.mjs","sha256-42RIGmG/TGmGNRHKsA/qz3eVHjYUgsyGfZ0/+9zQxSA="],
+    ["cloud-client.mjs","sha256-IeFYytvmQ/dUCdntfx8H6FnS8xTlZVqDHwJOgnfZEVY="],
     ["cloud-config.mjs","sha256-r3NPqkHrWpHIWjVd4PG7rbpZiaTabUCD8TP3HLkgWU0="],
     ["cloud-ui.css","sha256-V/lIePV70XNAPu554HLe4CFQabqE8b3UxKTo5MsIQ7U="],
     ["cloud-ui.mjs","sha256-8bdv2u+k2gQ5/5sNtbDxNlMvK60EpnprgfZGD53J1YA="],
@@ -62,7 +62,7 @@ self.npPosStatic = {
     ["device-lock-ui.mjs","sha256-tczHd2Y8NRmCT6q59L5cmw7SDFzyFEI0KSm2ozf9mF0="],
     ["device-lock.css","sha256-B7cPd6BO5xP+0kI8T3sj61wjTQHFWZDvmdaq+sb/BGw="],
     ["device-lock.mjs","sha256-re914rkbmyhJJf9OSTv725X00ebIYCBd2l5ajk4NASI="],
-    ["engine.mjs","sha256-itV9SuxncFNAOEGRquuofx0XLzjNY7q2HTVAGs31cJU="],
+    ["engine.mjs","sha256-UFuMXHMQiHh7X9LNYc9s66chmajL29MUjLeY3XraTHU="],
     ["floor-attention.css","sha256-HK9RRyk4b9NvzxxCC7cEGQENWPg73OEhFVy3bsRN9nQ="],
     ["floor-attention.mjs","sha256-33Pvqj1200rvYPY9nF36oMvTvcNGxLjfv2t/pYWFyeI="],
     ["floor-layout.css","sha256-+fW9yIBbLvDkKQJ4l/XekVDMvAofSBaFFc7v61KloIQ="],
@@ -163,7 +163,7 @@ self.npPosStatic = {
     ["report-workbook.mjs","sha256-eUQazKuktxGt6xEC2qs95PpxWspZgQ5CBuRqwr1+qDc="],
     ["reports.css","sha256-rKSlQQIajaEMeoAbsjrS1kHAJMSaQLTbXLYMmyGLVmI="],
     ["reports.mjs","sha256-20aMYjLukn8RiuzgD7XC+dcLf9crWxJL8QpGZbHpv8c="],
-    ["revision-stream.mjs","sha256-UrBQVekCo8CveYTA4i0moPrXRNc+AmZv2JZVQ/WNd60="],
+    ["revision-stream.mjs","sha256-ukwB90Al3FAw6+b+Wc10mS7mdTMoGgKb7SPb5fmDHTE="],
     ["role-members.mjs","sha256-GruSgetAjGiUIi3DC5Wnil4tUkfi9ZGNxVTVy9atuP4="],
     ["role-policy.mjs","sha256-oYeidVfL4Mexh+h5yWH3WC1RRNwCvxVXTMmNt+dikYQ="],
     ["rotation-ng.mjs","sha256-haWikWoJGXfz2RHgaftv8i92ZghuMqYMnYUz/9JZvqU="],
@@ -213,6 +213,6 @@ self.npPosStatic = {
     ["work-pay-ui.mjs","sha256-HXeVv2GhMcH2M5AeTCi4rqnrC6QVwg7FEYaiu76DRRc="],
     ["workspace-extra.css","sha256-KZaZyHuK1tRCJIkoXXyciw0gqP0bKb1AQfJxV4+fbUA="],
     ["workspace-menu.css","sha256-bot3kja+YmvhNWTbjLQzJp3QwCw3cPhmasxs4+lzPWM="],
-    ["workspace-menu.mjs","sha256-4JlGcNEcx6qqBBI1lnestALWoEnYxPX+g5c4ucaN7JA="]
+    ["workspace-menu.mjs","sha256-4JlGcNEcx6qqBBI1lnestALWoEnYxPX+g5c4ucaN7JA="],
   ],
 };

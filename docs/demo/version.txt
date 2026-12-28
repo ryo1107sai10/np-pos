@@ -1,4 +1,4 @@
 NP POS public demo
-source=cancellation-ledger-20261228
-assets=2c00f5c2d1d7554f7f4f
+source=75-table-sync-and-cancellations
+assets=6f04aa248863fb43e893
 cloud=disabled

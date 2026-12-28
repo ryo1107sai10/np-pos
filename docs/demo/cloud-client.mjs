@@ -322,12 +322,17 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
     if (workspaceLocked) throw new CloudError('device-locked', '画面ロックを解除してから操作してください。', 423);
   }
 
-  async function request(path, { method = 'GET', body, actor = requireActor(), signal, eventStream=false } = {}) {
+  async function request(path, { method = 'GET', body, actor = requireActor(), signal, eventStream=false, timeoutMs=15000 } = {}) {
     assertWorkspaceUnlocked();
     const controller = new AbortController();
     const cancel = () => controller.abort();
     if(signal?.aborted)cancel();else signal?.addEventListener('abort',cancel,{once:true});
-    const timeout = setTimeout(() => controller.abort(), 15000);
+    let timeout;
+    const restartTimeout = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => controller.abort(), timeoutMs);
+    };
+    restartTimeout();
     let response;
     try {
       const idToken = await actor.getIdToken();
@@ -344,8 +349,11 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       });
       if(response.ok&&eventStream&&isRevisionStream(response)){
         let result;
-        try{result=await readRevisionStream(response,{signal:controller.signal});}
-        catch{throw new CloudError('invalid-event-stream','同期ストリームを読み取れませんでした。');}
+        try{result=await readRevisionStream(response,{signal:controller.signal,onBytes:restartTimeout});}
+        catch{
+          if(controller.signal.aborted)throw new CloudError('network-unavailable','同期ストリームがタイムアウトしました。');
+          throw new CloudError('invalid-event-stream','同期ストリームを読み取れませんでした。');
+        }
         if(result.kind==='access-denied')throw new CloudError('store-access','この店舗へのアクセス権がありません。',403);
         if(result.kind==='unavailable')throw new CloudError('event-stream-unavailable','同期ストリームに接続できませんでした。');
         return result;
@@ -600,6 +608,8 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
   function nextRefreshDelay(scope=activeScope){
     const deadline=timedRefreshAt();
     if(scope&&scope.readRetryAt>Date.now())return Math.max(pollMs,scope.readRetryAt-Date.now());
+    if(scope?.eventsRetryAt>Date.now()&&revisionWaitMs>0&&current.state&&!scope.cold&&!current.restricted)
+      return Math.min(pollMs,1250);
     return canWaitRevision(scope)&&(deadline===null||deadline-Date.now()>=250)
       ?Math.max(100,(scope.nextEventAt??0)-Date.now()):pollMs;
   }
@@ -621,16 +631,22 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       let result;
       const started=Date.now();
       if(streamSupported){
-        try{result=await request(`${storePath(scope)}/events?${query}`,{signal:controller.signal,eventStream:true});}
+        try{result=await request(`${storePath(scope)}/events?${query}`,{signal:controller.signal,eventStream:true,timeoutMs:3000});}
         catch(error){
           if(stopped()||[401,403,404,429].includes(error.status))throw error;
           // Older/proxied deployments or a corrupt stream retain the bounded
           // authorized JSON long poll; avoid rapid retries of a broken stream.
           scope.eventsStreamRetryAt=Date.now()+60_000;
-          query.set('wait',String(Math.max(0,wait-(Date.now()-started))));
-          result=await request(`${storePath(scope)}/events?${query}`,{signal:controller.signal});
+          // A stalled connection already spent its wait budget. Catch up from
+          // the authorized state endpoint immediately instead of waiting twice.
+          if(transient(error))throw error;
+          query.set('wait',String(Math.min(1000,Math.max(0,wait-(Date.now()-started)))));
+          result=await request(`${storePath(scope)}/events?${query}`,{signal:controller.signal,timeoutMs:3000});
         }
-      }else result=await request(`${storePath(scope)}/events?${query}`,{signal:controller.signal});
+      }else {
+        query.set('wait',String(Math.min(wait,1000)));
+        result=await request(`${storePath(scope)}/events?${query}`,{signal:controller.signal,timeoutMs:3000});
+      }
       if(stopped()||takingOrder||writingQueue||(scope.queue.length&&!current.conflict)||current.revision!==cursor||
         current.store.role!==role||current.store.profileId!==profileId)return;
       if(result.kind==='reset'){
@@ -662,7 +678,7 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       if(error.status===401||error.status===403)throw error;
       scope.eventsRetryAt=Date.now()+Math.max(30_000,pollMs*3);
       if(error.status===429){scope.readRetryAt=Date.now()+60_000;scope.eventsRetryAt=Math.max(scope.eventsRetryAt,scope.readRetryAt);throw error;}
-      await refreshStore(scope,{force:true,signal:controller.signal});
+      await refreshStore(scope,{force:!transient(error),signal:controller.signal});
     }finally{if(revisionWait===controller)revisionWait=undefined;}
   }
 
@@ -694,7 +710,9 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
 
   async function tick() {
     const scope = activeScope;
-    if (!scope || polling || takingOrder || writingQueue) { schedule(); return; }
+    // The active poll or write schedules its own successor. Installing the
+    // idle polling timer here can defer a peer update by six seconds.
+    if (!scope || polling || takingOrder || writingQueue) return;
     if (workspaceLocked || globalThis.document?.hidden || !isOnline()) return;
     polling = true;
     let sent = false;
@@ -877,8 +895,10 @@ export function createCloudClient({ firebase, apiBase, authEmulatorUrl, mfaEnabl
       await removePending(scope,operation);
       const conflict=current.historyReadOnly&&scope.queue.length?historyReadOnlyMessage:current.liveScope&&scope.queue.some(entry=>entry.body.liveScope!==true)?scopeQueueMessage:'';
       patch({ status: conflict?'conflict':scope.queue.length ? 'offline' : 'synced', conflict, error: '' });
-      if(immediateOnline&&isConcurrentVisit)void saveOfflineSnapshot();
-      else await saveOfflineSnapshot();
+      if(immediateOnline&&isConcurrentVisit){
+        scope.nextEventAt=Date.now();
+        void saveOfflineSnapshot();
+      }else await saveOfflineSnapshot();
       return currentStoreResult();
     } catch (error) {
       if (scope !== activeScope) throw error;

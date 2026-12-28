@@ -302,6 +302,24 @@ export function createFloorLookup(state,now=Date.now()){
   });
 }
 
+// The floor headline only needs settled sales and the number of paid visits.
+// It does not calculate commissions for each still-open ticket.
+export function floorSalesTotals(state){
+  let sales=0,tickets=0,paidTickets=0;
+  for(const rollup of [state.npActiveTicketRollup,state.npTargetedRollup]){
+    if(!rollup)continue;
+    sales+=rollup.sales;
+    tickets+=rollup.tickets;
+  }
+  for(const ticket of state.tickets){
+    if(ticket.status==='paid')paidTickets++;
+    if(ticket.npTargetStub===true||!['paid','departed'].includes(ticket.status))continue;
+    tickets++;
+    sales+=ticket.settlement?.total??quoteVisit(ticket).total;
+  }
+  return {sales,tickets,paidTickets};
+}
+
 function findTicket(state, ticketId) {
   const ticket = state.tickets.find((entry) => entry.id === ticketId);
   assert(ticket, '伝票が見つかりません。');
